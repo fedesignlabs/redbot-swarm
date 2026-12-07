@@ -16,7 +16,8 @@ The initial software boundary is:
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the architecture and
 [docs/WIRING.md](docs/WIRING.md) for the hardware details that must be confirmed
-before connecting motors.
+before connecting motors. See [docs/adr/](docs/adr/README.md) for architecture
+decisions and their rationale.
 
 ## Develop
 

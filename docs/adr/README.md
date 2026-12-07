@@ -1,0 +1,46 @@
+# Architecture Decision Records
+
+Architecture Decision Records (ADRs) capture decisions that affect the
+structure, interfaces, or long-term direction of RedBot Swarm.
+
+## Creating an ADR
+
+1. Copy the template below into the next numbered file, using a short,
+   descriptive name: `NNNN-short-title.md`.
+2. Set the status to `Proposed` while the decision is under discussion.
+3. Record the context, decision, alternatives, and consequences in enough
+   detail for a future contributor to understand the rationale.
+4. Include the ADR in the pull request that implements or adopts the decision.
+5. Once accepted, preserve the record. If the decision changes, add a new ADR
+   and mark the previous one `Superseded by ADR-NNNN`.
+
+Use `docs/ARCHITECTURE.md` for the current system overview. ADRs are the
+historical record of why that design was chosen.
+
+## Index
+
+- [ADR-0001: Record architecture decisions](0001-record-architecture-decisions.md)
+- [ADR-0002: Compute wheel kinematics on the Zero](0002-compute-wheel-kinematics-on-zero.md)
+- [ADR-0003: Stop motors when commands become stale](0003-stop-motors-on-stale-commands.md)
+- [ADR-0004: Use robot-scoped command keys](0004-use-robot-scoped-command-keys.md)
+
+## Template
+
+```markdown
+# ADR-NNNN: Short decision title
+
+- Status: Proposed
+- Date: YYYY-MM-DD
+
+## Context
+What problem, constraints, or requirements led to this decision?
+
+## Decision
+What did we choose?
+
+## Alternatives considered
+What other options were considered, and why were they not selected?
+
+## Consequences
+What becomes easier or harder? What follow-up work is required?
+```
