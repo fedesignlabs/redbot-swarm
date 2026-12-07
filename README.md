@@ -21,6 +21,12 @@ decisions and their rationale.
 
 ## Develop
 
+The [CI workflow](.github/workflows/ci.yml) runs both test suites on every push
+and pull request, and can be started manually from GitHub Actions. Its firmware
+build uses Debug mode to keep assertions active and treats compiler warnings
+as errors. Outdated runs are cancelled, and job and test timeouts bound stalled
+runs. CTest fails if no tests are discovered.
+
 Run the host-side unit tests from the repository root:
 
 ```powershell
@@ -31,9 +37,9 @@ python -m unittest discover -s host\tests -v
 Build and run the portable firmware-core tests:
 
 ```powershell
-cmake -S firmware -B firmware\build
-cmake --build firmware\build
-ctest --test-dir firmware\build --output-on-failure
+cmake -S firmware -B firmware\build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug
+cmake --build firmware\build --config Debug --parallel
+ctest --test-dir firmware\build -C Debug --output-on-failure --no-tests=error --timeout 60
 ```
 
 These tests do not require the Pico SDK or connected hardware. The current
