@@ -2,6 +2,10 @@
 
 #include <math.h>
 
+static bool is_valid_gain(float gain) {
+    return isfinite(gain) && gain >= 0.0f;
+}
+
 bool redbot_pid_init(
     redbot_pid_t *pid,
     float kp,
@@ -11,9 +15,9 @@ bool redbot_pid_init(
     float output_max
 ) {
     if (pid == 0 ||
-        !isfinite(kp) ||
-        !isfinite(ki) ||
-        !isfinite(kd) ||
+        !is_valid_gain(kp) ||
+        !is_valid_gain(ki) ||
+        !is_valid_gain(kd) ||
         !isfinite(output_min) ||
         !isfinite(output_max) ||
         output_min >= output_max) {

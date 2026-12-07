@@ -14,6 +14,8 @@ typedef struct {
     bool initialized;
 } redbot_pid_t;
 
+/* Gains must be finite and non-negative; correct reversed actuator polarity in
+ * the I/O layer rather than with negative gains. */
 bool redbot_pid_init(
     redbot_pid_t *pid,
     float kp,

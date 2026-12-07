@@ -87,11 +87,45 @@ static void test_pid_anti_windup_and_invalid_input(void) {
     assert(!redbot_pid_init(&pid, 1.0f, 0.0f, 0.0f, 1.0f, -1.0f));
 }
 
+static void test_pid_integral_accumulates(void) {
+    redbot_pid_t pid;
+    float output;
+
+    assert(redbot_pid_init(&pid, 0.0f, 1.0f, 0.0f, -10.0f, 10.0f));
+    assert(redbot_pid_step(&pid, 1.0f, 0.0f, 0.5f, &output));
+    assert(output == 0.5f);
+    assert(redbot_pid_step(&pid, 1.0f, 0.0f, 0.5f, &output));
+    assert(output == 1.0f);
+    assert(pid.integral == 1.0f);
+}
+
+static void test_pid_negative_saturation_holds_integral(void) {
+    redbot_pid_t pid;
+    float output;
+
+    assert(redbot_pid_init(&pid, 0.5f, 1.0f, 0.0f, -1.0f, 1.0f));
+    assert(redbot_pid_step(&pid, -10.0f, 0.0f, 1.0f, &output));
+    assert(output == -1.0f);
+    assert(pid.integral == 0.0f);
+}
+
+static void test_pid_rejects_negative_gains(void) {
+    redbot_pid_t pid;
+
+    assert(!redbot_pid_init(&pid, -0.1f, 0.0f, 0.0f, -1.0f, 1.0f));
+    assert(!redbot_pid_init(&pid, 0.0f, -0.1f, 0.0f, -1.0f, 1.0f));
+    assert(!redbot_pid_init(&pid, 0.0f, 0.0f, -0.1f, -1.0f, 1.0f));
+    assert(redbot_pid_init(&pid, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f));
+}
+
 int main(void) {
     test_hbridge_mapping();
     test_watchdog_expiry_and_rollover();
     test_watchdog_configuration();
     test_pid_response_and_output_limit();
     test_pid_anti_windup_and_invalid_input();
+    test_pid_integral_accumulates();
+    test_pid_negative_saturation_holds_integral();
+    test_pid_rejects_negative_gains();
     return 0;
 }
