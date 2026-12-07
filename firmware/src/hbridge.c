@@ -1,0 +1,15 @@
+#include "redbot/hbridge.h"
+
+#include <math.h>
+#include <stddef.h>
+
+bool redbot_hbridge_map_command(float command, redbot_hbridge_output_t *output) {
+    if (output == NULL || !isfinite(command) || command < -1.0f || command > 1.0f) {
+        return false;
+    }
+
+    output->input_a = command > 0.0f;
+    output->input_b = command < 0.0f;
+    output->pwm_duty = command < 0.0f ? -command : command;
+    return true;
+}

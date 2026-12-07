@@ -1,0 +1,28 @@
+cmake_minimum_required(VERSION 3.16)
+
+project(redbot_firmware_core C)
+
+include(CTest)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+add_library(redbot_firmware_core
+    src/hbridge.c
+    src/pid.c
+    src/watchdog.c
+)
+
+target_include_directories(redbot_firmware_core
+    PUBLIC include
+)
+
+if(BUILD_TESTING)
+    enable_testing()
+
+    add_executable(test_firmware_core
+        tests/test_firmware_core.c
+    )
+    target_link_libraries(test_firmware_core PRIVATE redbot_firmware_core)
+    add_test(NAME firmware_core COMMAND test_firmware_core)
+endif()

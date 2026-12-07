@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# CMake / firmware build output
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+Testing/
+*.elf
+*.bin
+*.hex
+*.uf2
+
+# Editor / OS
+.vscode/
+.DS_Store
+Thumbs.db
