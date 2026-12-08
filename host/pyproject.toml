@@ -9,5 +9,8 @@ description = "Host-side motion and remote-command primitives for RedBot Swarm"
 requires-python = ">=3.11"
 dependencies = []
 
+[project.scripts]
+redbot-agent = "redbot_swarm.agent:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]

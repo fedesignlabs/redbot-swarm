@@ -2,16 +2,8 @@ cmake_minimum_required(VERSION 3.16)
 
 option(PICO_NO_PICOTOOL "Skip the SDK's host-side picotool build" ON)
 
-if(NOT PICO_SDK_PATH AND DEFINED ENV{PICO_SDK_PATH})
-    set(PICO_SDK_PATH "$ENV{PICO_SDK_PATH}")
-endif()
-
-if(NOT PICO_SDK_PATH)
-    message(FATAL_ERROR "Set PICO_SDK_PATH to the Raspberry Pi Pico SDK.")
-endif()
-
 set(PICO_BOARD pico2_w CACHE STRING "Pico board")
-include("${PICO_SDK_PATH}/external/pico_sdk_import.cmake")
+include(pico_sdk_import.cmake)
 
 project(redbot_pico2w_led_test C CXX ASM)
 

@@ -15,6 +15,9 @@ enum {
     RIGHT_A_GPIO = 3,
     RIGHT_B_GPIO = 4,
     BUTTON_GPIO = 14,
+    HOST_UART_TX_GPIO = 8,
+    HOST_UART_RX_GPIO = 9,
+    HOST_UART_BAUD = 115200,
     DEBUG_UART_TX_GPIO = 16,
     DEBUG_UART_RX_GPIO = 17,
     DEBUG_UART_BAUD = 115200,
@@ -64,6 +67,19 @@ static const test_step_t test_steps[] = {
 
 static redbot_watchdog_t command_watchdog;
 
+static void initialize_host_uart(void) {
+    gpio_set_function(
+        HOST_UART_TX_GPIO,
+        UART_FUNCSEL_NUM(uart1, HOST_UART_TX_GPIO)
+    );
+    gpio_set_function(
+        HOST_UART_RX_GPIO,
+        UART_FUNCSEL_NUM(uart1, HOST_UART_RX_GPIO)
+    );
+    uart_init(uart1, HOST_UART_BAUD);
+    uart_set_format(uart1, 8, 1, UART_PARITY_NONE);
+}
+
 static void initialize_debug_uart(void) {
     gpio_set_function(
         DEBUG_UART_TX_GPIO,
@@ -74,6 +90,7 @@ static void initialize_debug_uart(void) {
         UART_FUNCSEL_NUM(uart0, DEBUG_UART_RX_GPIO)
     );
     uart_init(uart0, DEBUG_UART_BAUD);
+    uart_set_format(uart0, 8, 1, UART_PARITY_NONE);
 }
 
 static void debug_message(const char *message) {
@@ -181,8 +198,10 @@ static bool button_press_event(button_state_t *button, uint32_t now_ms) {
 
 int main(void) {
     initialize_debug_uart();
+    initialize_host_uart();
     debug_message("RedBot Pico 2 W LED test started");
     debug_message("UART0: GP16 TX, GP17 RX, 115200 baud, 8N1");
+    debug_message("Host UART1 configured: GP8 TX, GP9 RX, 115200 baud, 8N1");
 
     initialize_pwm_outputs();
     turn_outputs_off();

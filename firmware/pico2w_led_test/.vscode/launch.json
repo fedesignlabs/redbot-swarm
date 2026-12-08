@@ -1,0 +1,33 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Pico 2 W LED test (SWD)",
+            "cwd": "${command:raspberry-pi-pico.getOpenOCDRoot}/scripts",
+            "executable": "${workspaceFolder}\\..\\build\\pico2w-led-test\\redbot_pico2w_led_test.elf",
+            "request": "launch",
+            "type": "cortex-debug",
+            "servertype": "openocd",
+            "serverpath": "${command:raspberry-pi-pico.getOpenOCDRoot}/openocd.exe",
+            "gdbPath": "${command:raspberry-pi-pico.getGDBPath}",
+            "debuggerArgs": [
+                "-ex",
+                "set debug-file-directory /debug"
+            ],
+            "device": "RP2350",
+            "configFiles": [
+                "interface/cmsis-dap.cfg",
+                "target/rp2350.cfg"
+            ],
+            "runToEntryPoint": "main",
+            "preLaunchTask": "Compile Project",
+            "openOCDLaunchCommands": [
+                "adapter speed 1000"
+            ],
+            "overrideLaunchCommands": [
+                "monitor reset init",
+                "load \"${workspaceFolder}\\..\\build\\pico2w-led-test\\redbot_pico2w_led_test.elf\""
+            ]
+        }
+    ]
+}
