@@ -8,13 +8,25 @@ command namespace for each robot so fleet support does not require redesigning
 the command model.
 
 ```text
-Remote command  ->  Motion control  ->  Wheel targets  ->  I/O control
-Zero 2 W             Zero 2 W                            Pico 2 W
+Host: Zero W (interim) / Zero 2 W (target)
+Remote command  ->  Motion control  ->  Wheel targets
+                                          |
+                                   transport not selected
+                                          v
+                                    I/O control
+                                     Pico 2 W
 ```
+
+The Zero 2 W remains the intended host target. The original Zero W is an
+interim development option if it can run an ARMv6-compatible 32-bit OS and
+Python 3.11 or newer. Its ARMv6 runtime and performance may limit future
+transport dependencies or command rates, so validate those on the Zero W
+before relying on it for the complete robot. See
+[ADR-0005](adr/0005-use-zero-w-as-interim-host.md).
 
 ### Remote commands
 
-The Zero receives a robot-specific body-velocity command:
+The host receives a robot-specific body-velocity command:
 
 - `linear_m_s`: forward speed in metres per second.
 - `angular_rad_s`: yaw rate in radians per second; positive turns left.

@@ -6,8 +6,8 @@
 ## Context
 
 The first milestone separates remote commands, motion control, and hardware
-I/O. The project uses a Raspberry Pi Zero 2 W as its host and a Raspberry Pi
-Pico 2 W as its low-level controller. Body-velocity commands need to become
+I/O. The intended host target is a Raspberry Pi Zero 2 W, paired with a Raspberry
+Pi Pico 2 W as its low-level controller. Body-velocity commands need to become
 left and right wheel targets, while the Pico must keep time-sensitive motor
 control independent of remote communication.
 
