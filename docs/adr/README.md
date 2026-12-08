@@ -23,6 +23,7 @@ historical record of why that design was chosen.
 - [ADR-0002: Compute wheel kinematics on the Zero](0002-compute-wheel-kinematics-on-zero.md)
 - [ADR-0003: Stop motors when commands become stale](0003-stop-motors-on-stale-commands.md)
 - [ADR-0004: Use robot-scoped command keys](0004-use-robot-scoped-command-keys.md)
+- [ADR-0005: Use the Zero W as an interim host](0005-use-zero-w-as-interim-host.md)
 
 ## Template
 
