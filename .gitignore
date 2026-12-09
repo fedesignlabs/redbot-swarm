@@ -1,7 +1,9 @@
 # Python
 __pycache__/
 *.py[cod]
+*.egg-info/
 .venv/
+.venv-server/
 venv/
 .pytest_cache/
 
@@ -15,8 +17,11 @@ Testing/
 *.bin
 *.hex
 *.uf2
+*.sqlite3
 
 # Editor / OS
 .vscode/
+!firmware/pico2w_led_test/.vscode/
+!firmware/pico2w_led_test/.vscode/*.json
 .DS_Store
 Thumbs.db

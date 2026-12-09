@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>RedBot Swarm Server MVP</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: system-ui, sans-serif;
+        background: #f3f5f7;
+        color: #17212b;
+      }
+
+      body {
+        margin: 0 auto;
+        max-width: 1100px;
+        padding: 1.5rem;
+      }
+
+      h1, h2 {
+        margin-bottom: 0.5rem;
+      }
+
+      .notice {
+        background: #fff5d6;
+        border: 1px solid #e3c56b;
+        border-radius: 0.4rem;
+        padding: 0.8rem 1rem;
+      }
+
+      .panel {
+        background: white;
+        border: 1px solid #d6dde4;
+        border-radius: 0.5rem;
+        margin: 1rem 0;
+        padding: 1rem;
+      }
+
+      .table-wrap {
+        overflow-x: auto;
+      }
+
+      table {
+        border-collapse: collapse;
+        min-width: 760px;
+        width: 100%;
+      }
+
+      th, td {
+        border-bottom: 1px solid #e3e8ed;
+        padding: 0.65rem;
+        text-align: left;
+        vertical-align: top;
+      }
+
+      th {
+        background: #f7f9fa;
+      }
+
+      .online {
+        color: #157347;
+        font-weight: 700;
+      }
+
+      .offline {
+        color: #b02a37;
+        font-weight: 700;
+      }
+
+      form {
+        display: grid;
+        gap: 0.7rem;
+        grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+        align-items: end;
+      }
+
+      label {
+        display: grid;
+        gap: 0.25rem;
+      }
+
+      input, textarea, button {
+        font: inherit;
+        padding: 0.5rem;
+      }
+
+      textarea {
+        min-height: 3rem;
+      }
+
+      button {
+        background: #135ba1;
+        border: 0;
+        border-radius: 0.25rem;
+        color: white;
+        cursor: pointer;
+      }
+
+      pre {
+        margin: 0;
+        max-width: 22rem;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+      }
+
+      #message {
+        min-height: 1.4rem;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>RedBot Swarm</h1>
+    <p class="notice">
+      The Zero agent reports unknown sensor and motion values and retains
+      accepted tasks; it does not execute tasks or control motors. Use a
+      trusted LAN only, and do not forward this server to the Internet.
+    </p>
+
+    <section class="panel">
+      <h2>Server access</h2>
+      <form id="token-form">
+        <label>
+          Bearer token (leave blank for local-only mode)
+          <input id="api-token" type="password" autocomplete="off">
+        </label>
+        <button type="submit">Save for this tab</button>
+      </form>
+    </section>
+
+    <section class="panel">
+      <h2>Robots</h2>
+      <p id="refresh-status" aria-live="polite">Loading robot state…</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Robot</th>
+              <th>Connection</th>
+              <th>Mode</th>
+              <th>Latest task</th>
+              <th>Motion</th>
+              <th>Health</th>
+              <th>Sensors</th>
+            </tr>
+          </thead>
+          <tbody id="robots"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Issue task</h2>
+      <form id="task-form">
+        <label>
+          Robot ID
+          <input name="robot_id" value="sim-01" required maxlength="64">
+        </label>
+        <label>
+          Task type
+          <input name="task_type" value="patrol" required maxlength="64">
+        </label>
+        <label>
+          Parameters (JSON object)
+          <textarea name="parameters">{}</textarea>
+        </label>
+        <button type="submit">Queue task</button>
+      </form>
+      <p id="message" aria-live="polite"></p>
+    </section>
+
+    <script>
+      const robotTable = document.getElementById("robots");
+      const refreshStatus = document.getElementById("refresh-status");
+      const message = document.getElementById("message");
+      const apiTokenInput = document.getElementById("api-token");
+      const tokenStorageKey = "redbot-server-token";
+      apiTokenInput.value = sessionStorage.getItem(tokenStorageKey) || "";
+
+      function apiFetch(url, options = {}) {
+        const headers = {...(options.headers || {})};
+        const token = apiTokenInput.value.trim();
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
+        return fetch(url, {...options, headers});
+      }
+
+      function addCell(row, value, className = "") {
+        const cell = document.createElement("td");
+        cell.textContent = value;
+        if (className) {
+          cell.className = className;
+        }
+        row.appendChild(cell);
+      }
+
+      function formatJson(value) {
+        return JSON.stringify(value ?? {});
+      }
+
+      function renderRobots(robots) {
+        robotTable.replaceChildren();
+        if (robots.length === 0) {
+          const row = document.createElement("tr");
+          const cell = document.createElement("td");
+          cell.colSpan = 7;
+          cell.textContent = "No robots have reported state yet. Start a simulator.";
+          row.appendChild(cell);
+          robotTable.appendChild(row);
+          return;
+        }
+
+        for (const robot of robots) {
+          const row = document.createElement("tr");
+          const linkState = robot.online ? "Online" : "Offline / stale";
+          const lastSeen = robot.last_seen
+            ? new Date(robot.last_seen).toLocaleTimeString()
+            : "Never";
+          const task = robot.latest_task
+            ? `${robot.latest_task.task_type}: ${robot.latest_task.status}`
+            : "None";
+
+          addCell(row, robot.robot_id);
+          addCell(row, `${linkState} (last seen ${lastSeen})`, robot.online ? "online" : "offline");
+          addCell(row, robot.mode);
+          addCell(row, task);
+          addCell(row, formatJson(robot.motion));
+          addCell(row, formatJson(robot.health));
+          addCell(row, formatJson(robot.sensors));
+          robotTable.appendChild(row);
+        }
+      }
+
+      async function refreshRobots() {
+        try {
+          const response = await apiFetch("/api/robots");
+          if (!response.ok) {
+            throw new Error(
+              response.status === 401
+                ? "Unauthorized. Enter the server bearer token above."
+                : `HTTP ${response.status}`
+            );
+          }
+          renderRobots(await response.json());
+          refreshStatus.textContent = `Updated ${new Date().toLocaleTimeString()}`;
+        } catch (error) {
+          refreshStatus.textContent = `Server unavailable: ${error.message}`;
+        }
+      }
+
+      document.getElementById("token-form").addEventListener("submit", (event) => {
+        event.preventDefault();
+        const token = apiTokenInput.value.trim();
+        if (token) {
+          sessionStorage.setItem(tokenStorageKey, token);
+        } else {
+          sessionStorage.removeItem(tokenStorageKey);
+        }
+        refreshRobots();
+      });
+
+      document.getElementById("task-form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        const robotId = form.get("robot_id");
+        let parameters;
+        try {
+          parameters = JSON.parse(form.get("parameters") || "{}");
+          if (parameters === null || Array.isArray(parameters) || typeof parameters !== "object") {
+            throw new Error("Parameters must be a JSON object.");
+          }
+        } catch (error) {
+          message.textContent = `Invalid parameters: ${error.message}`;
+          return;
+        }
+
+        try {
+          const response = await apiFetch(`/api/robots/${encodeURIComponent(robotId)}/tasks`, {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({
+              task_type: form.get("task_type"),
+              parameters,
+            }),
+          });
+          const result = await response.json();
+          if (!response.ok) {
+            const detail = response.status === 401
+              ? "Unauthorized. Enter the server bearer token above."
+              : result.detail || `HTTP ${response.status}`;
+            throw new Error(detail);
+          }
+          message.textContent = `Queued ${result.task_id} for ${result.robot_id}.`;
+          await refreshRobots();
+        } catch (error) {
+          message.textContent = `Task was not queued: ${error.message}`;
+        }
+      });
+
+      refreshRobots();
+      window.setInterval(refreshRobots, 1000);
+    </script>
+  </body>
+</html>

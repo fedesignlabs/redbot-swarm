@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "redbot-swarm-server"
+version = "0.1.0"
+description = "PC-side fleet monitoring and task command MVP"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "pydantic>=2.9",
+    "uvicorn>=0.30",
+]
+
+[project.optional-dependencies]
+test = ["httpx2>=2.0"]
+
+[project.scripts]
+redbot-server = "redbot_swarm_server.cli:main"
+redbot-sim = "redbot_swarm_server.simulator:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+redbot_swarm_server = ["static/*.html"]

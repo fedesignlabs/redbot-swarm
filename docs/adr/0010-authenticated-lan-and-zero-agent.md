@@ -1,0 +1,45 @@
+# ADR-0010: Authenticate LAN access and retain tasks on the Zero
+
+- Status: Accepted
+- Date: 2026-12-08
+
+## Context
+
+The PC server MVP was limited to localhost and its simulator. The project now
+needs a real Zero W/Zero 2 W to report state and receive high-level tasks over
+the LAN, while preserving accepted tasks through temporary PC outages.
+
+## Decision
+
+Require a shared bearer token for every server API request when the server is
+bound beyond loopback. The server refuses a non-loopback bind unless
+`REDBOT_SERVER_TOKEN` contains at least 32 characters. The dashboard accepts
+the token for the current browser tab.
+
+The Zero agent uses only the Python standard library for HTTP and SQLite. It
+reports heartbeat/state, polls for its next task, stores that task locally
+before acknowledging it, and re-acknowledges it after reconnecting. For now,
+motion, health, and sensor values are reported as unknown. The agent does not
+execute or complete tasks.
+
+## Alternatives considered
+
+- Keep the server localhost-only: rejected because a robot on the LAN cannot
+  reach the PC's loopback interface.
+- Bind to all interfaces without authentication: rejected because any device
+  on the reachable network could read robot state or enqueue tasks.
+- Add a message broker before connecting the Zero: deferred; outbound HTTP
+  polling is sufficient for the low-rate MVP interface.
+
+## Consequences
+
+- Configure the same random token in the PC server environment and the Zero
+  agent environment; never commit it to the repository.
+- This MVP uses one shared token with access to all API operations; it does
+  not implement per-robot authorization.
+- The Zero's local SQLite record preserves one accepted task across agent
+  restarts and PC outages. Since task execution is not implemented, that task
+  remains accepted and later tasks stay queued.
+- The API uses plain HTTP in this MVP. Restrict it to a trusted private LAN;
+  use TLS or a VPN before operating over an untrusted network.
+- The agent does not use the Zero-to-Pico UART and does not control motors.

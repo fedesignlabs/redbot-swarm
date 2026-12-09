@@ -24,6 +24,11 @@ historical record of why that design was chosen.
 - [ADR-0003: Stop motors when commands become stale](0003-stop-motors-on-stale-commands.md)
 - [ADR-0004: Use robot-scoped command keys](0004-use-robot-scoped-command-keys.md)
 - [ADR-0005: Use the Zero W as an interim host](0005-use-zero-w-as-interim-host.md)
+- [ADR-0006: Use UART between the Zero and Pico](0006-use-uart-between-zero-and-pico.md)
+- [ADR-0007: Use the PC as the fleet control plane](0007-use-pc-as-fleet-control-plane.md)
+- [ADR-0008: Continue autonomous tasks during PC disconnection](0008-continue-autonomous-tasks-during-pc-disconnection.md)
+- [ADR-0009: Use HTTP polling for the PC server MVP](0009-use-http-polling-for-server-mvp.md)
+- [ADR-0010: Authenticate LAN access and retain tasks on the Zero](0010-authenticated-lan-and-zero-agent.md)
 
 ## Template
 

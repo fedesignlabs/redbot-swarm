@@ -7,12 +7,20 @@ to grow into a multi-robot system.
 
 The initial software boundary is:
 
+- **PC server:** monitor each robot's connectivity, motion, health,
+  and sensor state, and issue robot-scoped task-level commands.
 - **Remote commands (Zero W interim / Zero 2 W target):** receive a
   body-velocity command for one robot, using a robot-specific command key.
 - **Motion control (Zero W interim / Zero 2 W target):** convert linear
   velocity and yaw rate into left and right wheel angular-velocity targets.
 - **I/O control (Pico 2 W):** drive the two H-bridge channels and stop the
   motors when commands go stale.
+
+The PC server MVP is implemented in `server/` with a FastAPI API, dashboard,
+SQLite storage, and a simulated robot. The Zero agent can report state and
+accept tasks, but currently reports motion, health, and sensors as unknown and
+does not execute tasks. Hardware telemetry and task execution remain future
+work; accepted work is retained locally through a PC disconnect.
 
 The Zero 2 W remains the intended host target. An original Zero W can be used
 for interim development with an ARMv6-compatible 32-bit OS and Python 3.11 or
@@ -28,11 +36,11 @@ decisions and their rationale.
 
 ## Develop
 
-The [CI workflow](.github/workflows/ci.yml) runs both test suites on every push
-and pull request, and can be started manually from GitHub Actions. Its firmware
-build uses Debug mode to keep assertions active and treats compiler warnings
-as errors. Outdated runs are cancelled, and job and test timeouts bound stalled
-runs. CTest fails if no tests are discovered.
+The [CI workflow](.github/workflows/ci.yml) runs the host, server, and firmware
+test suites on every push and pull request, and can be started manually from
+GitHub Actions. Its firmware build uses Debug mode to keep assertions active
+and treats compiler warnings as errors. Outdated runs are cancelled, and job
+and test timeouts bound stalled runs. CTest fails if no tests are discovered.
 
 Run the host-side unit tests from the repository root:
 
@@ -40,6 +48,128 @@ Run the host-side unit tests from the repository root:
 $env:PYTHONPATH = "host\src"
 python -m unittest discover -s host\tests -v
 ```
+
+### PC server MVP
+
+The server is a separate package so its FastAPI dependencies are not installed
+on the robot's Zero. From the repository root in PowerShell, install it in a
+dedicated environment:
+
+```powershell
+python -m venv .venv-server
+.\.venv-server\Scripts\Activate.ps1
+python -m pip install -e .\host
+python -m pip install -e ".\server[test]"
+python -m redbot_swarm_server --database server\data\redbot_server.sqlite3
+```
+
+Open `http://127.0.0.1:8000` for the dashboard. In another terminal, activate
+the same environment and start a simulated robot:
+
+```powershell
+.\.venv-server\Scripts\Activate.ps1
+python -m redbot_swarm_server.simulator --robot-id sim-01
+```
+
+Start additional simulator processes with different robot IDs to see multiple
+robots. Queue a task in the dashboard and watch its accepted/running/completed
+state update. The simulator continues a task locally while the server is
+unavailable, then reports its state after reconnecting. Run the server tests
+with `python -m unittest discover -s server\tests -v`. The API schema is
+available at `http://127.0.0.1:8000/docs`.
+
+The server binds to localhost by default. To bind to a LAN interface, set
+`REDBOT_SERVER_TOKEN` to a random secret of at least 32 characters; the server
+refuses non-loopback binds without it. The browser dashboard asks for the
+token, while the Zero agent reads it from `REDBOT_AGENT_TOKEN`.
+
+### Connect a Zero on a trusted LAN
+
+Generate a secret once and transfer it to the PC and Pi through a trusted
+channel; do not commit it to the repository. On the PC, find its private IPv4
+address with `ipconfig`, set the token, and bind the server:
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+$env:REDBOT_SERVER_TOKEN = "<generated-secret>"
+python -m redbot_swarm_server --host 0.0.0.0 --port 8000
+```
+
+Stop any existing local server on port 8000 before starting LAN mode. Configure
+the same token as `REDBOT_AGENT_TOKEN` on the Pi; do not put it in source
+control.
+
+Allow TCP port 8000 through Windows Firewall for the private network only. On
+the Pi, create an environment and install only the lightweight host package.
+Then configure the PC URL, robot ID, and same token:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install -e ./host
+export REDBOT_SERVER_URL="http://<PC-LAN-IP>:8000"
+export REDBOT_ROBOT_ID="robot-01"
+export REDBOT_AGENT_TOKEN="<same-generated-secret>"
+curl -H "Authorization: Bearer $REDBOT_AGENT_TOKEN" "$REDBOT_SERVER_URL/healthz"
+python -m redbot_swarm.agent
+```
+
+Do not use `localhost` or `127.0.0.1` for the PC URL; those refer to the Pi
+itself. The agent reports idle state with unknown motion/health/sensor fields,
+polls for tasks, and stores an accepted task in
+`~/.redbot-swarm/<robot-id>.sqlite3`. It re-acknowledges that task after
+reconnecting, but does not execute or complete it. Therefore, later tasks stay
+queued while one is accepted. The UART link to the Pico is not used by this
+agent.
+
+The bearer token is sent over plain HTTP, so use this only on a trusted,
+private LAN. Do not port-forward the service or use it on an untrusted network;
+TLS or a VPN is needed for that. This MVP uses one shared token for the
+dashboard and all robots; it does not provide per-robot permissions.
+
+### Raspberry Pi Zero W dry-run bring-up
+
+Use a headless 32-bit OS compatible with ARMv6 and Python 3.11 or newer. From
+the repository root on the Pi, create an environment, install the host package,
+and run its tests:
+
+```sh
+python3 --version
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e ./host
+python -m unittest discover -s host/tests -v
+```
+
+The initial host command is a dry run only. Supply the robot ID, measured
+geometry, and a sample body-velocity command:
+
+```sh
+python -m redbot_swarm \
+  --robot-id robot-01 \
+  --wheel-radius-m 0.05 \
+  --track-width-m 0.30 \
+  --linear-m-s 0.10 \
+  --angular-rad-s 0
+```
+
+The geometry values above are illustrative; replace them with measurements
+for the assembled robot. This command prints the planned command key and
+calculated wheel targets. It does not open a network or serial connection,
+use GPIO, or control motors. The new server agent is separate: it reports
+unknown sensor/motion/health state and retains accepted tasks, but it does not
+execute tasks or use the Pico UART.
+
+Configure the Zero W serial port before connecting it to the Pico:
+
+1. Run `sudo raspi-config`.
+2. Under **Interface Options > Serial Port**, disable the serial login shell
+   and enable the serial hardware.
+3. Reboot, then confirm `/dev/serial0` exists. The link settings are 115200
+   baud, 8N1, with no hardware flow control.
+
+The future host transport should open `/dev/serial0`; ensure the account
+running it has permission to access that device.
 
 Build and run the portable firmware-core tests:
 
@@ -56,9 +186,9 @@ For an initial board check, the separate
 drives the four test LEDs, and uses active-high GP14 to pause or resume with
 outputs off. It exercises direction/PWM mapping and command-loss stopping, but
 not encoder feedback, closed-loop PID, transport, or real motor-driver
-behavior. It does not connect to a Zero or PC while running and is not a
-motor-driver firmware image. It sends progress messages over UART0 on GP16/GP17
-at 115200 baud, 8N1.
+behavior. It initializes UART1 on GP8/GP9 for the Zero link but does not
+receive host commands, and it is not a motor-driver firmware image. It sends
+progress messages over UART0 on GP16/GP17 at 115200 baud, 8N1.
 
 Build the standalone Pico target from the repository root with
 `PICO_SDK_PATH` set to the Pico SDK and `PICO_TOOLCHAIN_PATH` set to the
@@ -78,7 +208,21 @@ picotool uf2 convert firmware\build\pico2w-led-test\redbot_pico2w_led_test.elf f
 Load the UF2 in BOOTSEL mode, or program the ELF over SWD with the Debug Probe.
 The PC is only needed to build and flash the firmware, not as a command source
 while the test runs. See
-[docs/WIRING.md](docs/WIRING.md) for the temporary LED/button pin map and
-electrical requirements. The host-side firmware CTest target requires a
-native C compiler in addition to CMake; keep it in a separate native build
-directory from the Pico cross-build.
+[docs/WIRING.md](docs/WIRING.md) for the Zero-to-Pico UART wiring, temporary
+LED/button pin map, and electrical requirements.
+
+### VS Code Run and Debug
+
+Open `firmware\pico2w_led_test` as its own VS Code folder, then select
+**Pico 2 W LED test (SWD)** from Run and Debug and press F5. The
+`Compile Project` task builds the ELF; Cortex-Debug uses the Debug Probe over
+CMSIS-DAP and stops at `main`, where you can set breakpoints and inspect
+variables. Continue execution to resume the LED sequence. The `Flash` task
+(also used by **Raspberry Pi Pico: Flash Pico Project (SWD)**) builds, flashes,
+verifies, and resets the board. UART output remains on the Debug Probe's serial
+port at 115200 baud, 8N1, with DTR enabled. This debug UART is separate from
+the host link on UART1 GP8/GP9.
+
+The host-side firmware CTest target requires a native C compiler in addition
+to CMake; keep it in a separate native build directory from the Pico
+cross-build.

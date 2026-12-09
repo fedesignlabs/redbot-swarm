@@ -1,0 +1,53 @@
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, FiniteFloat
+
+TaskStatus = Literal["queued", "accepted", "running", "completed", "failed"]
+
+
+class RobotStateReport(BaseModel):
+    mode: str = Field(default="unknown", min_length=1, max_length=64)
+    motion: dict[str, Any] = Field(default_factory=dict)
+    health: dict[str, Any] = Field(default_factory=dict)
+    sensors: dict[str, Any] = Field(default_factory=dict)
+    active_task_id: str | None = None
+
+
+class TaskCreate(BaseModel):
+    task_type: str = Field(min_length=1, max_length=64)
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
+class TaskStatusUpdate(BaseModel):
+    status: Literal["accepted", "running", "completed", "failed"]
+    progress: FiniteFloat | None = Field(default=None, ge=0.0, le=1.0)
+    message: str | None = Field(default=None, max_length=512)
+
+
+class TaskView(BaseModel):
+    task_id: str
+    robot_id: str
+    task_type: str
+    parameters: dict[str, Any]
+    status: TaskStatus
+    progress: float | None
+    message: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class NextTaskResponse(BaseModel):
+    task: TaskView | None
+
+
+class RobotView(BaseModel):
+    robot_id: str
+    online: bool
+    last_seen: datetime | None
+    mode: str
+    motion: dict[str, Any]
+    health: dict[str, Any]
+    sensors: dict[str, Any]
+    active_task_id: str | None
+    latest_task: TaskView | None
