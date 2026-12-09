@@ -1,19 +1,27 @@
 import argparse
 import ipaddress
 import json
+import math
 import os
 import sqlite3
 import sys
 import time
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+from redbot_swarm.models import TwistCommand, WheelTargets
+from redbot_swarm.motion.kinematics import differential_drive_targets
 from redbot_swarm.remote.keys import velocity_command_key
+from redbot_swarm.uart import PicoUartLink, UARTError
+
+UART_SERVICE_INTERVAL_SECONDS = 0.02
+UART_TARGET_INTERVAL_SECONDS = 0.1
+BUTTON_STATE_STALE_AFTER_SECONDS = 1.0
 
 
 class AgentError(Exception):
@@ -110,14 +118,45 @@ class AgentStateStore:
                 """
                 CREATE TABLE IF NOT EXISTS agent_state (
                     robot_id TEXT PRIMARY KEY,
-                    active_task_json TEXT
+                    active_task_json TEXT,
+                    button_known INTEGER NOT NULL DEFAULT 0,
+                    button_pressed INTEGER NOT NULL DEFAULT 0,
+                    button_press_count INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
+            columns = {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(agent_state)")
+            }
+            if "button_known" not in columns:
+                connection.execute(
+                    """
+                    ALTER TABLE agent_state
+                    ADD COLUMN button_known INTEGER NOT NULL DEFAULT 0
+                    """
+                )
+            if "button_pressed" not in columns:
+                connection.execute(
+                    """
+                    ALTER TABLE agent_state
+                    ADD COLUMN button_pressed INTEGER NOT NULL DEFAULT 0
+                    """
+                )
+            if "button_press_count" not in columns:
+                connection.execute(
+                    """
+                    ALTER TABLE agent_state
+                    ADD COLUMN button_press_count INTEGER NOT NULL DEFAULT 0
+                    """
+                )
             connection.execute(
                 """
-                INSERT OR IGNORE INTO agent_state (robot_id, active_task_json)
-                VALUES (?, NULL)
+                INSERT OR IGNORE INTO agent_state (
+                    robot_id, active_task_json, button_known, button_pressed,
+                    button_press_count
+                )
+                VALUES (?, NULL, 0, 0, 0)
                 """,
                 (self.robot_id,),
             )
@@ -138,6 +177,57 @@ class AgentStateStore:
         if not isinstance(task, dict) or task.get("robot_id") != self.robot_id:
             raise AgentStateError("stored active task does not match this robot")
         return task
+
+    def load_button_state(self) -> tuple[bool | None, int]:
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT button_known, button_pressed, button_press_count
+                FROM agent_state
+                WHERE robot_id = ?
+                """,
+                (self.robot_id,),
+            ).fetchone()
+
+        if row is None:
+            raise AgentStateError("button state is missing for this robot")
+        pressed = bool(row[1]) if row[0] else None
+        return pressed, int(row[2])
+
+    def record_button_state(self, pressed: bool) -> int:
+        if not isinstance(pressed, bool):
+            raise AgentStateError("button state must be a boolean")
+
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT button_known, button_pressed, button_press_count
+                FROM agent_state
+                WHERE robot_id = ?
+                """,
+                (self.robot_id,),
+            ).fetchone()
+            if row is None:
+                raise AgentStateError("button state is missing for this robot")
+
+            button_known = bool(row[0])
+            previous_pressed = bool(row[1])
+            press_count = int(row[2])
+            if button_known and pressed == previous_pressed:
+                return press_count
+            if pressed and (not button_known or not previous_pressed):
+                press_count += 1
+            connection.execute(
+                """
+                UPDATE agent_state
+                SET button_known = 1, button_pressed = ?,
+                    button_press_count = ?
+                WHERE robot_id = ?
+                """,
+                (int(pressed), press_count, self.robot_id),
+            )
+
+        return press_count
 
     def save_active_task(self, task: dict[str, Any]) -> None:
         if task.get("robot_id") != self.robot_id:
@@ -167,12 +257,35 @@ class ZeroAgent:
         token: str,
         state_store: AgentStateStore,
         interval_seconds: float,
+        uart_link: PicoUartLink | None = None,
+        test_wheel_targets: WheelTargets | None = None,
+        uart_test_duration_seconds: float = 5.0,
     ) -> None:
         self.server_url = server_url.rstrip("/")
         self.robot_id = robot_id
         self.token = token
         self.state_store = state_store
         self.interval_seconds = interval_seconds
+        if test_wheel_targets is not None and uart_link is None:
+            raise AgentStateError("Pico UART is required for a UART LED test")
+        if (
+            not math.isfinite(uart_test_duration_seconds)
+            or uart_test_duration_seconds <= 0.0
+        ):
+            raise AgentStateError(
+                "UART test duration must be finite and greater than zero"
+            )
+        self.uart_link = uart_link
+        self._button_state_received_at: float | None = None
+        self.test_wheel_targets = test_wheel_targets
+        test_started_at = time.monotonic()
+        self._uart_test_deadline = (
+            test_started_at + uart_test_duration_seconds
+            if test_wheel_targets is not None
+            else None
+        )
+        self._next_uart_target_at = test_started_at
+        self._uart_stop_sent = False
         self.active_task = state_store.load_active_task()
         self.needs_acknowledgement = self.active_task is not None
         self.connected: bool | None = None
@@ -198,6 +311,31 @@ class ZeroAgent:
             if self.active_task is not None
             else None
         )
+        if self.uart_link is None:
+            sensors: dict[str, Any] = {"status": "unknown"}
+        else:
+            button_pressed, button_press_count = (
+                self.state_store.load_button_state()
+            )
+            if (
+                button_pressed is None
+                or self._button_state_received_at is None
+                or time.monotonic() - self._button_state_received_at
+                > BUTTON_STATE_STALE_AFTER_SECONDS
+            ):
+                sensors = {
+                    "button": {
+                        "status": "unknown",
+                        "press_count": button_press_count,
+                    }
+                }
+            else:
+                sensors = {
+                    "button": {
+                        "pressed": button_pressed,
+                        "press_count": button_press_count,
+                    }
+                }
         self._call(
             f"/api/robots/{self.robot_id}/state",
             method="POST",
@@ -205,10 +343,34 @@ class ZeroAgent:
                 "mode": "task_accepted" if task_id is not None else "idle",
                 "motion": {"status": "unknown"},
                 "health": {"status": "unknown"},
-                "sensors": {"status": "unknown"},
+                "sensors": sensors,
                 "active_task_id": task_id,
             },
         )
+
+    def _service_uart(self, now: float) -> None:
+        if self.uart_link is None:
+            return
+
+        button_states = self.uart_link.read_button_states()
+        if button_states:
+            self._button_state_received_at = now
+        for pressed in button_states:
+            self.state_store.record_button_state(pressed)
+
+        if self.test_wheel_targets is None or self._uart_stop_sent:
+            return
+        deadline = self._uart_test_deadline
+        if deadline is None:
+            raise AgentStateError("UART test deadline is missing")
+        if now >= deadline:
+            self.uart_link.send_wheel_targets(WheelTargets(0.0, 0.0))
+            self._uart_stop_sent = True
+            print("UART LED test finished; zero target sent.", flush=True)
+            return
+        if now >= self._next_uart_target_at:
+            self.uart_link.send_wheel_targets(self.test_wheel_targets)
+            self._next_uart_target_at = now + UART_TARGET_INTERVAL_SECONDS
 
     def _acknowledge_active_task(self) -> None:
         if self.active_task is None:
@@ -249,6 +411,7 @@ class ZeroAgent:
         self.needs_acknowledgement = True
 
     def step(self) -> None:
+        self._service_uart(time.monotonic())
         if self.active_task is None:
             self._report_state()
             self._poll_for_task()
@@ -280,13 +443,48 @@ class ZeroAgent:
             "task execution is disabled.",
             flush=True,
         )
-        while True:
-            try:
-                self.step()
-                self._set_connection(True)
-            except AgentUnavailableError as exc:
-                self._set_connection(False, str(exc))
-            time.sleep(self.interval_seconds)
+        if self.uart_link is not None:
+            print("Pico UART enabled; agent is the serial-port owner.", flush=True)
+        if self.test_wheel_targets is not None:
+            deadline = self._uart_test_deadline
+            if deadline is None:
+                raise AgentStateError("UART test deadline is missing")
+            print(
+                f"Sending UART LED-test targets for "
+                f"{deadline - time.monotonic():.2f}s.",
+                flush=True,
+            )
+
+        next_report_at = time.monotonic()
+        try:
+            while True:
+                now = time.monotonic()
+                try:
+                    self._service_uart(now)
+                    if now >= next_report_at:
+                        self.step()
+                        self._set_connection(True)
+                        next_report_at = (
+                            time.monotonic() + self.interval_seconds
+                        )
+                except AgentUnavailableError as exc:
+                    self._set_connection(False, str(exc))
+                    next_report_at = time.monotonic() + self.interval_seconds
+                sleep_seconds = max(0.0, next_report_at - time.monotonic())
+                if self.uart_link is not None:
+                    sleep_seconds = min(
+                        sleep_seconds,
+                        UART_SERVICE_INTERVAL_SECONDS,
+                    )
+                time.sleep(sleep_seconds)
+        finally:
+            if (
+                self.uart_link is not None
+                and self.test_wheel_targets is not None
+                and not self._uart_stop_sent
+            ):
+                self.uart_link.send_wheel_targets(WheelTargets(0.0, 0.0))
+                self._uart_stop_sent = True
 
 
 def _url_is_loopback(server_url: str) -> bool:
@@ -306,19 +504,33 @@ def _positive_float(value: str) -> float:
         parsed = float(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError("value must be a number") from exc
-    if parsed <= 0:
-        raise argparse.ArgumentTypeError("value must be greater than zero")
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise argparse.ArgumentTypeError(
+            "value must be finite and greater than zero"
+        )
     return parsed
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Report robot state and accept tasks without executing them."
+        description=(
+            "Report robot state and accept tasks without executing them; "
+            "optionally run a bounded Pico UART LED test."
+        )
     )
     parser.add_argument("--server-url", default=os.environ.get("REDBOT_SERVER_URL"))
     parser.add_argument("--robot-id", default=os.environ.get("REDBOT_ROBOT_ID"))
     parser.add_argument("--interval", type=_positive_float, default=1.0)
     parser.add_argument("--state-file", type=Path)
+    parser.add_argument(
+        "--serial-device",
+        default=os.environ.get("REDBOT_SERIAL_DEVICE"),
+    )
+    parser.add_argument("--wheel-radius-m", type=float)
+    parser.add_argument("--track-width-m", type=float)
+    parser.add_argument("--linear-m-s", type=float)
+    parser.add_argument("--angular-rad-s", type=float)
+    parser.add_argument("--duration-seconds", type=_positive_float)
     return parser
 
 
@@ -337,6 +549,40 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
 
+    motion_arguments = (
+        args.wheel_radius_m,
+        args.track_width_m,
+        args.linear_m_s,
+        args.angular_rad_s,
+    )
+    has_motion_argument = any(value is not None for value in motion_arguments)
+    if has_motion_argument and not all(
+        value is not None for value in motion_arguments
+    ):
+        parser.error(
+            "--wheel-radius-m, --track-width-m, --linear-m-s, and "
+            "--angular-rad-s must be supplied together"
+        )
+    if has_motion_argument and not args.serial_device:
+        parser.error("--serial-device is required for the UART LED test")
+    if args.duration_seconds is not None and not has_motion_argument:
+        parser.error("--duration-seconds requires the UART LED-test arguments")
+
+    test_wheel_targets = None
+    if has_motion_argument:
+        try:
+            command = TwistCommand(
+                linear_m_s=args.linear_m_s,
+                angular_rad_s=args.angular_rad_s,
+            )
+            test_wheel_targets = differential_drive_targets(
+                command,
+                wheel_radius_m=args.wheel_radius_m,
+                track_width_m=args.track_width_m,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
+
     token = os.environ.get("REDBOT_AGENT_TOKEN", "").strip()
     if not _url_is_loopback(args.server_url) and len(token) < 32:
         parser.error(
@@ -347,17 +593,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         Path.home() / ".redbot-swarm" / f"{args.robot_id}.sqlite3"
     )
     try:
-        agent = ZeroAgent(
-            args.server_url,
-            args.robot_id,
-            token,
-            AgentStateStore(state_file, args.robot_id),
-            args.interval,
+        uart_context = (
+            PicoUartLink(args.serial_device)
+            if args.serial_device
+            else nullcontext()
         )
-        agent.run()
+        with uart_context as uart_link:
+            agent = ZeroAgent(
+                args.server_url,
+                args.robot_id,
+                token,
+                AgentStateStore(state_file, args.robot_id),
+                args.interval,
+                uart_link=uart_link,
+                test_wheel_targets=test_wheel_targets,
+                uart_test_duration_seconds=args.duration_seconds or 5.0,
+            )
+            agent.run()
     except KeyboardInterrupt:
         print(f"{args.robot_id}: agent stopped", flush=True)
-    except AgentError as exc:
+    except (AgentError, UARTError) as exc:
         print(f"{args.robot_id}: {exc}", file=sys.stderr)
         return 1
     return 0

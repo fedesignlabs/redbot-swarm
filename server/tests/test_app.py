@@ -79,6 +79,26 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual(robot["mode"], "idle")
         self.assertEqual(robot["sensors"], {"front_range_m": 0.7})
 
+    def test_reports_button_state_and_press_count(self) -> None:
+        report = self.client.post(
+            "/api/robots/robot-01/state",
+            json={
+                "mode": "idle",
+                "motion": {"status": "unknown"},
+                "health": {"status": "unknown"},
+                "sensors": {
+                    "button": {"pressed": False, "press_count": 3},
+                },
+            },
+        )
+
+        self.assertEqual(report.status_code, 202)
+        robot = self.client.get("/api/robots").json()[0]
+        self.assertEqual(
+            robot["sensors"],
+            {"button": {"pressed": False, "press_count": 3}},
+        )
+
     def test_robot_state_is_stale_when_heartbeat_expires(self) -> None:
         client = TestClient(
             create_app(

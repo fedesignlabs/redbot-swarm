@@ -25,8 +25,16 @@ pins.
 
 On the Zero W, enable the serial hardware and disable the serial login
 console; the host device is `/dev/serial0`. See the Raspberry Pi setup steps in
-the [README](../README.md). The current Pico LED-test image initializes this
-UART but does not yet parse host commands.
+the [README](../README.md). The configured `redbot-agent` owns this device,
+sending wheel-target test frames and receiving the Pico's debounced button
+state. The Pico LED-test image applies wheel targets to its LEDs only; keep
+motors disconnected.
+
+The host sends `W,<left_rad_s>,<right_rad_s>\n` frames. The Pico returns
+`B,1\n` while the debounced button is pressed and `B,0\n` while released,
+including periodic state frames so a newly started agent can discover the
+current state. Do not run the standalone `redbot-uart-test` while the agent
+owns `/dev/serial0`.
 
 ## Temporary Pico 2 W LED-test connections
 
@@ -44,7 +52,8 @@ Use one current-limiting resistor per LED and connect each LED return to Pico
 GND. Connect the button between GP14 and Pico 3V3; the test firmware enables
 the internal pull-down, so a press reads high. Do not connect 5 V to GP14.
 These assignments are for the LED test only and must not be assumed to match a
-future motor driver.
+future motor driver. The button is debounced for 30 ms, continues to pause or
+resume the LED test, and its state is sent to the Zero over UART1.
 
 Connect Pico GND to Debug Probe UART GND and cross TX/RX (GP16 TX to Probe RX,
 GP17 RX to Probe TX). The test logs at 115200 baud, 8 data bits, no parity,
@@ -70,6 +79,10 @@ Do not connect motors, an H-bridge, or motor power for this test.
 - Pico GPIO is 3.3 V; never apply 5 V to a GPIO pin.
 - Cross UART TX/RX and connect the Zero and Pico grounds; do not connect their
   power rails through the UART wiring.
+- The UART LED test maps 5 rad/s to full LED brightness as a visualization
+  scale, not a calibrated motor-speed limit. It does not control motors.
+- The agent owns `/dev/serial0` for both target transmission and button
+  reception; do not run two serial clients at once.
 - Confirm the H-bridge motor-supply and logic-supply pins from its datasheet.
 - Never power a motor from a Pico GPIO or the Pico 3.3 V rail.
 - Tie grounds together only as required by the verified power and signal design.

@@ -4,6 +4,7 @@
 #include "pico/stdlib.h"
 #include "redbot/hbridge.h"
 #include "redbot/watchdog.h"
+#include "redbot/wheel_target_protocol.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -23,13 +24,16 @@ enum {
     DEBUG_UART_BAUD = 115200,
     PWM_TOP = 255,
     BUTTON_DEBOUNCE_MS = 30,
+    BUTTON_REPORT_INTERVAL_MS = 250,
     COMMAND_TIMEOUT_MS = 800,
     STEP_DURATION_MS = 1800,
     IDLE_DURATION_MS = 1000,
-    LOOP_INTERVAL_MS = 10
+    LOOP_INTERVAL_MS = 10,
+    HOST_UART_FRAME_CAPACITY = 64
 };
 
 #define PWM_CLOCK_DIVIDER 125.0f
+#define UART_LED_MAX_RAD_S 5.0f
 
 typedef struct {
     const char *name;
@@ -44,6 +48,12 @@ typedef struct {
     bool stable_pressed;
     uint32_t raw_change_ms;
 } button_state_t;
+
+typedef struct {
+    bool active;
+    float left_rad_s;
+    float right_rad_s;
+} host_control_state_t;
 
 static const uint output_gpios[] = {
     LEFT_A_GPIO,
@@ -66,6 +76,15 @@ static const test_step_t test_steps[] = {
 };
 
 static redbot_watchdog_t command_watchdog;
+static char host_uart_frame[HOST_UART_FRAME_CAPACITY];
+static size_t host_uart_frame_length;
+static bool host_uart_frame_too_long;
+static bool host_uart_frame_invalid;
+
+static void turn_outputs_off(void);
+static void apply_motor_commands(float left_command, float right_command);
+static void refresh_watchdog_or_panic(uint32_t now_ms);
+static void apply_wheel_targets_to_leds(float left_rad_s, float right_rad_s);
 
 static void initialize_host_uart(void) {
     gpio_set_function(
@@ -96,6 +115,78 @@ static void initialize_debug_uart(void) {
 static void debug_message(const char *message) {
     uart_puts(uart0, message);
     uart_puts(uart0, "\r\n");
+}
+
+static void receive_host_uart_frames(
+    host_control_state_t *host_control,
+    bool paused,
+    uint32_t now_ms,
+    bool *watchdog_expiry_logged
+) {
+    while (uart_is_readable(uart1)) {
+        const int character = uart_getc(uart1);
+        if (character < 0) {
+            continue;
+        }
+
+        if (character == '\r') {
+            continue;
+        }
+
+        if (character == '\n') {
+            if (host_uart_frame_too_long) {
+                debug_message("Host UART1 frame too long; discarded");
+            } else if (host_uart_frame_invalid) {
+                debug_message("Host UART1 frame contains invalid characters");
+            } else {
+                host_uart_frame[host_uart_frame_length] = '\0';
+                float left_rad_s;
+                float right_rad_s;
+                if (redbot_wheel_target_parse(
+                        host_uart_frame,
+                        &left_rad_s,
+                        &right_rad_s
+                    )) {
+                    host_control->active = true;
+                    host_control->left_rad_s = left_rad_s;
+                    host_control->right_rad_s = right_rad_s;
+                    refresh_watchdog_or_panic(now_ms);
+                    if (!paused) {
+                        apply_wheel_targets_to_leds(
+                            left_rad_s,
+                            right_rad_s
+                        );
+                    }
+                    *watchdog_expiry_logged = false;
+                    uart_puts(uart0, "Host UART1 received: ");
+                    uart_puts(uart0, host_uart_frame);
+                    uart_puts(uart0, "\r\n");
+                } else {
+                    debug_message("Host UART1 frame invalid; discarded");
+                }
+            }
+
+            host_uart_frame_length = 0;
+            host_uart_frame_too_long = false;
+            host_uart_frame_invalid = false;
+            continue;
+        }
+
+        if (character < ' ' || character > '~') {
+            host_uart_frame_invalid = true;
+            continue;
+        }
+        if (host_uart_frame_too_long || host_uart_frame_invalid) {
+            continue;
+        }
+        if (host_uart_frame_length >= sizeof(host_uart_frame) - 1U) {
+            host_uart_frame_too_long = true;
+            continue;
+        }
+
+        host_uart_frame[host_uart_frame_length] = (char)character;
+        ++host_uart_frame_length;
+    }
 }
 
 static void turn_outputs_off(void) {
@@ -152,6 +243,24 @@ static void apply_motor_commands(float left_command, float right_command) {
     pwm_set_gpio_level(RIGHT_B_GPIO, right_output.input_b ? right_level : 0);
 }
 
+static float wheel_target_to_led_command(float wheel_rad_s) {
+    const float command = wheel_rad_s / UART_LED_MAX_RAD_S;
+    if (command > 1.0f) {
+        return 1.0f;
+    }
+    if (command < -1.0f) {
+        return -1.0f;
+    }
+    return command;
+}
+
+static void apply_wheel_targets_to_leds(float left_rad_s, float right_rad_s) {
+    apply_motor_commands(
+        wheel_target_to_led_command(left_rad_s),
+        wheel_target_to_led_command(right_rad_s)
+    );
+}
+
 static void refresh_watchdog_or_panic(uint32_t now_ms) {
     if (!redbot_watchdog_refresh(&command_watchdog, now_ms)) {
         turn_outputs_off();
@@ -179,7 +288,7 @@ static void initialize_button(button_state_t *button, uint32_t now_ms) {
     button->raw_change_ms = now_ms;
 }
 
-static bool button_press_event(button_state_t *button, uint32_t now_ms) {
+static bool update_button_state(button_state_t *button, uint32_t now_ms) {
     const bool raw_pressed = gpio_get(BUTTON_GPIO) != 0;
 
     if (raw_pressed != button->raw_pressed) {
@@ -190,10 +299,14 @@ static bool button_press_event(button_state_t *button, uint32_t now_ms) {
     if (button->raw_pressed != button->stable_pressed &&
         (uint32_t)(now_ms - button->raw_change_ms) >= BUTTON_DEBOUNCE_MS) {
         button->stable_pressed = button->raw_pressed;
-        return button->stable_pressed;
+        return true;
     }
 
     return false;
+}
+
+static void send_button_state(bool pressed) {
+    uart_puts(uart1, pressed ? "B,1\n" : "B,0\n");
 }
 
 int main(void) {
@@ -214,6 +327,8 @@ int main(void) {
 
     button_state_t button;
     initialize_button(&button, now_ms);
+    send_button_state(button.stable_pressed);
+    uint32_t last_button_report_ms = now_ms;
 
     const size_t step_count = sizeof(test_steps) / sizeof(test_steps[0]);
     size_t step_index = 0;
@@ -221,19 +336,59 @@ int main(void) {
     uint32_t paused_at_ms = 0;
     bool paused = false;
     bool watchdog_expiry_logged = false;
+    host_control_state_t host_control = {false, 0.0f, 0.0f};
 
     begin_step(&test_steps[step_index], now_ms);
 
     while (true) {
         now_ms = to_ms_since_boot(get_absolute_time());
+        receive_host_uart_frames(
+            &host_control,
+            paused,
+            now_ms,
+            &watchdog_expiry_logged
+        );
 
-        if (button_press_event(&button, now_ms)) {
+        const bool button_changed = update_button_state(&button, now_ms);
+        if (button_changed) {
+            send_button_state(button.stable_pressed);
+            last_button_report_ms = now_ms;
+        } else if (
+            (uint32_t)(now_ms - last_button_report_ms) >=
+            BUTTON_REPORT_INTERVAL_MS
+        ) {
+            send_button_state(button.stable_pressed);
+            last_button_report_ms = now_ms;
+        }
+
+        if (button_changed && button.stable_pressed) {
             if (paused) {
                 paused = false;
                 step_started_ms += (uint32_t)(now_ms - paused_at_ms);
                 debug_message("button: resumed");
-                begin_step(&test_steps[step_index], now_ms);
-                watchdog_expiry_logged = false;
+                if (host_control.active) {
+                    bool expired = false;
+                    if (!redbot_watchdog_expired(
+                            &command_watchdog,
+                            now_ms,
+                            &expired
+                        )) {
+                        turn_outputs_off();
+                        panic("Could not check the Pico LED test watchdog");
+                    }
+                    if (expired) {
+                        turn_outputs_off();
+                    } else {
+                        apply_wheel_targets_to_leds(
+                            host_control.left_rad_s,
+                            host_control.right_rad_s
+                        );
+                    }
+                    watchdog_expiry_logged = expired;
+                } else {
+                    begin_step(&test_steps[step_index], now_ms);
+                    watchdog_expiry_logged = false;
+                }
             } else {
                 paused = true;
                 paused_at_ms = now_ms;
@@ -242,7 +397,7 @@ int main(void) {
             }
         }
 
-        if (!paused &&
+        if (!paused && !host_control.active &&
             (uint32_t)(now_ms - step_started_ms) >= test_steps[step_index].duration_ms) {
             step_index = (step_index + 1U) % step_count;
             step_started_ms = now_ms;
@@ -251,7 +406,8 @@ int main(void) {
         }
 
         if (!paused) {
-            if (test_steps[step_index].refresh_command) {
+            if (!host_control.active &&
+                test_steps[step_index].refresh_command) {
                 refresh_watchdog_or_panic(now_ms);
             }
 

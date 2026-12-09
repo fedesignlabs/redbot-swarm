@@ -13,6 +13,7 @@ add_executable(redbot_pico2w_led_test
     main.c
     ../src/hbridge.c
     ../src/watchdog.c
+    ../src/wheel_target_protocol.c
 )
 
 target_include_directories(redbot_pico2w_led_test PRIVATE ../include)

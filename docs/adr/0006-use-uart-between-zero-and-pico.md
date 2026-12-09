@@ -18,8 +18,10 @@ hardware flow control. On the Zero, use GPIO14/TXD and GPIO15/RXD through
 GP16/GP17 available for Debug Probe output.
 
 The Zero sends left/right wheel targets; the Pico remains responsible for
-motor control and command freshness. The wire-message format and runtime
-sender/receiver are follow-up work.
+motor control and command freshness. The UART LED-test image accepts
+newline-delimited `W,<left_rad_s>,<right_rad_s>\n` test frames and returns
+debounced button state as `B,1\n` or `B,0\n`. These frames drive only the LED
+stand-in, not motor outputs.
 
 ## Alternatives considered
 
@@ -36,6 +38,9 @@ sender/receiver are follow-up work.
   serial login console.
 - Keep the Pico watchdog below the transport so a disconnected or stalled
   Zero cannot leave stale motor output active.
-- The selected UART pins are configured in the Pico LED-test target, but the
-  current image does not parse host commands. A framed command protocol and
-  production receiver remain to be implemented and tested.
+- When configured, `redbot-agent` owns the UART, sends bounded wheel-target
+  test frames, receives button state, and reports button state/count to the
+  server. The standalone serial test must not run at the same time.
+- In the LED-test image, target sign selects the direction LED and 5 rad/s
+  maps to full brightness; this visualization scale is not motor calibration.
+  Production motor control and encoder feedback remain follow-up work.
