@@ -122,6 +122,74 @@ reconnecting, but does not execute or complete it. Therefore, later tasks stay
 queued while one is accepted. The UART link to the Pico is not used by this
 agent.
 
+#### Start the Zero agent automatically at boot
+
+The Zero agent can run under `systemd`. On the Pi, use the same checkout and
+virtual environment from the setup above. The environment file holds the
+shared token and is readable only by root and the service user's primary
+group. The service runs as that unprivileged user, starts after networking is
+online, and restarts if the agent exits.
+
+```sh
+# Record the account and home directory used by the service.
+PI_USER="$(id -un)"
+PI_HOME="$HOME"
+
+# Create a protected directory and an environment file readable by the service group.
+sudo install -d -o root -g "$(id -gn)" -m 0750 /etc/redbot-swarm
+sudo install -o root -g "$(id -gn)" -m 0640 /dev/null /etc/redbot-swarm/agent.env
+
+# Enter the token without echoing it; save it with the server URL and robot ID.
+read -r -s -p 'Bearer token: ' REDBOT_AGENT_TOKEN
+printf '\n'
+{
+  printf '%s\n' 'REDBOT_SERVER_URL=http://<PC-LAN-IP>:8000'
+  printf '%s\n' 'REDBOT_ROBOT_ID=robot-01'
+  printf 'REDBOT_AGENT_TOKEN=%s\n' "$REDBOT_AGENT_TOKEN"
+} | sudo tee /etc/redbot-swarm/agent.env >/dev/null
+unset REDBOT_AGENT_TOKEN
+
+# Install a boot-starting systemd unit; the shell expands the user and home paths.
+sudo tee /etc/systemd/system/redbot-agent.service >/dev/null <<EOF
+[Unit]
+Description=RedBot Swarm Zero agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=$PI_USER
+WorkingDirectory=$PI_HOME/redbot-swarm
+EnvironmentFile=/etc/redbot-swarm/agent.env
+ExecStart=$PI_HOME/redbot-swarm/.venv/bin/python -m redbot_swarm.agent --interval 1 --state-file $PI_HOME/.redbot-swarm/robot-01.sqlite3
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# Register the unit for boot and start it now.
+sudo systemctl daemon-reload
+sudo systemctl enable --now redbot-agent.service
+
+# Check whether it is enabled, running, and successfully contacting the server.
+systemctl is-enabled redbot-agent.service
+systemctl is-active redbot-agent.service
+journalctl -u redbot-agent.service -n 10 --no-pager
+```
+
+Replace `<PC-LAN-IP>` with the PC's current LAN address. If the checkout is
+not at `$HOME/redbot-swarm`, adjust `WorkingDirectory` and `ExecStart` in the
+unit before enabling it. Check the systemd status and logs after reboot.
+
+This configures automatic startup only for the Pi agent. The PC server is
+still started manually and must be running and reachable for the agent to
+report online; it is not currently installed as a Windows service or scheduled
+task.
+
 The bearer token is sent over plain HTTP, so use this only on a trusted,
 private LAN. Do not port-forward the service or use it on an untrusted network;
 TLS or a VPN is needed for that. This MVP uses one shared token for the
