@@ -13,16 +13,18 @@ flowchart LR
     simulator["Simulator<br/>fake robot state"]
 
     subgraph pc["PC / server"]
-        api["FastAPI dashboard + REST API<br/>localhost by default<br/>Bearer token for LAN mode"]
+        api["FastAPI dashboard + REST API<br/>LAN mode: bearer token required"]
         serverdb[("SQLite<br/>task queue + latest reported state")]
         api --> serverdb
     end
 
     subgraph robot["Robot: robot-01"]
+        supervisor["systemd<br/>redbot-agent.service<br/>enabled at boot"]
         zero["RPi Zero W / Zero 2 W<br/>redbot-agent"]
         agentdb[("Local SQLite<br/>accepted task")]
         pico["Pico 2 W<br/>LED-test image<br/>UART1 configured; no receiver"]
         motors["Motor driver + motors<br/>not integrated"]
+        supervisor -->|"starts / restarts on failure"| zero
     end
 
     operator -->|"HTML / REST"| api
@@ -57,6 +59,14 @@ connectivity, polls for tasks, and persists the accepted task in a local
 SQLite file. Until hardware integration is added, it reports motion, health,
 and sensors as `unknown` and does not execute or complete tasks.
 
+The deployed Zero runs the agent as `redbot-agent.service`, enabled at boot and
+ordered after `network-online.target`. The unit restarts the agent on failure;
+its bearer token is loaded from a protected environment file, and the accepted
+task database is stored under the service user's home directory. The PC server
+is started manually in its Python environment; it is not currently configured
+as a Windows service or scheduled task, so it must be running for the Zero to
+connect.
+
 The target design has the Zero execute accepted tasks and translate onboard
 motion into wheel targets; the PC server is not part of the time-critical
 motor-control loop. Once onboard execution exists, losing the PC connection
@@ -69,9 +79,11 @@ The MVP uses HTTP polling and binds to localhost by default. LAN binding
 requires a shared bearer token of at least 32 characters; the API is protected
 and the dashboard accepts the token for the current browser tab. Bearer tokens
 are sent over HTTP, so LAN mode is only for a trusted private network. Do not
-port-forward the server. Hardware telemetry and task execution are not
-implemented. Supported task types and fields depend on the robot's eventual
-sensors and localization support.
+port-forward the server. The current LAN deployment binds to all interfaces
+and uses a Windows Firewall rule restricted to the robot's local subnet.
+Hardware telemetry and task execution are not implemented. Supported task
+types and fields depend on the robot's eventual sensors and localization
+support.
 
 ### Software layers and processes
 
@@ -120,8 +132,9 @@ flowchart TB
 The PC web dependencies are isolated in `server/`; the Zero agent in `host/`
 uses the Python standard library plus SQLite. The existing kinematics library
 and portable Pico firmware core are not yet wired into the agent-to-Pico path.
-`redbot-server` and `redbot-agent` are foreground processes today; no Windows
-service or Raspberry Pi `systemd` unit is included.
+`redbot-agent` runs under the Raspberry Pi `systemd` supervisor. The PC's
+`redbot-server` is manually started and has no Windows service or scheduled
+task configured.
 
 ### Remote commands
 
@@ -157,6 +170,10 @@ transport boundary separate from the motion math.
 
 LAN requests use `Authorization: Bearer <token>`. The Zero and PC share the
 MVP token. The API does not yet enforce per-robot roles.
+
+The Pi's `redbot-agent.service` uses the URL, robot ID, and token from
+`/etc/redbot-swarm/agent.env`. Protect this file from other users. The service
+stores its local task state in `$HOME/.redbot-swarm/<robot-id>.sqlite3`.
 
 ### Task acceptance and reconnect sequence
 

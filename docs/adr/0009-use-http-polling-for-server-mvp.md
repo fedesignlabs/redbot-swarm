@@ -34,6 +34,9 @@ protocol, not the final secured network transport for physical robots.
   across server restarts.
 - Polling is adequate for high-level tasks and low-rate MVP telemetry, but is
   not intended for time-critical control or high-bandwidth sensor streams.
-- Authentication, secured LAN access, the real Zero agent, and the final
-  robot messaging transport remain follow-up work. Do not expose this MVP to
-  untrusted networks or connect it to real motor control.
+- Bearer authentication for trusted-LAN access and the lightweight Zero
+  polling agent are now implemented. The agent reports unknown hardware state,
+  retains accepted tasks, and does not execute them.
+- TLS or a VPN for untrusted networks, hardware telemetry, and onboard task
+  execution remain follow-up work. Do not expose this MVP to untrusted
+  networks or connect it to real motor control.

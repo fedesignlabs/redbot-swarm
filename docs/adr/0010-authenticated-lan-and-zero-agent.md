@@ -22,6 +22,11 @@ before acknowledging it, and re-acknowledges it after reconnecting. For now,
 motion, health, and sensor values are reported as unknown. The agent does not
 execute or complete tasks.
 
+On the deployed Raspberry Pi, supervise the agent with a `systemd` unit enabled
+at boot and ordered after `network-online.target`. Load its bearer token from a
+protected environment file, run under the normal robot user, and restart on
+failure. The PC server remains manually started for this development setup.
+
 ## Alternatives considered
 
 - Keep the server localhost-only: rejected because a robot on the LAN cannot
@@ -40,6 +45,8 @@ execute or complete tasks.
 - The Zero's local SQLite record preserves one accepted task across agent
   restarts and PC outages. Since task execution is not implemented, that task
   remains accepted and later tasks stay queued.
+- The Zero agent starts automatically at boot under `systemd`; the PC server
+  must still be started manually and be reachable for current robot status.
 - The API uses plain HTTP in this MVP. Restrict it to a trusted private LAN;
   use TLS or a VPN before operating over an untrusted network.
 - The agent does not use the Zero-to-Pico UART and does not control motors.
