@@ -17,11 +17,38 @@ Debug Probe. Connect the signals crossed, share ground, and use 115200 baud,
 | Pico 2 W GP8 / UART1 TX, physical pin 11 | Zero W GPIO15 / RXD, physical pin 10 |
 | Zero W GND, physical pin 6 | Pico 2 W GND, physical pin 13 |
 
-Both UARTs use 3.3 V logic. Do not connect either board's 5 V or 3.3 V power
-pin as part of this signal link; power the boards and motors from their
-verified supplies. The shared ground is required as the UART signal reference.
-Keep GP8 and GP9 reserved for this link when assigning motor-driver or encoder
-pins.
+```mermaid
+flowchart LR
+    zero["Raspberry Pi Zero W"]
+    pico["Pico 2 W"]
+    probe["Raspberry Pi Debug Probe"]
+    pc["Development PC"]
+    breadboard["Pico breadboard<br/>4 LEDs, resistors, pushbutton"]
+    zero_supply["Zero 5 V supply"]
+    pico_supply["Pico supply<br/>(verify source/topology)"]
+
+    zero_supply -->|"Micro-USB to PWR IN"| zero
+    zero -->|"Pin 8 GPIO14 TXD -> Pico pin 12 GP9 UART1 RX<br/>115200 8N1"| pico
+    pico -->|"Pin 11 GP8 UART1 TX -> Zero pin 10 GPIO15 RXD<br/>115200 8N1"| zero
+    zero ---|"Zero pin 6 GND -> Pico pin 13 GND"| pico
+    pico_supply -.->|"Pico USB power input; verify"| pico
+
+    pico -->|"Pin 1 GP0 -> R1 -> Left A LED<br/>Pin 4 GP2 -> R2 -> Left B LED"| breadboard
+    pico -->|"Pin 5 GP3 -> R3 -> Right A LED<br/>Pin 6 GP4 -> R4 -> Right B LED"| breadboard
+    breadboard -->|"LED returns -> Pico pin 13 GND"| pico
+    pico -->|"Pin 36 3V3_OUT -> pushbutton -> pin 19 GP14<br/>GP14 internal pull-down to GND"| breadboard
+
+    pico -->|"UART0: pin 21 GP16 TX -> Probe UART RX"| probe
+    probe -->|"UART0: Probe UART TX -> pin 22 GP17 RX<br/>Probe UART GND -> Pico pin 13 GND"| pico
+    pico <-->|"SWD: SWCLK / SWDIO / GND, Pico pads to Probe SWD"| probe
+    probe -->|"USB for CMSIS-DAP and serial monitor"| pc
+```
+
+The diagram labels the Zero's PWR IN port and the Pico USB power input; the
+actual supply/regulator arrangement must still be verified. Do not connect
+either board's 5 V or 3.3 V power pin as part of the UART link. Both UARTs use
+3.3 V logic, and the shared ground is required as the signal reference. Keep
+GP8 and GP9 reserved for the Zero-to-Pico link when assigning other pins.
 
 On the Zero W, enable the serial hardware and disable the serial login
 console; the host device is `/dev/serial0`. See the Raspberry Pi setup steps in
@@ -38,26 +65,31 @@ owns `/dev/serial0`.
 
 ## Temporary Pico 2 W LED-test connections
 
-| Pico 2 W GPIO | Test signal |
-| --- | --- |
-| GP0 | Left channel A |
-| GP2 | Left channel B |
-| GP3 | Right channel A |
-| GP4 | Right channel B |
-| GP14 | Active-high push button input |
-| GP16 | UART0 TX to Debug Probe UART RX |
-| GP17 | UART0 RX from Debug Probe UART TX |
+| Pico 2 W GPIO | Physical pin | Breadboard / Debug Probe connection |
+| --- | --- | --- |
+| GP0 | Header pin 1 | R1 -> Left A LED -> Pico GND, pin 13 |
+| GP2 | Header pin 4 | R2 -> Left B LED -> Pico GND, pin 13 |
+| GP3 | Header pin 5 | R3 -> Right A LED -> Pico GND, pin 13 |
+| GP4 | Header pin 6 | R4 -> Right B LED -> Pico GND, pin 13 |
+| GP14 | Header pin 19 | Pushbutton to Pico 3V3_OUT, pin 36 |
+| GP16 / UART0 TX | Header pin 21 | Debug Probe UART RX |
+| GP17 / UART0 RX | Header pin 22 | Debug Probe UART TX |
+| Pico GND | Header pin 13 | LED returns and Debug Probe UART GND |
+| SWCLK / SWDIO / GND | SWD pads/connector | Debug Probe SWD connector |
 
-Use one current-limiting resistor per LED and connect each LED return to Pico
-GND. Connect the button between GP14 and Pico 3V3; the test firmware enables
-the internal pull-down, so a press reads high. Do not connect 5 V to GP14.
-These assignments are for the LED test only and must not be assumed to match a
-future motor driver. The button is debounced for 30 ms, continues to pause or
-resume the LED test, and its state is sent to the Zero over UART1.
+Use one current-limiting resistor per LED, in series between its GPIO and LED;
+connect each LED return to Pico GND. The button connects GP14 to 3V3_OUT. The
+firmware enables GP14's internal pull-down, so a press reads high. Do not
+connect 5 V to GP14. These assignments are for the LED test only and must not
+be assumed to match a future motor driver. The button is debounced for 30 ms,
+continues to pause or resume the LED test, and its state is sent to the Zero
+over UART1.
 
-Connect Pico GND to Debug Probe UART GND and cross TX/RX (GP16 TX to Probe RX,
-GP17 RX to Probe TX). The test logs at 115200 baud, 8 data bits, no parity,
-and 1 stop bit (8N1).
+The Debug Probe's USB connection goes to the development PC for SWD flashing
+and serial monitoring. Its UART connection crosses TX/RX (Pico GP16 TX to
+Probe UART RX; Probe UART TX to Pico GP17 RX) and shares Pico GND. Its separate
+SWD connection uses SWCLK, SWDIO, and GND at the Pico SWD pads/connector. UART0
+logs at 115200 baud, 8 data bits, no parity, and 1 stop bit (8N1).
 
 Do not connect motors, an H-bridge, or motor power for this test.
 
