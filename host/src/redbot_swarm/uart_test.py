@@ -27,8 +27,8 @@ def _positive_finite_float(value: str) -> float:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Send diagnostic wheel targets over UART; the Pico LED-test image "
-            "mirrors them on LEDs only."
+            "Send diagnostic wheel targets over UART; the Pico maps them to "
+            "open-loop motor output."
         )
     )
     parser.add_argument("--device", default=DEFAULT_SERIAL_DEVICE)
@@ -87,7 +87,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(
                 f"Sending left={targets.left_rad_s:.6g} rad/s, "
                 f"right={targets.right_rad_s:.6g} rad/s on {args.device} "
-                f"for {args.duration_seconds:g}s; Ctrl+C stops early.",
+                f"for {args.duration_seconds:g}s; motor output is enabled, "
+                "so keep the wheels raised. Ctrl+C stops early.",
                 flush=True,
             )
             deadline = time.monotonic() + args.duration_seconds

@@ -1,4 +1,6 @@
 #include "redbot/hbridge.h"
+#include "redbot/hcsr04.h"
+#include "redbot/led_command_protocol.h"
 #include "redbot/pid.h"
 #include "redbot/watchdog.h"
 #include "redbot/wheel_target_protocol.h"
@@ -28,6 +30,43 @@ static void test_hbridge_mapping(void) {
     assert(!redbot_hbridge_map_command(1.01f, &output));
     assert(!redbot_hbridge_map_command(NAN, &output));
     assert(!redbot_hbridge_map_command(0.0f, NULL));
+}
+
+static void test_wheel_target_normalization(void) {
+    float command = 42.0f;
+
+    assert(redbot_hbridge_normalize_wheel_target(2.5f, 5.0f, &command));
+    assert(command == 0.5f);
+    assert(redbot_hbridge_normalize_wheel_target(-2.5f, 5.0f, &command));
+    assert(command == -0.5f);
+    assert(redbot_hbridge_normalize_wheel_target(8.0f, 5.0f, &command));
+    assert(command == 1.0f);
+    assert(redbot_hbridge_normalize_wheel_target(-8.0f, 5.0f, &command));
+    assert(command == -1.0f);
+
+    command = 42.0f;
+    assert(!redbot_hbridge_normalize_wheel_target(NAN, 5.0f, &command));
+    assert(!redbot_hbridge_normalize_wheel_target(1.0f, 0.0f, &command));
+    assert(!redbot_hbridge_normalize_wheel_target(1.0f, 5.0f, NULL));
+    assert(command == 42.0f);
+}
+
+static void test_hcsr04_pulse_conversion_and_range(void) {
+    uint32_t distance_mm = 999U;
+
+    assert(redbot_hcsr04_pulse_to_distance_mm(1000U, &distance_mm));
+    assert(distance_mm == 171U);
+    assert(redbot_hcsr04_pulse_to_distance_mm(117U, &distance_mm));
+    assert(distance_mm == 20U);
+    assert(redbot_hcsr04_pulse_to_distance_mm(23300U, &distance_mm));
+    assert(distance_mm == 3995U);
+
+    distance_mm = 999U;
+    assert(!redbot_hcsr04_pulse_to_distance_mm(0U, &distance_mm));
+    assert(!redbot_hcsr04_pulse_to_distance_mm(100U, &distance_mm));
+    assert(!redbot_hcsr04_pulse_to_distance_mm(30000U, &distance_mm));
+    assert(!redbot_hcsr04_pulse_to_distance_mm(1000U, NULL));
+    assert(distance_mm == 999U);
 }
 
 static void test_watchdog_expiry_and_rollover(void) {
@@ -107,6 +146,45 @@ static void test_wheel_target_protocol(void) {
     assert(!redbot_wheel_target_parse("W,1,2", &left_rad_s, NULL));
 }
 
+static void test_led_command_protocol(void) {
+    redbot_led_levels_t levels = {10, 20, 30, 40};
+
+    assert(redbot_led_command_parse("L,0,1,255,42", &levels));
+    assert(levels.left_a == 0);
+    assert(levels.left_b == 1);
+    assert(levels.right_a == 255);
+    assert(levels.right_b == 42);
+
+    const char *invalid_frames[] = {
+        "",
+        "L",
+        "L,",
+        "L,1,2,3",
+        "L,1,2,3,4,5",
+        "L,-1,2,3,4",
+        "L,256,2,3,4",
+        "L,1,2,3,4 trailing",
+        "L,1,,3,4",
+        "X,1,2,3,4",
+    };
+    levels.left_a = 10;
+    levels.left_b = 20;
+    levels.right_a = 30;
+    levels.right_b = 40;
+    for (size_t index = 0;
+         index < sizeof(invalid_frames) / sizeof(invalid_frames[0]);
+         ++index) {
+        assert(!redbot_led_command_parse(invalid_frames[index], &levels));
+        assert(levels.left_a == 10);
+        assert(levels.left_b == 20);
+        assert(levels.right_a == 30);
+        assert(levels.right_b == 40);
+    }
+
+    assert(!redbot_led_command_parse(NULL, &levels));
+    assert(!redbot_led_command_parse("L,0,0,0,0", NULL));
+}
+
 static void test_pid_response_and_output_limit(void) {
     redbot_pid_t pid;
     float output;
@@ -166,9 +244,12 @@ static void test_pid_rejects_negative_gains(void) {
 
 int main(void) {
     test_hbridge_mapping();
+    test_wheel_target_normalization();
+    test_hcsr04_pulse_conversion_and_range();
     test_watchdog_expiry_and_rollover();
     test_watchdog_configuration();
     test_wheel_target_protocol();
+    test_led_command_protocol();
     test_pid_response_and_output_limit();
     test_pid_anti_windup_and_invalid_input();
     test_pid_integral_accumulates();

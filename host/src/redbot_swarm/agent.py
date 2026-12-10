@@ -17,11 +17,17 @@ from urllib.request import Request, urlopen
 from redbot_swarm.models import TwistCommand, WheelTargets
 from redbot_swarm.motion.kinematics import differential_drive_targets
 from redbot_swarm.remote.keys import velocity_command_key
-from redbot_swarm.uart import PicoUartLink, UARTError
+from redbot_swarm.uart import (
+    PicoUartLink,
+    UARTError,
+    parse_button_state_frame,
+    parse_range_frame,
+)
 
 UART_SERVICE_INTERVAL_SECONDS = 0.02
 UART_TARGET_INTERVAL_SECONDS = 0.1
 BUTTON_STATE_STALE_AFTER_SECONDS = 1.0
+RANGE_STATE_STALE_AFTER_SECONDS = 1.0
 
 
 class AgentError(Exception):
@@ -267,7 +273,7 @@ class ZeroAgent:
         self.state_store = state_store
         self.interval_seconds = interval_seconds
         if test_wheel_targets is not None and uart_link is None:
-            raise AgentStateError("Pico UART is required for a UART LED test")
+            raise AgentStateError("Pico UART is required for a UART motor test")
         if (
             not math.isfinite(uart_test_duration_seconds)
             or uart_test_duration_seconds <= 0.0
@@ -277,6 +283,9 @@ class ZeroAgent:
             )
         self.uart_link = uart_link
         self._button_state_received_at: float | None = None
+        self._range_state_received_at: float | None = None
+        self._range_status = "unknown"
+        self._range_distance_mm: int | None = None
         self.test_wheel_targets = test_wheel_targets
         test_started_at = time.monotonic()
         self._uart_test_deadline = (
@@ -314,28 +323,43 @@ class ZeroAgent:
         if self.uart_link is None:
             sensors: dict[str, Any] = {"status": "unknown"}
         else:
+            now = time.monotonic()
             button_pressed, button_press_count = (
                 self.state_store.load_button_state()
             )
             if (
                 button_pressed is None
                 or self._button_state_received_at is None
-                or time.monotonic() - self._button_state_received_at
+                or now - self._button_state_received_at
                 > BUTTON_STATE_STALE_AFTER_SECONDS
             ):
-                sensors = {
-                    "button": {
-                        "status": "unknown",
-                        "press_count": button_press_count,
-                    }
+                button_sensor = {
+                    "status": "unknown",
+                    "press_count": button_press_count,
                 }
             else:
-                sensors = {
-                    "button": {
-                        "pressed": button_pressed,
-                        "press_count": button_press_count,
-                    }
+                button_sensor = {
+                    "pressed": button_pressed,
+                    "press_count": button_press_count,
                 }
+
+            if (
+                self._range_state_received_at is None
+                or now - self._range_state_received_at
+                > RANGE_STATE_STALE_AFTER_SECONDS
+            ):
+                range_status = "unknown"
+                distance_mm = None
+            else:
+                range_status = self._range_status
+                distance_mm = self._range_distance_mm
+            sensors = {
+                "button": button_sensor,
+                "front_range_m": (
+                    distance_mm / 1000.0 if distance_mm is not None else None
+                ),
+                "front_range_status": range_status,
+            }
         self._call(
             f"/api/robots/{self.robot_id}/state",
             method="POST",
@@ -352,11 +376,38 @@ class ZeroAgent:
         if self.uart_link is None:
             return
 
-        button_states = self.uart_link.read_button_states()
-        if button_states:
-            self._button_state_received_at = now
-        for pressed in button_states:
-            self.state_store.record_button_state(pressed)
+        for frame in self.uart_link.read_frames():
+            if frame.startswith("B,"):
+                try:
+                    pressed = parse_button_state_frame(frame)
+                except ValueError as exc:
+                    print(
+                        f"discarded Pico UART frame {frame!r}: {exc}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                else:
+                    self._button_state_received_at = now
+                    self.state_store.record_button_state(pressed)
+            elif frame.startswith("R,"):
+                try:
+                    range_status, distance_mm = parse_range_frame(frame)
+                except ValueError as exc:
+                    print(
+                        f"discarded Pico UART frame {frame!r}: {exc}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                else:
+                    self._range_state_received_at = now
+                    self._range_status = range_status
+                    self._range_distance_mm = distance_mm
+            else:
+                print(
+                    f"discarded unknown Pico UART frame {frame!r}",
+                    file=sys.stderr,
+                    flush=True,
+                )
 
         if self.test_wheel_targets is None or self._uart_stop_sent:
             return
@@ -366,7 +417,7 @@ class ZeroAgent:
         if now >= deadline:
             self.uart_link.send_wheel_targets(WheelTargets(0.0, 0.0))
             self._uart_stop_sent = True
-            print("UART LED test finished; zero target sent.", flush=True)
+            print("UART motor test finished; zero target sent.", flush=True)
             return
         if now >= self._next_uart_target_at:
             self.uart_link.send_wheel_targets(self.test_wheel_targets)
@@ -450,8 +501,8 @@ class ZeroAgent:
             if deadline is None:
                 raise AgentStateError("UART test deadline is missing")
             print(
-                f"Sending UART LED-test targets for "
-                f"{deadline - time.monotonic():.2f}s.",
+                f"Sending UART motor-test targets for "
+                f"{deadline - time.monotonic():.2f}s; keep the wheels raised.",
                 flush=True,
             )
 
@@ -515,7 +566,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Report robot state and accept tasks without executing them; "
-            "optionally run a bounded Pico UART LED test."
+            "optionally run a bounded Pico UART motor test."
         )
     )
     parser.add_argument("--server-url", default=os.environ.get("REDBOT_SERVER_URL"))
@@ -564,9 +615,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             "--angular-rad-s must be supplied together"
         )
     if has_motion_argument and not args.serial_device:
-        parser.error("--serial-device is required for the UART LED test")
+        parser.error("--serial-device is required for the UART motor test")
     if args.duration_seconds is not None and not has_motion_argument:
-        parser.error("--duration-seconds requires the UART LED-test arguments")
+        parser.error("--duration-seconds requires the UART motor-test arguments")
 
     test_wheel_targets = None
     if has_motion_argument:

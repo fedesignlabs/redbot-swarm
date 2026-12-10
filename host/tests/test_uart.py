@@ -6,12 +6,14 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
-from redbot_swarm.models import WheelTargets
+from redbot_swarm.models import LedLevels, WheelTargets
 from redbot_swarm.uart import (
     PicoUartLink,
     UartFrameReader,
+    encode_led_levels,
     encode_wheel_targets,
     parse_button_state_frame,
+    parse_range_frame,
 )
 from redbot_swarm import uart_test
 
@@ -32,13 +34,52 @@ class WheelTargetFrameTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     encode_wheel_targets(targets)
 
-    def test_parses_button_frames_across_partial_reads(self) -> None:
+    def test_encodes_led_levels_as_ascii_line(self) -> None:
+        self.assertEqual(
+            encode_led_levels(LedLevels(0, 1, 255, 42)),
+            b"L,0,1,255,42\n",
+        )
+
+    def test_rejects_led_levels_outside_byte_range(self) -> None:
+        for levels in (
+            (256, 0, 0, 0),
+            (0, -1, 0, 0),
+            (0, 0, True, 0),
+        ):
+            with self.subTest(levels=levels):
+                with self.assertRaises(ValueError):
+                    LedLevels(*levels)
+
+    def test_parses_button_and_range_frames_across_partial_reads(self) -> None:
         reader = UartFrameReader()
 
-        self.assertEqual(reader.feed(b"B,1\r"), ([], 0))
-        self.assertEqual(reader.feed(b"\nB,0\n"), (["B,1", "B,0"], 0))
+        self.assertEqual(reader.feed(b"B,1\r\nR,125\r"), (["B,1"], 0))
+        self.assertEqual(
+            reader.feed(b"\nB,0\nR,timeout\n"),
+            (["R,125", "B,0", "R,timeout"], 0),
+        )
         self.assertTrue(parse_button_state_frame("B,1"))
         self.assertFalse(parse_button_state_frame("B,0"))
+        self.assertEqual(parse_range_frame("R,125"), ("ok", 125))
+        self.assertEqual(parse_range_frame("R,timeout"), ("timeout", None))
+        self.assertEqual(
+            parse_range_frame("R,out_of_range"),
+            ("out_of_range", None),
+        )
+
+    def test_rejects_malformed_or_out_of_range_range_frames(self) -> None:
+        for frame in (
+            "R",
+            "R,",
+            "R,-1",
+            "R,19",
+            "R,4001",
+            "R,12.5",
+            "R,unexpected",
+        ):
+            with self.subTest(frame=frame):
+                with self.assertRaises(ValueError):
+                    parse_range_frame(frame)
 
     def test_discards_invalid_and_overlong_button_frames(self) -> None:
         reader = UartFrameReader()
@@ -54,11 +95,13 @@ class WheelTargetFrameTests(unittest.TestCase):
 
 
 class PicoUartLinkTests(unittest.TestCase):
-    def test_sends_targets_and_receives_button_state(self) -> None:
+    def test_sends_commands_and_receives_sensor_telemetry(self) -> None:
         class FakeSerialPort:
             def __init__(self, **kwargs) -> None:
                 self.kwargs = kwargs
-                self.incoming = bytearray(b"B,1\nB,0\n")
+                self.incoming = bytearray(
+                    b"B,1\nR,234\nB,0\nR,timeout\n"
+                )
                 self.writes = []
                 self.closed = False
 
@@ -84,11 +127,18 @@ class PicoUartLinkTests(unittest.TestCase):
         with patch.dict(sys.modules, {"serial": serial_module}):
             link = PicoUartLink("/dev/ttyTEST")
             link.send_wheel_targets(WheelTargets(1.0, -1.0))
-            button_states = link.read_button_states()
+            link.send_led_levels(LedLevels(255, 0, 127, 64))
+            frames = link.read_frames()
             link.close()
 
-        self.assertEqual(button_states, [True, False])
-        self.assertEqual(link._port.writes, [b"W,1,-1\n"])
+        self.assertEqual(
+            frames,
+            ["B,1", "R,234", "B,0", "R,timeout"],
+        )
+        self.assertEqual(
+            link._port.writes,
+            [b"W,1,-1\n", b"L,255,0,127,64\n"],
+        )
         self.assertEqual(link._port.kwargs["baudrate"], 115200)
         self.assertTrue(link._port.closed)
 

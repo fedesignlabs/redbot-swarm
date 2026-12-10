@@ -8,7 +8,9 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 add_library(redbot_firmware_core
+    src/hcsr04.c
     src/hbridge.c
+    src/led_command_protocol.c
     src/pid.c
     src/watchdog.c
     src/wheel_target_protocol.c

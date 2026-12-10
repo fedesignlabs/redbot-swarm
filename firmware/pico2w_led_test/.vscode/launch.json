@@ -2,9 +2,9 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Pico 2 W LED test (SWD)",
+            "name": "Pico 2 W motor and LED controller (SWD)",
             "cwd": "${command:raspberry-pi-pico.getOpenOCDRoot}/scripts",
-            "executable": "${workspaceFolder}\\..\\build\\pico2w-led-test\\redbot_pico2w_led_test.elf",
+            "executable": "${workspaceFolder}\\..\\build\\pico2w-led-test\\redbot_pico2w_controller.elf",
             "request": "launch",
             "type": "cortex-debug",
             "servertype": "openocd",
@@ -26,7 +26,7 @@
             ],
             "overrideLaunchCommands": [
                 "monitor reset init",
-                "load \"${workspaceFolder}\\..\\build\\pico2w-led-test\\redbot_pico2w_led_test.elf\""
+                "load \"${workspaceFolder}\\..\\build\\pico2w-led-test\\redbot_pico2w_controller.elf\""
             ]
         }
     ]

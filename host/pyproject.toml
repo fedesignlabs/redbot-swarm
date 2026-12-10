@@ -15,6 +15,7 @@ uart = ["pyserial>=3.5"]
 [project.scripts]
 redbot-agent = "redbot_swarm.agent:main"
 redbot-uart-test = "redbot_swarm.uart_test:main"
+redbot-led-test = "redbot_swarm.led_test:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
