@@ -18,15 +18,17 @@ The initial software boundary is:
 
 The PC server MVP is implemented in `server/` with a FastAPI API, dashboard,
 SQLite storage, and a simulated robot. The Zero agent can report state and
-accept tasks, but currently reports motion, health, and sensors as unknown and
-does not execute tasks. Hardware telemetry and task execution remain future
-work; accepted work is retained locally through a PC disconnect.
+accept tasks, but does not execute them. Motion and health remain unknown;
+when configured for the Pico UART, the agent reports the debounced button
+state and press count under sensors. Accepted work is retained locally through
+a PC disconnect.
 
 The Zero 2 W remains the intended host target. An original Zero W can be used
 for interim development with an ARMv6-compatible 32-bit OS and Python 3.11 or
-newer. The current host package has no runtime dependencies, but validate
-future transport dependencies and command rates on the Zero W before relying
-on it for the complete robot. See
+newer. The host agent has no mandatory runtime dependencies; the optional
+`uart` extra adds PySerial for Pico telemetry and UART testing. Validate
+transport dependencies and command rates on the Zero W before relying on it
+for the complete robot. See
 [ADR-0005](docs/adr/0005-use-zero-w-as-interim-host.md).
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the architecture and
@@ -101,26 +103,27 @@ control.
 
 Allow TCP port 8000 through Windows Firewall for the private network only. On
 the Pi, create an environment and install only the lightweight host package.
-Then configure the PC URL, robot ID, and same token:
+Then configure the PC URL, robot ID, same token, and Pico serial device:
 
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
-python3 -m pip install -e ./host
+python3 -m pip install -e "./host[uart]"
 export REDBOT_SERVER_URL="http://<PC-LAN-IP>:8000"
 export REDBOT_ROBOT_ID="robot-01"
 export REDBOT_AGENT_TOKEN="<same-generated-secret>"
+export REDBOT_SERIAL_DEVICE="/dev/serial0"
 curl -H "Authorization: Bearer $REDBOT_AGENT_TOKEN" "$REDBOT_SERVER_URL/healthz"
 python -m redbot_swarm.agent
 ```
 
 Do not use `localhost` or `127.0.0.1` for the PC URL; those refer to the Pi
-itself. The agent reports idle state with unknown motion/health/sensor fields,
-polls for tasks, and stores an accepted task in
+itself. The agent reports unknown motion and health, reports the Pico button
+state and press count when UART is enabled, polls for tasks, and stores an accepted task in
 `~/.redbot-swarm/<robot-id>.sqlite3`. It re-acknowledges that task after
 reconnecting, but does not execute or complete it. Therefore, later tasks stay
-queued while one is accepted. The UART link to the Pico is not used by this
-agent.
+queued while one is accepted. The agent owns `/dev/serial0` while Pico UART is
+enabled; do not run the standalone `redbot-uart-test` at the same time.
 
 #### Start the Zero agent automatically at boot
 
@@ -145,6 +148,7 @@ printf '\n'
 {
   printf '%s\n' 'REDBOT_SERVER_URL=http://<PC-LAN-IP>:8000'
   printf '%s\n' 'REDBOT_ROBOT_ID=robot-01'
+  printf '%s\n' 'REDBOT_SERIAL_DEVICE=/dev/serial0'
   printf 'REDBOT_AGENT_TOKEN=%s\n' "$REDBOT_AGENT_TOKEN"
 } | sudo tee /etc/redbot-swarm/agent.env >/dev/null
 unset REDBOT_AGENT_TOKEN
@@ -224,9 +228,10 @@ python -m redbot_swarm \
 The geometry values above are illustrative; replace them with measurements
 for the assembled robot. This command prints the planned command key and
 calculated wheel targets. It does not open a network or serial connection,
-use GPIO, or control motors. The new server agent is separate: it reports
-unknown sensor/motion/health state and retains accepted tasks, but it does not
-execute tasks or use the Pico UART.
+use GPIO, or control motors. The server agent is separate from this dry-run:
+it retains accepted tasks and does not execute them. Without a configured
+Pico UART it reports sensors as unknown; with UART enabled it reports button
+state/count, while motion and health remain unknown.
 
 Configure the Zero W serial port before connecting it to the Pico:
 
@@ -236,8 +241,52 @@ Configure the Zero W serial port before connecting it to the Pico:
 3. Reboot, then confirm `/dev/serial0` exists. The link settings are 115200
    baud, 8N1, with no hardware flow control.
 
-The future host transport should open `/dev/serial0`; ensure the account
-running it has permission to access that device.
+Set `REDBOT_SERIAL_DEVICE=/dev/serial0` for button telemetry and the integrated
+LED test. Ensure the agent account has permission to access that device. Only
+one process can own the UART; stop `redbot-agent` before running the standalone
+`redbot-uart-test`.
+
+#### Integrated Zero-to-Pico LED and button test
+
+Flash the Pico LED-test image described below and connect the boards according
+to [WIRING.md](docs/WIRING.md). Keep motors disconnected; this image is for the
+LED stand-in only. Install the optional PySerial extra if it is not already
+installed:
+
+```sh
+python3 -m pip install -e "./host[uart]"
+```
+
+Stop the systemd agent so the foreground agent below is the sole UART owner.
+Load its server settings, then run a five-second target test using measured
+geometry (the values below are illustrative):
+
+```sh
+sudo systemctl stop redbot-agent.service
+set -a
+. /etc/redbot-swarm/agent.env
+set +a
+redbot-agent \
+  --serial-device /dev/serial0 \
+  --wheel-radius-m 0.05 \
+  --track-width-m 0.30 \
+  --linear-m-s 0.10 \
+  --angular-rad-s 0 \
+  --duration-seconds 5
+```
+
+The agent sends wheel targets at 10 Hz; the Pico switches from its scripted
+LED sequence to displaying wheel direction and relative speed (5 rad/s maps
+to full LED brightness). It sends debounced `B,1`/`B,0` button-state frames
+back to the Zero, which reports `sensors.button.pressed` and the persistent
+`sensors.button.press_count` to the server. After five seconds the agent sends
+a zero target; Ctrl+C also sends zero before closing the port. Check the LEDs,
+the UART0 Debug Probe output, and the dashboard's Sensors column. This does
+not test motor control or encoder feedback.
+
+When testing only the serial receiver without the server, use
+`redbot-uart-test` while `redbot-agent` is stopped. Never run both commands
+against `/dev/serial0` at once.
 
 Build and run the portable firmware-core tests:
 
@@ -252,11 +301,13 @@ firmware core defines PID, H-bridge signal mapping, and a command watchdog.
 For an initial board check, the separate
 [Pico 2 W LED test](firmware/pico2w_led_test/) runs a local command sequence,
 drives the four test LEDs, and uses active-high GP14 to pause or resume with
-outputs off. It exercises direction/PWM mapping and command-loss stopping, but
-not encoder feedback, closed-loop PID, transport, or real motor-driver
-behavior. It initializes UART1 on GP8/GP9 for the Zero link but does not
-receive host commands, and it is not a motor-driver firmware image. It sends
-progress messages over UART0 on GP16/GP17 at 115200 baud, 8N1.
+outputs off. Its scripted sequence runs until the first valid Zero target;
+then wheel direction and a test-only speed scale control LED direction and
+brightness. The command watchdog turns outputs off when targets go stale.
+Button state is sent over UART1 after debounce and periodically refreshed.
+This tests neither encoder feedback, closed-loop PID, nor real motor-driver
+behavior, and it is not a motor-driver firmware image. Progress and received
+target messages use UART0 on GP16/GP17 at 115200 baud, 8N1.
 
 Build the standalone Pico target from the repository root with
 `PICO_SDK_PATH` set to the Pico SDK and `PICO_TOOLCHAIN_PATH` set to the

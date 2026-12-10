@@ -20,9 +20,9 @@ flowchart LR
 
     subgraph robot["Robot: robot-01"]
         supervisor["systemd<br/>redbot-agent.service<br/>enabled at boot"]
-        zero["RPi Zero W / Zero 2 W<br/>redbot-agent"]
+        zero["RPi Zero W / Zero 2 W<br/>redbot-agent; optional UART test"]
         agentdb[("Local SQLite<br/>accepted task")]
-        pico["Pico 2 W<br/>LED-test image<br/>UART1 configured; no receiver"]
+        pico["Pico 2 W<br/>LED-test image<br/>UART targets drive LEDs; button state returns"]
         motors["Motor driver + motors<br/>not integrated"]
         supervisor -->|"starts / restarts on failure"| zero
     end
@@ -32,7 +32,7 @@ flowchart LR
     zero -->|"POST state; GET next task;<br/>POST accepted status"| api
     api -->|"HTTP responses / queued task"| zero
     zero -->|"persist before acknowledgment"| agentdb
-    zero -.->|"3.3 V UART1, 115200 8N1<br/>GP8 TX / GP9 RX; not used by agent"| pico
+    zero <-->|"3.3 V UART1, 115200 8N1<br/>targets down; button state up"| pico
     pico -.->|"board adapter not implemented"| motors
 ```
 
@@ -56,8 +56,9 @@ dashboard distinguishes stale state and displays task progress.
 
 The lightweight Zero agent in `host/src/redbot_swarm/agent.py` reports
 connectivity, polls for tasks, and persists the accepted task in a local
-SQLite file. Until hardware integration is added, it reports motion, health,
-and sensors as `unknown` and does not execute or complete tasks.
+SQLite file. When `REDBOT_SERIAL_DEVICE` is configured, it also reports Pico
+button state and press count. Motion and health remain `unknown`; task
+execution and completion are not implemented.
 
 The deployed Zero runs the agent as `redbot-agent.service`, enabled at boot and
 ordered after `network-online.target`. The unit restarts the agent on failure;
@@ -81,9 +82,10 @@ and the dashboard accepts the token for the current browser tab. Bearer tokens
 are sent over HTTP, so LAN mode is only for a trusted private network. Do not
 port-forward the server. The current LAN deployment binds to all interfaces
 and uses a Windows Firewall rule restricted to the robot's local subnet.
-Hardware telemetry and task execution are not implemented. Supported task
-types and fields depend on the robot's eventual sensors and localization
-support.
+Button telemetry is supported when the agent's UART is configured; motion,
+health, other hardware telemetry, and task execution remain unimplemented.
+Supported task types and fields depend on the robot's eventual sensors and
+localization support.
 
 ### Software layers and processes
 
@@ -103,38 +105,48 @@ flowchart TB
     subgraph ZERO["Zero process: redbot-agent"]
         loop["Polling loop<br/>default 1 s"]
         http["Standard-library HTTP client"]
-        report["State builder<br/>motion / health / sensors = unknown"]
+        report["State builder<br/>button telemetry; other fields unknown"]
         localdb[("SQLite<br/>accepted task")]
         executor["Onboard task executor<br/>not implemented"]
-        kinematics["Wheel kinematics<br/>library; dry-run only"]
-        uart["UART message framing<br/>not implemented"]
+        uart_test["Optional bounded<br/>wheel-target test"]
+        kinematics["Wheel kinematics<br/>shared with dry-run CLI"]
+        uart["PySerial UART client<br/>TX targets / RX button state"]
 
         loop --> http
         loop --> report --> http
         loop --> localdb
         loop -.-> executor
-        executor -.-> kinematics -.-> uart
+        loop --> uart --> report
+        uart_test --> kinematics --> uart
     end
 
     subgraph PICO["Pico 2 W firmware"]
-        uart_rx["UART receiver<br/>not implemented"]
+        uart_rx["UART1 RX<br/>bounded wheel-target frames"]
+        led_test["LED stand-in<br/>host targets after first frame"]
+        button["Debounced GP14<br/>pause/resume"]
+        uart_tx["UART1 TX<br/>button state frames"]
         core["Portable C core<br/>PID / H-bridge map / watchdog"]
         board["GPIO/PWM + encoder adapter<br/>not implemented"]
 
-        uart_rx -.-> core -.-> board
+        uart_rx --> led_test
+        button --> uart_tx
+        core -.-> board
     end
 
     http -->|"HTTP/JSON + bearer token"| routes
     routes -->|"HTTP task response"| http
-    uart -.-> uart_rx
+    uart -->|"UART1, 115200 8N1"| uart_rx
+    uart_tx --> uart
 ```
 
-The PC web dependencies are isolated in `server/`; the Zero agent in `host/`
-uses the Python standard library plus SQLite. The existing kinematics library
-and portable Pico firmware core are not yet wired into the agent-to-Pico path.
-`redbot-agent` runs under the Raspberry Pi `systemd` supervisor. The PC's
-`redbot-server` is manually started and has no Windows service or scheduled
-task configured.
+The PC web dependencies are isolated in `server/`; `redbot-agent` in `host/`
+uses the Python standard library plus SQLite. The optional `uart` extra adds
+PySerial. When configured, `redbot-agent` is the sole owner of `/dev/serial0`:
+it can send a bounded wheel-target test and receive button states while
+reporting to the server. The standalone `redbot-uart-test` is only for use
+while the agent is stopped. `redbot-agent` runs under the Raspberry Pi
+`systemd` supervisor. The PC's `redbot-server` is manually started and has no
+Windows service or scheduled task configured.
 
 ### Remote commands
 
@@ -152,9 +164,13 @@ queued, accepted, running, completed, and failed states. Hardware-supported
 task types and their parameter schemas still need to be defined.
 
 The selected inter-board link is 3.3 V UART: the Zero uses `/dev/serial0`, and
-the Pico uses UART1 on GP8 (TX) and GP9 (RX). The host-side sender, wheel-target
-message framing, and Pico receiver are not implemented yet. Keep that
-transport boundary separate from the motion math.
+the Pico uses UART1 on GP8 (TX) and GP9 (RX). The agent sends bounded
+`W,<left_rad_s>,<right_rad_s>\n` frames for the optional 10 Hz LED test. The
+Pico sends `B,1\n` or `B,0\n` on button transitions and periodically reports
+the current debounced state. The agent publishes
+`sensors.button.pressed` and `sensors.button.press_count` through its existing
+state POST, and marks the button state unknown if no UART state arrives for
+more than one second. The server stores the latest state, not an event history.
 
 ### Interface catalogue
 
@@ -162,11 +178,11 @@ transport boundary separate from the motion math.
 | --- | --- | --- | --- |
 | Browser | `GET /`, `GET /api/robots` | Dashboard and robot state | Implemented; API requires bearer auth when configured |
 | Browser | `POST /api/robots/{id}/tasks` | Queue a task | Implemented with a generic task type and parameters |
-| Zero agent | `POST /api/robots/{id}/state` | Heartbeat/state report | Implemented; motion, health, and sensors default to `unknown` |
+| Zero agent | `POST /api/robots/{id}/state` | Heartbeat/state report | Implemented; button state/count included when UART is configured; motion and health remain `unknown` |
 | Zero agent | `GET /api/robots/{id}/tasks/next` | Poll for work | Implemented over outbound HTTP |
 | Zero agent | `POST /api/robots/{id}/tasks/{task_id}/status` | Acknowledge task | Implemented; the agent reports `accepted` only |
 | Admin/agent | `GET /healthz` | Liveness check | Bearer-protected when a token is configured |
-| Zero to Pico | Zero GPIO14/TXD pin 8 -> Pico GP9/RX pin 12; Pico GP8/TX pin 11 -> Zero GPIO15/RXD pin 10 | Future wheel-target link | 3.3 V UART1, 115200 8N1, common ground; receiver/protocol not implemented |
+| Zero ↔ Pico | Zero GPIO14/TXD pin 8 ↔ Pico GP9/RX pin 12; Pico GP8/TX pin 11 ↔ Zero GPIO15/RXD pin 10 | Wheel-target test and button telemetry | 3.3 V UART1, 115200 8N1, common ground; targets drive LEDs only in the LED-test image |
 
 LAN requests use `Authorization: Bearer <token>`. The Zero and PC share the
 MVP token. The API does not yet enforce per-robot roles.
@@ -221,7 +237,9 @@ right_rad_s = (v + w * b / 2) / r
 ```
 
 Geometry is configuration, not assumed hardware truth. The implementation is
-in `host/src/redbot_swarm/motion/kinematics.py`.
+in `host/src/redbot_swarm/motion/kinematics.py`; both the dry-run command and
+the agent's optional UART LED test use it. The LED test maps 5 rad/s to full
+brightness as a visualization scale, not a calibrated motor-speed limit.
 
 ### I/O control
 
@@ -232,13 +250,13 @@ The Pico-side portable firmware core currently provides:
 - A wrap-safe command freshness watchdog; motors must be commanded to zero
   whenever it expires.
 
-The Pico LED-test target initializes UART1 for the host link while retaining
-UART0 on GP16/GP17 for Debug Probe output. It does not yet receive wheel
-targets. The production board-specific GPIO/PWM adapter, encoder sampling,
-closed-loop control loop, and inter-board receiver remain to be added after
-confirming the board and driver interfaces. Keep the watchdog and motor-disable
-behavior below the remote transport so a network or host failure cannot leave
-stale motor output active.
+The Pico LED-test target runs its scripted LED sequence until the first valid
+wheel-target frame. It then maps wheel direction and a test-only speed scale
+to the four LED outputs and turns them off when the command watchdog expires.
+The debounced GP14 state is sent to the Zero over UART1; the button still
+pauses/resumes the local test and pauses host-driven LED output. The production
+board-specific GPIO/PWM adapter, encoder sampling, and closed-loop control
+remain unimplemented. This LED mapping must not be used as motor control.
 
 ## Scale-out conventions
 
@@ -262,10 +280,12 @@ stale motor output active.
    hardware motor-disable path.
 3. Add the Pico GPIO/PWM and encoder adapter, then validate the motor stop
    watchdog without a network connection.
-4. Implement Zero-to-Pico UART message framing and reception, then validate
-   command freshness and watchdog stopping with the host link disconnected.
-5. Add onboard task execution and hardware telemetry to the Zero agent; define
-   supported task types and state fields.
+4. Run the agent-owned UART test with the motors disconnected; verify LED
+   response, button state/count in the server, and watchdog stopping. Only
+   after confirming the driver and pin map should targets be connected to
+   motor control.
+5. Add onboard task execution and hardware telemetry beyond the button state
+   to the Zero agent; define supported task types and state fields.
 6. Add TLS or a VPN before using the bearer-authenticated HTTP API on an
    untrusted network.
 7. Test that accepted autonomous work continues safely through PC disconnects

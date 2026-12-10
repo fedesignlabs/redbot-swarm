@@ -16,11 +16,13 @@ bound beyond loopback. The server refuses a non-loopback bind unless
 `REDBOT_SERVER_TOKEN` contains at least 32 characters. The dashboard accepts
 the token for the current browser tab.
 
-The Zero agent uses only the Python standard library for HTTP and SQLite. It
-reports heartbeat/state, polls for its next task, stores that task locally
-before acknowledging it, and re-acknowledges it after reconnecting. For now,
-motion, health, and sensor values are reported as unknown. The agent does not
-execute or complete tasks.
+The Zero agent uses the Python standard library for HTTP and SQLite. Its
+optional `uart` extra adds PySerial for the Pico link. It reports
+heartbeat/state, polls for its next task, stores that task locally before
+acknowledging it, and re-acknowledges it after reconnecting. When the UART is
+configured, it reports debounced button state and a persistent press count;
+the state is marked unknown if UART updates stop. Motion and health remain
+unknown. The agent does not execute or complete tasks.
 
 On the deployed Raspberry Pi, supervise the agent with a `systemd` unit enabled
 at boot and ordered after `network-online.target`. Load its bearer token from a
@@ -49,4 +51,5 @@ failure. The PC server remains manually started for this development setup.
   must still be started manually and be reachable for current robot status.
 - The API uses plain HTTP in this MVP. Restrict it to a trusted private LAN;
   use TLS or a VPN before operating over an untrusted network.
-- The agent does not use the Zero-to-Pico UART and does not control motors.
+- When configured, the agent owns the Zero-to-Pico UART for test targets and
+  button telemetry. The LED-test firmware does not control motors.

@@ -11,6 +11,7 @@ add_library(redbot_firmware_core
     src/hbridge.c
     src/pid.c
     src/watchdog.c
+    src/wheel_target_protocol.c
 )
 
 target_include_directories(redbot_firmware_core

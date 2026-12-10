@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,21 @@ from redbot_swarm.agent import (
     AgentUnavailableError,
     ZeroAgent,
 )
+from redbot_swarm.models import WheelTargets
+
+
+class FakePicoUartLink:
+    def __init__(self, button_states: list[bool] | None = None) -> None:
+        self.button_states = button_states or []
+        self.sent_targets: list[WheelTargets] = []
+
+    def read_button_states(self) -> list[bool]:
+        states = self.button_states
+        self.button_states = []
+        return states
+
+    def send_wheel_targets(self, targets: WheelTargets) -> None:
+        self.sent_targets.append(targets)
 
 
 class ZeroAgentTests(unittest.TestCase):
@@ -25,6 +41,172 @@ class ZeroAgentTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
+
+    def test_existing_state_database_migrates_button_fields(self) -> None:
+        with sqlite3.connect(self.state_path) as connection:
+            connection.execute(
+                """
+                CREATE TABLE agent_state (
+                    robot_id TEXT PRIMARY KEY,
+                    active_task_json TEXT
+                )
+                """
+            )
+            connection.execute(
+                """
+                INSERT INTO agent_state (robot_id, active_task_json)
+                VALUES (?, NULL)
+                """,
+                (self.robot_id,),
+            )
+        connection.close()
+
+        state_store = AgentStateStore(self.state_path, self.robot_id)
+        self.assertEqual(state_store.load_button_state(), (None, 0))
+        self.assertEqual(state_store.record_button_state(True), 1)
+        self.assertEqual(state_store.record_button_state(True), 1)
+        self.assertEqual(state_store.record_button_state(False), 1)
+        self.assertEqual(state_store.record_button_state(True), 2)
+        self.assertEqual(
+            AgentStateStore(self.state_path, self.robot_id).load_button_state(),
+            (True, 2),
+        )
+
+    def test_agent_sends_uart_targets_and_reports_button_events(self) -> None:
+        state_store = AgentStateStore(self.state_path, self.robot_id)
+        uart_link = FakePicoUartLink([True, False])
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
+            agent = ZeroAgent(
+                "http://localhost:8000",
+                self.robot_id,
+                "test-token",
+                state_store,
+                interval_seconds=1.0,
+                uart_link=uart_link,
+                test_wheel_targets=WheelTargets(2.0, -2.0),
+                uart_test_duration_seconds=1.0,
+            )
+
+        agent._service_uart(100.0)
+        agent._service_uart(100.05)
+        agent._service_uart(100.11)
+        agent._service_uart(101.0)
+        self.assertEqual(
+            uart_link.sent_targets,
+            [
+                WheelTargets(2.0, -2.0),
+                WheelTargets(2.0, -2.0),
+                WheelTargets(0.0, 0.0),
+            ],
+        )
+        self.assertEqual(state_store.load_button_state(), (False, 1))
+
+        calls = []
+
+        def fake_request(
+            server_url: str,
+            path: str,
+            *,
+            token: str,
+            method: str = "GET",
+            body: dict[str, object] | None = None,
+        ) -> dict[str, object]:
+            calls.append((path, method, body))
+            if path.endswith("/tasks/next"):
+                return {"task": None}
+            return {}
+
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.2):
+            with patch(
+                "redbot_swarm.agent._request_json",
+                side_effect=fake_request,
+            ):
+                agent.step()
+
+        state_report = next(
+            body
+            for path, _, body in calls
+            if path.endswith("/state")
+        )
+        self.assertEqual(
+            state_report["sensors"],
+            {"button": {"pressed": False, "press_count": 1}},
+        )
+
+    def test_agent_sends_zero_targets_when_interrupted(self) -> None:
+        state_store = AgentStateStore(self.state_path, self.robot_id)
+        uart_link = FakePicoUartLink()
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
+            agent = ZeroAgent(
+                "http://localhost:8000",
+                self.robot_id,
+                "test-token",
+                state_store,
+                interval_seconds=1.0,
+                uart_link=uart_link,
+                test_wheel_targets=WheelTargets(1.0, 1.0),
+            )
+
+        def fake_request(
+            server_url: str,
+            path: str,
+            *,
+            token: str,
+            method: str = "GET",
+            body: dict[str, object] | None = None,
+        ) -> dict[str, object]:
+            if path.endswith("/tasks/next"):
+                return {"task": None}
+            return {}
+
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
+            with patch("redbot_swarm.agent.time.sleep", side_effect=KeyboardInterrupt):
+                with patch(
+                    "redbot_swarm.agent._request_json",
+                    side_effect=fake_request,
+                ):
+                    with self.assertRaises(KeyboardInterrupt):
+                        agent.run()
+
+        self.assertEqual(
+            uart_link.sent_targets,
+            [WheelTargets(1.0, 1.0), WheelTargets(0.0, 0.0)],
+        )
+
+    def test_agent_marks_button_state_unknown_after_uart_stales(self) -> None:
+        state_store = AgentStateStore(self.state_path, self.robot_id)
+        uart_link = FakePicoUartLink([True])
+        with patch("redbot_swarm.agent.time.monotonic", return_value=200.0):
+            agent = ZeroAgent(
+                "http://localhost:8000",
+                self.robot_id,
+                "test-token",
+                state_store,
+                interval_seconds=1.0,
+                uart_link=uart_link,
+            )
+
+        agent._service_uart(200.0)
+        agent._service_uart(201.1)
+        reports = []
+
+        def capture_report(
+            path: str,
+            *,
+            method: str = "GET",
+            body: dict[str, object] | None = None,
+        ) -> dict[str, object]:
+            reports.append(body)
+            return {}
+
+        with patch("redbot_swarm.agent.time.monotonic", return_value=201.1):
+            with patch.object(agent, "_call", side_effect=capture_report):
+                agent._report_state()
+
+        self.assertEqual(
+            reports[0]["sensors"],
+            {"button": {"status": "unknown", "press_count": 1}},
+        )
 
     def test_agent_persists_task_before_acknowledging_and_reports_unknown_state(self) -> None:
         calls = []
