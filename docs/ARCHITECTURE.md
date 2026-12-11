@@ -1,5 +1,9 @@
 # Architecture
 
+This document describes the **currently implemented** system. For the long-term
+project goals and target architecture, see [VISION.md](./VISION.md) and
+[SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md).
+
 ## First milestone
 
 Build a differential-drive robot system with a clear boundary between PC-side

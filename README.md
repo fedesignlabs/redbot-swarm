@@ -32,11 +32,14 @@ Zero-side buzzer. Validate transport dependencies and command rates on the
 Zero W before relying on it for the complete robot. See
 [ADR-0005](docs/adr/0005-use-zero-w-as-interim-host.md).
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the architecture and
-[docs/WIRING.md](docs/WIRING.md) for the hardware details that must be confirmed
-before connecting motors. The tentative final-product hardware plan is in
-[docs/HARDWARE_PLAN.md](docs/HARDWARE_PLAN.md). See
-[docs/adr/](docs/adr/README.md) for architecture decisions and their rationale.
+See [docs/VISION.md](docs/VISION.md) for the long-term project vision and
+[docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md) for the target architecture and
+phased roadmap. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the
+current implemented architecture and [docs/WIRING.md](docs/WIRING.md) for the
+hardware details that must be confirmed before connecting motors. The tentative
+final-product hardware plan is in [docs/HARDWARE_PLAN.md](docs/HARDWARE_PLAN.md).
+See [docs/adr/](docs/adr/README.md) for architecture decisions and their
+rationale.
 
 ## Develop
 
