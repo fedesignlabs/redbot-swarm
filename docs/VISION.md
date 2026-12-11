@@ -11,12 +11,16 @@ physical robots) built for two complementary goals:
 
 1. **Hands-on robotics and systems R&D:** A modular testbed for experimenting
    with localization, navigation, computer vision, speech recognition, and
-   autonomous multi-agent behaviors—while serving as a practical vehicle to
-   learn embedded and robotics technologies (**Zenoh, ROS 2, FreeRTOS/Zephyr,
-   and embedded C/C++**).
-2. **Kid-friendly Python sandbox:** A safe, approachable environment where kids
-   can write high-level Python behaviors that run directly onboard real robots,
-   protected by unbypassable onboard safety reflexes.
+   autonomous multi-agent behaviors—including server-side **Coordinator** agents
+   that orchestrate the fleet toward high-level goals—while serving as a
+   practical vehicle to learn embedded and robotics technologies (**Zenoh,
+   MCAP, ROS 2, FreeRTOS/Zephyr, and embedded C/C++**).
+2. **Kid-friendly Python sandbox (onboard and fleet-wide):** A safe,
+   approachable environment where kids can write high-level Python scripts—both
+   reactive behaviors that run directly onboard individual robots and
+   fleet-level apps on the Fleet Server that interact with live robot data,
+   render custom web-based GUIs, and command multiple robots—protected at all
+   times by unbypassable onboard safety reflexes.
 
 ## Target operating profile
 
@@ -33,7 +37,7 @@ physical robots) built for two complementary goals:
     **Pico 2 W** boards.
   - **Heterogeneous expansion:** Extended selectively per robot over time with
     modular sensors and actuators (wheel encoders, IMU, ultrasonic/ToF range,
-    camera, 2D LiDAR, microphone, buzzer, servo/gripper). See
+    camera, 2D LiDAR, microphone, I2S mini speaker, buzzer, servo/gripper). See
     [HARDWARE_PLAN.md](./HARDWARE_PLAN.md).
 - **Fleet Server hardware:** Runs on a developer PC initially and is designed
   to migrate cleanly to an **always-on dedicated Raspberry Pi 4 or Pi 5** on
@@ -45,26 +49,38 @@ physical robots) built for two complementary goals:
 
 - Robots remain low-power and battery-friendly: do not upgrade robot hosts to
   high-draw SBCs (such as Raspberry Pi 4/5).
-- High-level orchestration and user scripts run in Python on the Zero 2 W;
-  compute-sensitive onboard algorithms (filtering, odometry/localization,
-  wake-word/audio front-ends, lightweight perception) are implemented in
-  **C/C++** to stay efficient within 512 MB RAM.
-- Heavier workloads—such as larger vision/speech models or multi-robot global
-  map fusion—can optionally offload over the LAN to the **Fleet Server** (sized
+- Per-robot reactive behaviors and local task execution run in Python on the
+  Zero 2 W; compute-sensitive onboard algorithms (filtering,
+  odometry/localization, wake-word/audio front-ends, lightweight perception) are
+  implemented in **C/C++** to stay efficient within 512 MB RAM.
+- Fleet-wide and heavier workloads—such as autonomous **Coordinator** agents,
+  fleet sandbox scripts with web-based GUIs, larger vision/speech models, or
+  multi-robot global map fusion—run over the LAN on the **Fleet Server** (sized
   for an RPi 4/5 or LAN host) while closed-loop control and safety remain
   strictly onboard.
 
 ### 2. Two-tier developer experience with unbypassable safety
 
-- **Top tier (Kids and rapid prototyping):** Clean onboard Python behavior API
-  (`move`, `turn`, `read_sensors`, `set_leds`, `send_message`) that hides UART
-  framing, wheel kinematics, and middleware details.
-- **Bottom tier (Safety reflexes):** Firmware- and host-enforced guardrails—
-  stale-command motor watchdogs
+- **Top tier (Kids, custom web apps, and rapid prototyping):** Clean, symmetric
+  Python SDK (`move`, `turn`, `read_sensors`, `set_leds`, `send_message`,
+  `assign_task`) that hides UART framing, wheel kinematics, and middleware
+  details across two complementary execution modes:
+  - **Onboard behavior sandbox (Zero 2 W):** Fast single-robot sensor-to-action
+    loops that continue operating even if server Wi-Fi drops.
+  - **Fleet sandbox with web-based GUI (Fleet Server):** Server-hosted Python
+    scripts that subscribe to live telemetry across any or all robots, output
+    custom browser-based GUIs (buttons, gauges, plots, game scoreboards) that
+    work from any LAN browser even when the Fleet Server runs headless on an
+    RPi 4/5, and send tasks or bounded commands to the robots.
+- **Bottom tier (Safety reflexes & battery protection):** Firmware- and
+  host-enforced guardrails—stale-command motor watchdogs
   ([ADR-0003](./adr/0003-stop-motors-on-stale-commands.md)), active bumper
   stop/back-off reflexes, minimum-range speed limiting, speed caps for
-  sandboxed scripts, battery undervoltage protection, and an independent
-  hardware emergency stop—cannot be bypassed by user scripts.
+  sandboxed commands, strict operator stop/teleop preemption, two-stage battery
+  protection (a **soft battery reserve threshold** that sheds non-essential work
+  and parks/returns the robot before hitting the Pico's hard undervoltage
+  cutoff), and an independent hardware emergency stop—cannot be bypassed by
+  onboard scripts, fleet sandbox apps, or Coordinator agents.
 
 ### 3. Layered, industry-aligned technology stack
 
@@ -84,18 +100,33 @@ physical robots) built for two complementary goals:
   messaging, and can bridge to **ROS 2** on the server or a workstation without
   running heavy ROS 2 stacks on the Zero 2 W.
 
-### 4. Pragmatic fleet coordination and offline resilience
+### 4. Pragmatic fleet coordination, Coordinator agents, and low-friction ops
 
 - **Fleet Server online:** The Fleet Server (`server/`, running on a PC or
   always-on RPi 4/5) acts as the fleet control plane
   ([ADR-0007](./adr/0007-use-pc-as-fleet-control-plane.md)) and central Zenoh
   router—providing operator supervision, a live map/dashboard, manual
-  teleoperation fallback, multi-robot mission coordination, and robot-to-robot
-  message routing.
+  teleoperation fallback, multi-robot mission coordination, fleet sandbox web
+  apps, rolling **"black box" MCAP flight recording and deterministic replay**,
+  and robot-to-robot message routing.
+- **Low-friction fleet lifecycle (1 to 8 robots):** Operating 8 robots must stay
+  nearly as effortless as operating 1—supported by server-driven **fleet
+  provisioning, over-the-air host and Zero-to-Pico firmware updates**, and
+  one-click **pre-flight self-tests** (verifying battery reserve, sensor
+  liveness, and drive health before a run).
+- **Autonomous Coordinator agents:** Pluggable server-side **Coordinator**
+  agents observe live fleet telemetry, shared maps, and per-robot capabilities,
+  and autonomously send task requests or bounded commands to robots in pursuit
+  of a higher-level user goal (from game rules and multi-room coverage to
+  voice- or AI-directed missions). Coordinators operate strictly from the
+  control-plane "sideline"—never driving raw wheel-control loops or overriding
+  operator stop/teleop.
 - **Fleet Server disconnected:** Robots avoid power-hungry, high-complexity
   distributed consensus and continuous Wi-Fi multicast scouting. If the server
-  connection drops, multi-robot coordination pauses cleanly while each robot
-  continues or safely completes its own accepted local task per
+  connection drops, server-hosted Coordinators and fleet sandbox apps pause
+  multi-robot directives (and any live-streamed sandbox velocity commands expire
+  cleanly via onboard TTLs), while each robot continues or safely completes its
+  own accepted local task or onboard behavior per
   [ADR-0008](./adr/0008-continue-autonomous-tasks-during-pc-disconnection.md)
   and reconciles state upon reconnecting.
 
@@ -103,7 +134,7 @@ physical robots) built for two complementary goals:
 
 - Not all robots carry identical sensors or actuators. Each robot declares its
   installed hardware capabilities (`encoders`, `imu`, `range`, `camera`,
-  `lidar`, `mic`, `gripper`, etc.).
+  `lidar`, `mic`, `speaker`, `buzzer`, `gripper`, etc.).
 - Spatial intelligence scales with a robot's capabilities:
   - **Tier 1 (Base robots):** Reactive obstacle avoidance combined with wheel
     and IMU odometry (no global map required).
@@ -116,7 +147,9 @@ physical robots) built for two complementary goals:
   themselves; higher-compute always-on workloads belong on the Fleet Server.
 - **No heavy custom physics or 3D simulator:** Keep simulation minimal (strictly
   for software/protocol validation, or remove it if it no longer pays for
-  itself) so engineering effort stays focused on physical robots.
+  itself) so engineering effort stays focused on physical robots—relying instead
+  on **MCAP flight recording and deterministic telemetry replay** for offline
+  debugging and algorithm iteration.
 - **No PC-less distributed swarm consensus** or continuous multicast peer
   discovery that increases complexity and idle battery drain.
 - **No outdoor or rough-terrain requirements,** and no mandatory custom chassis
@@ -126,19 +159,24 @@ physical robots) built for two complementary goals:
 
 ## Evolution horizons
 
-1. **Horizon 1 — Safe, closed-loop base robot and kids' sandbox:** Quadrature
-   wheel encoders + PID speed control, active bumper/range safety reflexes,
-   battery monitoring, onboard task execution, and the initial onboard Python
-   behavior API.
-2. **Horizon 2 — RTOS firmware, Zenoh bus, and always-on Fleet Server:**
+1. **Horizon 1 — Safe, closed-loop base robot and onboard kids' sandbox:**
+   Quadrature wheel encoders + PID speed control, active bumper/range safety
+   reflexes, two-stage battery monitoring (soft reserve + hard cutoff), onboard
+   task execution, optional Zero I2S mini speaker audio, and the initial onboard
+   Python behavior API.
+2. **Horizon 2 — RTOS firmware, Zenoh bus, flight recorder, and Fleet Server:**
    Migrate Pico 2 / 2 W firmware onto FreeRTOS or Zephyr behind the portable C
-   core; introduce Zenoh (`swarm/robot/{id}/...`) for low-latency pub/sub,
-   teleop, and robot-to-robot messaging; package the Fleet Server for always-on
-   deployment on a Raspberry Pi 4/5.
-3. **Horizon 3 — Odometry, indoor mapping, and capability discovery:** Wheel +
-   IMU odometry, C/C++ localization/SLAM modules (with optional Fleet Server
-   map fusion), live 2D map + teleop dashboard, and heterogeneous capability
-   reporting.
-4. **Horizon 4 — Perception, onboard voice, and multi-agent experiments:**
-   Lightweight vision and onboard voice-command pipelines, cooperative
-   multi-robot behaviors across up to 8 robots, and optional ROS 2 bridging.
+   core; introduce Zenoh (`swarm/robot/{id}/...`), rolling **MCAP flight
+   recording/replay**, **Zero-to-Pico OTA flashing**, and pre-flight self-tests;
+   package the Fleet Server for always-on deployment on a Raspberry Pi 4/5.
+3. **Horizon 3 — Odometry, indoor mapping, capability discovery, and fleet web
+   sandbox:** Wheel + IMU odometry, C/C++ localization/SLAM modules (with
+   optional Fleet Server map fusion), live 2D map + teleop dashboard,
+   heterogeneous capability reporting, and the server-hosted **Fleet Python
+   sandbox** allowing kids to build custom browser-based GUIs that monitor and
+   command multiple robots.
+4. **Horizon 4 — Perception, onboard voice, and Coordinator-driven multi-agent
+   autonomy:** Lightweight vision and onboard voice-command pipelines,
+   autonomous server-side **Coordinator** agents translating high-level user
+   goals into cooperative multi-robot behaviors across up to 8 robots, and
+   optional ROS 2 bridging.
