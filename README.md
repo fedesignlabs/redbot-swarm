@@ -79,8 +79,11 @@ python -m redbot_swarm_server.simulator --robot-id sim-01
 ```
 
 Start additional simulator processes with different robot IDs to see multiple
-robots. Queue a task in the dashboard and watch its accepted/running/completed
-state update. The simulator continues a task locally while the server is
+robots. Select a robot to see its reported range and bumper readings on the
+schematic; offline or unavailable readings are marked stale. Wheel speed
+feedback and server-side LED state and control are not implemented. Queue a
+task in the dashboard and watch its accepted/running/completed state update.
+The simulator continues a task locally while the server is
 unavailable, then reports its state after reconnecting. Run the server tests
 with `python -m unittest discover -s server\tests -v`. The API schema is
 available at `http://127.0.0.1:8000/docs`.
