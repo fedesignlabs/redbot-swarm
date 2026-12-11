@@ -24,26 +24,38 @@ well-defined communication links:
    local task persistence, native C/C++ localization/perception nodes, and an
    isolated Python sandbox for kids' scripts.
 3. **Fleet Server (Dev PC → Always-On Raspberry Pi 4 / 5):** Central Zenoh
-   router, operator web UI (live map, teleoperation, task/script console),
-   durable fleet storage, and optional LAN compute offload workers.
+   router, operator web UI (live map, teleoperation, task/script console, OTA &
+   pre-flight health controls), rolling **MCAP "black box" flight recorder &
+   replay**, supervised **Fleet Python Sandbox** with browser-rendered custom
+   user GUIs, pluggable autonomous **Coordinator** agents, durable fleet
+   storage, and optional LAN compute offload workers.
 
 ```mermaid
 flowchart TB
-    subgraph EDGE["Operator & Tooling Edge"]
-        browser["Operator Browser<br/>Fleet Status, 2D Map, Teleop, Script Console"]
-        ros2["Optional ROS 2 Workstation<br/>(RViz2 / Foxglove / Nav2)"]
+    subgraph EDGE["Operator & Kids Edge"]
+        browser["Operator & Kids Browser<br/>Fleet Status, 2D Map, Teleop,<br/>Script Console, Replay & Custom Web GUIs"]
+        ros2["Optional ROS 2 / Foxglove Workstation<br/>(RViz2 / Foxglove MCAP / Nav2)"]
         pc_worker["Optional LAN Compute Worker<br/>(Heavy ML / SLAM Offload)"]
     end
 
     subgraph SERVER["Fleet Server (Dev PC -> Always-On Raspberry Pi 4 / 5)"]
         zenohd_srv["zenohd Router<br/>Unicast TCP/TLS + Token Auth"]
-        web_srv["redbot-server (FastAPI + WebSocket)<br/>Fleet State Cache, Task & Script API"]
-        srv_db[("SQLite<br/>Tasks, Saved Maps, Scripts, Logs")]
+        web_srv["redbot-server (FastAPI + WebSocket)<br/>Fleet State, OTA & Pre-Flight API,<br/>User Web GUI Host / Proxy"]
+        srv_db[("SQLite + Rolling MCAP Store<br/>Tasks, Maps, Scripts, Flight Logs")]
+        mcap_rec["MCAP Flight Recorder & Replayer<br/>Ring-Buffer Capture + Deterministic Replay"]
+        fleet_sandbox["Supervised Subprocess: Fleet Sandbox<br/>Multi-Robot Kids' Python + Web GUI"]
+        coordinator["Supervised Subprocess: Coordinator Agent<br/>Goal-Driven Fleet Orchestrator"]
         srv_offload["Optional RPi Offload Services<br/>Global Map Merger / Speech & Vision"]
         ros_bridge["Optional redbot-ros2-bridge<br/>Protobuf <-> ROS 2 Topics"]
 
         zenohd_srv <--> web_srv
         web_srv <--> srv_db
+        mcap_rec <--> srv_db
+        zenohd_srv <--> mcap_rec
+        web_srv <-->|"Web GUI Widgets / Lifecycle"| fleet_sandbox
+        web_srv <-->|"Goal & Status"| coordinator
+        zenohd_srv <--> fleet_sandbox
+        zenohd_srv <--> coordinator
         zenohd_srv <--> srv_offload
         zenohd_srv <-.-> ros_bridge
     end
@@ -52,18 +64,18 @@ flowchart TB
         subgraph ZERO["Onboard Host: Raspberry Pi Zero 2 W"]
             zenoh_local["Local Zenoh Bus (127.0.0.1)<br/>Bridged Unicast to Fleet zenohd"]
             cfg[("/etc/redbot-swarm/robot.toml<br/>+ Local SQLite Task Store")]
-            daemon["redbot-daemon<br/>UART Owner, Motion Arbitrator,<br/>Soft Safety, Process Supervisor"]
+            daemon["redbot-daemon<br/>UART Owner, Motion Arbitrator, Soft Safety,<br/>Soft Battery Reserve, OTA & Self-Test"]
             cpp_loc["C++ Node: redbot-localization<br/>Wheel+IMU EKF / 2D LiDAR SLAM"]
             cpp_percept["C++ Nodes: redbot-vision / redbot-voice<br/>Camera & Onboard Mic (Capability-Gated)"]
             sandbox["Python Subprocess: redbot-sandbox<br/>Synchronous Kids SDK + User Script"]
-            buzzer["BCM GPIO17 Buzzer"]
+            audio_out["Audio Out: BCM GPIO17 Buzzer<br/>+ Optional I2S Amp/Speaker (GPIO18/19/21)"]
 
             cfg --> daemon
             daemon <--> zenoh_local
             cpp_loc <--> zenoh_local
             cpp_percept <--> zenoh_local
             sandbox <--> zenoh_local
-            daemon --> buzzer
+            daemon --> audio_out
         end
 
         subgraph PICO["Real-Time Controller: Pico 2 / Pico 2 W (RP2350)"]
@@ -77,6 +89,7 @@ flowchart TB
         end
 
         daemon <-->|"3.3 V UART1 @ 460800 8N1<br/>COBS + CRC16 Binary"| rtos
+        daemon -.->|"Idle-Only SWD + RUN (GPIO24/25/23)<br/>OTA Firmware Flash"| rtos
     end
 
     browser <-->|"HTTP(S) + WebSocket"| web_srv
@@ -90,8 +103,8 @@ flowchart TB
 | Tier | Target hardware | Languages / runtime | Primary responsibilities |
 | --- | --- | --- | --- |
 | Real-time I/O | Pico 2 (preferred) or Pico 2 W | C11 (`redbot_firmware_core`) + FreeRTOS + Pico SDK/PIO | Quadrature encoder counting, 100 Hz closed-loop wheel PID, hard collision/watchdog/electrical safety, deterministic sensor polling, LED/servo PWM |
-| Onboard host | Raspberry Pi Zero 2 W (512 MB RAM) | Python (`redbot-daemon`, `redbot_sdk`) + C/C++ capability nodes | Sole UART ownership, priority velocity arbitration, predictive range limiting, kinematics, local SQLite task persistence, onboard localization/vision/voice, isolated kids' script execution |
-| Fleet Server | Dev PC initially; always-on Raspberry Pi 4 or 5 target | `zenohd` + Python (FastAPI, SQLite) + optional C++/Python workers | Fleet Zenoh routing, browser UI & live 2D map, teleoperation dispatch, multi-robot task coordination, robot-to-robot message routing, optional map/ML offload |
+| Onboard host | Raspberry Pi Zero 2 W (512 MB RAM) | Python (`redbot-daemon`, `redbot_sdk`) + C/C++ capability nodes | Sole UART ownership, priority velocity arbitration, predictive range limiting, **soft battery reserve**, local SQLite task persistence, optional I2S speaker audio, **Zero-to-Pico SWD OTA flashing & pre-flight self-test**, onboard localization/vision/voice, isolated kids' script execution |
+| Fleet Server | Dev PC initially; always-on Raspberry Pi 4 or 5 target | `zenohd` + Python (FastAPI, SQLite, `mcap`, `redbot_sdk`) + optional C++/Python workers | Fleet Zenoh routing, browser UI & live 2D map, teleoperation dispatch, **rolling MCAP flight recording & replay**, **fleet OTA & pre-flight orchestration**, **Fleet Python sandbox with custom web GUIs**, goal-driven **Coordinator** agents, optional map/ML offload |
 
 ---
 
@@ -236,12 +249,27 @@ flowchart LR
    - **Strict priority mux:** `Stop/Freeze` > `Teleop` > `Autonomous Nav/Task`
      > `Kids' Sandbox`. Every input stream carries a short time-to-live (TTL)
      so a crashed publisher automatically yields within 300–500 ms.
-   - **Sandbox speed envelope:** Commands arriving on `cmd/vel/sandbox` are
-     clamped to conservative configurable limits (for example `0.20 m/s` linear
-     and `1.5 rad/s` angular).
+   - **Sandbox speed envelope:** Commands arriving on `cmd/vel/sandbox` (whether
+     from an onboard `redbot-sandbox` script or a server-hosted Fleet Sandbox
+     app) are clamped to conservative configurable limits (for example
+     `0.20 m/s` linear and `1.5 rad/s` angular); `redbot-daemon` allows only one
+     active sandbox owner per robot at a time. Server-side **Coordinator**
+     agents issue tasks (`task/rpc`, executed via `Nav` or onboard behaviors) or
+     sandbox-scoped commands, so neither Fleet Sandbox apps nor Coordinators can
+     preempt operator `Freeze` or `Teleop` or bypass onboard safety.
    - **Predictive range limiter:** Scales down positive forward speed `v` as
      front range falls between `slowdown_range_m` and `stop_range_m`, stopping
      smoothly before physical bumper contact.
+   - **Soft battery reserve threshold (`reserve_mv`):** Using filtered
+     `TEL_POWER_DIAG` voltage/current readings, `redbot-daemon` enters a
+     `LOW_BATTERY_RESERVE` state well above the Pico's hard `undervoltage_mv`
+     cutoff (for example ~20% remaining charge). On entry it publishes the
+     reserve flag in `swarm/robot/{id}/state` (so the dashboard warns the
+     operator and **Coordinator** agents rotate the robot out of active duty),
+     declines new non-essential sandbox tasks, triggers a distinct LED +
+     speaker/buzzer warning, and executes a configurable reserve action (`park`
+     in place or return to a home waypoint if localized) while keeping manual
+     `Teleop` available for recovery.
 
 ---
 
@@ -254,16 +282,17 @@ Each robot owns an authoritative local configuration file at
 
 - **Identity & network:** `robot_id`, Fleet Server Zenoh endpoint, credentials
   path.
-- **Calibrated geometry & drive:** `wheel_radius_m`, `track_width_m`,
-  `encoder_cpr`, PID gains, motor polarity flags, sandbox speed caps.
+- **Calibrated geometry, drive & battery thresholds:** `wheel_radius_m`,
+  `track_width_m`, `encoder_cpr`, PID gains, motor polarity flags, sandbox speed
+  caps, soft `reserve_mv` threshold, and Pico hard `undervoltage_mv` floor.
 - **Installed capabilities:** Boolean/device sections for `encoders`, `imu`,
-  `power_monitor`, `range_front`, `lidar_2d`, `camera`, `mic`, `buzzer`, and
-  `servo_gripper`.
+  `power_monitor`, `range_front`, `lidar_2d`, `camera`, `mic`, `speaker_i2s`,
+  `buzzer`, `ota_pico_swd`, and `servo_gripper`.
 
 On startup (and whenever reconnecting), `redbot-daemon` publishes this
 `RobotInfo` manifest as a retained/queried Zenoh resource so the Fleet Server
-UI, task scheduler, and kids' SDK automatically adapt to what each of the 1–8
-robots physically supports.
+UI, task scheduler, Coordinator agents, and kids' SDK automatically adapt to
+what each of the 1–8 robots physically supports.
 
 ### 5.2 Multi-process isolation over local Zenoh
 
@@ -276,10 +305,18 @@ isolating experimental C/C++ code and kids' scripts from hardware ownership:
    Fleet Server's `zenohd`. If Wi-Fi to the Fleet Server drops, **all onboard
    inter-process communication keeps running uninterrupted**.
 2. **`redbot-daemon` (`systemd` core service):**
-   - Sole owner of `/dev/serial0` (Pico UART) and Zero GPIO (`GPIO17` buzzer).
-   - Runs the Motion Arbitrator, kinematics, telemetry publisher, local SQLite
-     task store (`~/.redbot-swarm/<robot-id>.sqlite3`), and child-process
-     supervisor for capability nodes and `redbot-sandbox`.
+   - Sole owner of `/dev/serial0` (Pico UART), Zero discrete GPIO (`GPIO17`
+     buzzer, optional `GPIO22` amp mute, and idle high-Z `GPIO23/24/25` Pico
+     SWD/reset lines), and ALSA audio output when `speaker_i2s` is present.
+   - Drives expressive audio on robots equipped with a tiny **I2S Class-D
+     amplifier + mini speaker** (`BCM GPIO18` `BCLK`, `GPIO19` `LRCLK`,
+     `GPIO21` `DOUT`, e.g. `MAX98357A`): plays tones, sound clips, and optional
+     lightweight offline speech synthesis (`bot.say(...)`), while gracefully
+     falling back to `GPIO17` buzzer patterns on robots with only `buzzer`.
+   - Runs the Motion Arbitrator, kinematics, soft battery reserve monitor,
+     telemetry publisher, local SQLite task store
+     (`~/.redbot-swarm/<robot-id>.sqlite3`), and child-process supervisor for
+     capability nodes and `redbot-sandbox`.
 3. **Capability-gated native C/C++ nodes:**
    - `redbot-localization`: Fuses 50 Hz `TEL_ODOM_RAW` and `TEL_IMU` in a 2D
      pose EKF (`x, y, theta, v, w`); when `lidar_2d` is present, runs
@@ -323,6 +360,31 @@ while bot.running():
     else:
         bot.forward(0.15)
 ```
+
+### 5.4 Fleet provisioning, Zero-to-Pico OTA flashing, and pre-flight self-test
+
+To keep maintaining up to 8 robots fast without disassembling chassis or
+plugging debug cables into every robot:
+
+- **Zero-to-Pico SWD OTA flashing:** On fleet robots wired with `ota_pico_swd`
+  (`Zero BCM GPIO24` → `Pico SWCLK`, `GPIO25` → `SWDIO`, `GPIO23` → `Pico RUN`),
+  the Zero keeps those pins as high-Z inputs during normal operation. When an
+  operator triggers a firmware rollout on `swarm/robot/{id}/maint/rpc` and the
+  robot is stationary/disarmed, `redbot-daemon` stops `CMD_WHEEL_VEL`, verifies
+  the image SHA-256 digest, runs `openocd` (`linuxgpiod` SWD adapter) to flash
+  and verify the Pico 2 / 2 W, releases `RUN`, and confirms the expected
+  `firmware_git_hash` in `TEL_INFO_ACK` before returning `GPIO23/24/25` to
+  high-Z.
+- **Host OTA updates:** Server-dispatched package/version rollouts update the
+  Zero `host/` environment and C++ binaries cleanly via a minimal maintenance
+  helper unit and report installed versions in `RobotInfo`.
+- **One-click Pre-Flight Self-Test:** Before starting a multi-robot session or
+  Coordinator run, the server can invoke a non-destructive self-test across all
+  online robots that checks: (1) battery voltage comfortably above
+  `reserve_mv`, (2) zero latched Pico faults and zero recent UART `crc_errors`,
+  (3) fresh telemetry from all declared `robot.toml` sensors, and (4) an
+  optional brief low-speed pulse verifying left/right encoder response when
+  approved by the operator.
 
 ---
 
@@ -378,22 +440,28 @@ Extending `swarm/robot/{robot_id}/...` from
 | `swarm/robot/{id}/sensor/audio/utterance` | Pub | `audio/opus` | Event-driven | Segmented voice command audio for offload |
 | `swarm/robot/{id}/cmd/vel/{source}` | Pub | Protobuf | 10–20 Hz | Velocity command where `{source}` is `teleop`, `nav`, or `sandbox` |
 | `swarm/robot/{id}/cmd/freeze` | Pub + Queryable | Protobuf | Event (reliable) | Soft E-stop latch / release |
-| `swarm/robot/{id}/cmd/{leds\|buzzer\|servo}` | Pub | Protobuf | Event (reliable) | Non-drive actuator targets |
+| `swarm/robot/{id}/cmd/{leds\|buzzer\|audio\|servo}` | Pub | Protobuf | Event (reliable) | Non-drive actuator & speaker audio targets |
+| `swarm/robot/{id}/maint/rpc` | Queryable | Protobuf | RPC (reliable) | Pre-flight self-test, host OTA update, and idle-only Zero-to-Pico SWD flash |
 | `swarm/robot/{id}/task/rpc` | Queryable | Protobuf | RPC (reliable) | Assign, cancel, or query durable tasks on the robot |
 | `swarm/robot/{id}/task/status` | Pub | Protobuf | Event (reliable) | `accepted`, `running`, `completed`, `failed` transitions |
 | `swarm/robot/{id}/sandbox/rpc` | Queryable | Protobuf | RPC (reliable) | Deploy, start, or stop kids' Python script |
 | `swarm/robot/{id}/sandbox/logs` | Pub | `text/plain` / JSON | Stream | Live `stdout`/`stderr` from `redbot-sandbox` |
-| `swarm/comms/{channel}` | Pub | JSON | Event | Broadcast/group robot-to-robot messages |
+| `swarm/comms/{channel}` | Pub | JSON | Event | Broadcast/group robot-to-robot and fleet sandbox messages |
 | `swarm/robot/{id}/inbox` | Pub | JSON | Event | Direct unicast message to robot `{id}` |
+| `swarm/coordinator/rpc` | Queryable | Protobuf / JSON | RPC (reliable) | Start, update goal, or stop active server **Coordinator** agent |
+| `swarm/coordinator/status` | Pub | JSON | 1 Hz + event | Active Coordinator state, current high-level goal, and per-robot assignments |
 | `swarm/map/global` | Pub + Queryable | Protobuf | 0.5–2 Hz | Occupancy grid / landmarks fused by Fleet Server |
 
 ### 6.4 Disconnection behavior ([ADR-0008](./adr/0008-continue-autonomous-tasks-during-pc-disconnection.md))
 
-- **Autonomous single-robot tasks & kids' scripts:** Continue locally on the
-  Zero 2 W using `127.0.0.1` Zenoh + local SQLite; task status reconciles when
-  the uplink to `zenohd` reconnects.
-- **Multi-robot coordinated tasks:** Pause cleanly and transition to safe hold
-  if the Fleet Server disconnects, avoiding distributed split-brain logic.
+- **Autonomous single-robot tasks & onboard kids' scripts:** Continue locally on
+  the Zero 2 W using `127.0.0.1` Zenoh + local SQLite; task status reconciles
+  when the uplink to `zenohd` reconnects.
+- **Server Coordinator agents & Fleet Sandbox apps:** Multi-robot Coordinator
+  re-planning pauses cleanly on server disconnect while robots safely hold or
+  complete their already-accepted local tasks; any live-streamed
+  `cmd/vel/sandbox` commands from a Fleet Sandbox script expire automatically
+  within 500 ms without fresh frames.
 - **Live teleoperation (`cmd/vel/teleop`):** Expires automatically after 300 ms
   without fresh frames, stopping the robot safely.
 
@@ -401,16 +469,18 @@ Extending `swarm/robot/{robot_id}/...` from
 
 ## 7. Fleet Server design (`server/` on PC → Raspberry Pi 4 / 5)
 
-### 7.1 Components
+### 7.1 Core components
 
 1. **`zenohd`:** Official lightweight Rust Zenoh router daemon configured for
    unicast TCP/TLS and authentication.
 2. **`redbot-server` (FastAPI + WebSocket + SQLite):**
    - Subscribes to `swarm/**` via the Python Zenoh client.
    - Maintains an in-memory live state projection (distinguishing `online` vs.
-     `stale` robots) backed by SQLite for tasks, saved scripts, and maps.
-   - Serves the browser UI over HTTP/HTTPS and pushes live state, 2D map poses,
-     sensor widgets, and script logs over a multiplexed WebSocket.
+     `stale` robots) backed by SQLite for tasks, saved onboard/fleet scripts,
+     Coordinator runs, and maps.
+   - Serves the browser UI over HTTP/HTTPS, proxies/renders active Fleet Sandbox
+     user web GUIs, and pushes live state, 2D map poses, sensor widgets,
+     Coordinator status, and script logs over a multiplexed WebSocket.
 3. **Pluggable Offload Workers:**
    - Sizing assumes an **always-on Raspberry Pi 4 or 5** (4–8 GB RAM, ARM64
      CPU, no discrete GPU required): e.g., multi-robot 2D occupancy-grid
@@ -425,7 +495,101 @@ Extending `swarm/robot/{robot_id}/...` from
      (`geometry_msgs/Twist`, `nav_msgs/Odometry`, `sensor_msgs/LaserScan`,
      `tf2_msgs/TFMessage`).
 
-### 7.2 Deployment target
+### 7.2 Fleet Python sandbox and custom web-based GUIs
+
+To complement single-robot onboard scripts (`redbot_sdk.Robot`), the Fleet
+Server hosts a multi-robot **Fleet Python Sandbox** (`redbot_sdk.Fleet` +
+`redbot_sdk.ui`):
+
+- **Symmetric multi-robot API:** Kids write straightforward Python on the server
+  that observes live telemetry from all online robots and commands them using
+  the same primitives as onboard scripts (`bot = fleet.robot("robot-01")`,
+  `bot.front_range_m`, `bot.forward(0.15)`, `bot.set_leds(...)`,
+  `bot.assign_task(...)`, `fleet.broadcast(...)`).
+- **Browser-rendered custom GUIs (headless-server friendly):** Because the
+  production Fleet Server runs headless on a Raspberry Pi 4/5 with no attached
+  monitor, user scripts build custom interfaces through declarative web UI
+  components (`ui.button`, `ui.slider`, `ui.gauge`, `ui.plot`, `ui.map_view`,
+  `ui.table`—backed by lightweight WebSocket state sync or an embedded Python
+  web UI toolkit such as NiceGUI) rendered directly inside a tab or pane of the
+  Fleet Workshop browser UI. Kids can write scripts and interact with their
+  custom robot dashboards or game scoreboards from any PC, tablet, or Chromebook
+  on the LAN.
+- **Process isolation & topic scoping:** Each running Fleet Sandbox app executes
+  in an unprivileged, resource-capped child process (`SIGTERM` → timeout →
+  `SIGKILL`, bounded CPU/RAM) with Zenoh permissions scoped to telemetry reads,
+  `cmd/vel/sandbox`, non-drive actuators, `task/rpc`, and `swarm/comms/...`—
+  never `cmd/vel/teleop` or safety `cmd/freeze` release.
+
+```python
+from redbot_sdk import Fleet, ui
+
+fleet = Fleet()
+score = {"hits": 0}
+
+status_card = ui.metric("Bumper Tag Hits", 0)
+
+@ui.button("Scatter All Robots!")
+def on_scatter() -> None:
+    for bot in fleet.online_robots():
+        bot.set_leds(0, 180, 255, 180)
+        bot.turn_deg(120)
+
+while fleet.running():
+    for bot in fleet.online_robots():
+        if bot.bumpers.front_pressed:
+            score["hits"] += 1
+            status_card.set(score["hits"])
+            bot.beep(0.15)
+    fleet.sleep(0.1)
+```
+
+### 7.3 Autonomous Coordinator agents
+
+Pluggable **Coordinator** agents (`server/coordinators/`) run as supervised
+server-side processes that close the loop between a high-level user goal and
+heterogeneous multi-robot execution:
+
+- **Inputs:** A user-supplied goal (selected/configured in the browser UI, REST
+  API, or decoded from a voice command) plus live `swarm/**` state—robot poses,
+  battery levels, sensor/perception events, global map (`swarm/map/global`), and
+  each robot's `RobotInfo` capability manifest.
+- **Outputs:** Robot-scoped task requests (`swarm/robot/{id}/task/rpc`),
+  peer coordination messages (`inbox` / `comms`), or bounded commands, plus
+  structured progress updates on `swarm/coordinator/status` for live operator
+  visibility.
+- **Pluggable strategies:** Supports simple rule/state-machine Coordinators
+  (e.g., multi-robot game referee, battery-aware patrol rotation), classical
+  task-allocation/coverage planners (e.g., scouting with a camera-equipped robot
+  before dispatching a gripper robot), and optional LLM/VLM-backed planners.
+- **Sideline safety contract:** Like a coach on the sideline, a Coordinator
+  calls plays and monitors progress—it never drives closed-loop wheel control,
+  cannot bypass onboard safety reflexes, and yields immediately to operator
+  `Teleop` or `Freeze`.
+
+### 7.4 "Black box" MCAP flight recorder and telemetry replay
+
+Because RedBot Swarm intentionally avoids building a heavy 3D physics simulator,
+the Fleet Server includes a built-in **MCAP Flight Recorder & Replayer**
+(`server/recorder/`):
+
+- **Rolling ring-buffer capture:** Always-on background recorder subscribes to
+  `swarm/**` on `zenohd` and writes standard `.mcap` segment files (preserving
+  Protobuf schemas, JSON comms/Coordinator events, and timestamps) inside a
+  configurable disk budget (sized safely for RPi 4/5 storage; raw camera/audio
+  topics are throttled or opt-in). Operators can bookmark or "pin" any active or
+  recent window so interesting incidents or game runs are never evicted.
+- **Browser timeline & Foxglove Studio compatibility:** Recorded `.mcap` files
+  drive an instant-replay scrubber on the Fleet Workshop 2D map and open
+  directly in **Foxglove Studio** or ROS 2 bag tools with zero format
+  conversion.
+- **Deterministic offline replay:** Replays any saved `.mcap` recording into an
+  isolated `replay/swarm/...` Zenoh prefix (or a local test `zenohd` instance)
+  at `1x` or accelerated speed—allowing C++ localization/SLAM algorithms,
+  **Coordinator** strategies, and kids' **Fleet Sandbox** web GUIs to be
+  debugged and regression-tested offline without draining robot batteries.
+
+### 7.5 Deployment target
 
 - Runs cross-platform on Windows/Linux during development and installs via two
   `systemd` units (`zenohd.service` and `redbot-server.service`) on 64-bit
@@ -446,11 +610,14 @@ redbot-swarm/
 │   └── pico2_controller/       # FreeRTOS + Pico SDK + PIO target (Pico 2 & Pico 2 W)
 ├── host/
 │   ├── src/redbot_swarm/       # redbot-daemon, UART client, arbitrator, task store
-│   ├── src/redbot_sdk/         # Kids' synchronous Python SDK + sandbox runner
+│   ├── src/redbot_sdk/         # Kids' synchronous Python SDK (onboard Robot + shared models)
 │   ├── cpp/                    # Native C/C++ nodes (localization, SLAM, vision, voice)
 │   └── tests/                  # Host & SDK unit/integration tests
 ├── server/
 │   ├── src/redbot_swarm_server/# FastAPI + WebSocket + Zenoh bridge + SQLite + web UI
+│   ├── recorder/               # Rolling MCAP "black box" flight recorder & deterministic replayer
+│   ├── sandbox/                # Supervised Fleet Python sandbox runner + web GUI bridge
+│   ├── coordinators/           # Pluggable goal-driven Coordinator agents
 │   ├── workers/                # Optional map-fusion, speech/vision offload, ROS 2 bridge
 │   ├── deploy/                 # systemd units & zenohd config for Raspberry Pi 4/5
 │   └── tests/                  # Server & protocol integration tests
@@ -526,43 +693,57 @@ energize the drive subsystem on blocks with **wheels off the ground**.
 - *Exit criterion:* Calibrated closed-loop wheel speed control and all Pico
   hard safety reflexes are verified on raised wheels.
 
-### Phase 3 — First mobile robot, arbitration, and kids' Python sandbox
+### Phase 3 — First mobile robot, arbitration, and onboard kids' sandbox
 
 Move from the bench onto **Chassis #1** for indoor floor operation.
 
-- Mount electronics securely on Robot #1; measure and record `wheel_radius_m`
-  and `track_width_m` in `/etc/redbot-swarm/robot.toml`; validate straight-line
-  and turn accuracy at low speed.
+- Mount electronics securely on Robot #1 (including optional Zero I2S Class-D
+  amp + mini speaker and Zero-to-Pico SWD OTA lines); measure and record
+  `wheel_radius_m`, `track_width_m`, and battery `reserve_mv` in
+  `/etc/redbot-swarm/robot.toml`; validate straight-line and turn accuracy at
+  low speed.
 - Split `redbot-daemon` and `redbot-sandbox` over local `127.0.0.1` Zenoh;
-  implement the priority Motion Arbitrator (`Freeze > Teleop > Nav > Sandbox`)
-  and predictive front-range speed limiter.
-- Implement the synchronous `redbot_sdk` for kids, dashboard teleop controls,
-  script start/stop controls, live `stdout`/`stderr` log view, and offline
-  task/script continuity ([ADR-0008](./adr/0008-continue-autonomous-tasks-during-pc-disconnection.md)).
+  implement the priority Motion Arbitrator (`Freeze > Teleop > Nav > Sandbox`),
+  predictive front-range speed limiter, and **soft battery reserve** behavior.
+- Implement the synchronous `redbot_sdk` for kids (including speaker/buzzer
+  audio helpers), dashboard teleop controls, script start/stop controls, live
+  `stdout`/`stderr` log view, and offline task/script continuity
+  ([ADR-0008](./adr/0008-continue-autonomous-tasks-during-pc-disconnection.md)).
 - *Exit criterion:* Kids can write and run an onboard Python behavior on Robot
-  #1 safely indoors, with instant stop/override and collision guardrails.
+  #1 safely indoors, with instant stop/override, collision guardrails, and
+  graceful low-battery reserve handling.
 
-### Phase 4 — Multi-robot fleet, always-on RPi 4/5 server, and mapping
+### Phase 4 — Multi-robot fleet, RPi 4/5 server, MCAP, OTA, and fleet web sandbox
 
 Scale out from one robot to a coordinated indoor fleet.
 
-- Package `zenohd` and `redbot-server` for headless 24/7 operation on a
-  **Raspberry Pi 4 or 5** (`systemd` deployment).
-- Build Robots #2..N (using non-wireless **Pico 2** where appropriate and
-  varying optional sensors per robot's `robot.toml`).
+- Package `zenohd`, `redbot-server`, and the rolling **MCAP Flight Recorder &
+  Replayer** for headless 24/7 operation on a **Raspberry Pi 4 or 5** (`systemd`
+  deployment).
+- Enable **Zero-to-Pico SWD OTA firmware flashing**, host OTA rollouts, and the
+  one-click **Pre-Flight Self-Test** before scaling hardware from 1 robot to
+  Robots #2..N (using non-wireless **Pico 2** where appropriate and varying
+  optional sensors/audio per robot's `robot.toml`).
 - Implement C++ `redbot-localization` (wheel + IMU EKF odometry) and 2D LiDAR /
   SLAM (onboard C++ + optional Fleet Server global map fusion), live 2D map UI,
   and JSON robot-to-robot messaging (`swarm/comms/...`, `inbox`).
+- Add the server-hosted **Fleet Python Sandbox** (`redbot_sdk.Fleet` +
+  browser-rendered custom web GUIs) and initial rule/state-machine
+  **Coordinator** framework (`server/coordinators/`).
 - *Exit criterion:* Multiple heterogeneous robots localize, share messages, and
-  execute server-dispatched missions monitored on a live 2D map.
+  respond safely to both kids' browser-GUI Python apps and server-dispatched
+  Coordinator missions monitored on a live 2D map.
 
-### Phase 5 — Vision, onboard voice, and ROS 2 ecosystem experiments
+### Phase 5 — Vision, onboard voice, Coordinator autonomy, and ROS 2 bridges
 
-Layer advanced perception and external ecosystem bridges onto the stable fleet.
+Layer advanced perception, goal-driven multi-agent orchestration, and external
+ecosystem bridges onto the stable fleet.
 
 - Implement `redbot-vision` (camera + C++ lightweight detection / JPEG offload)
   and `redbot-voice` (onboard Zero 2 W microphone + wake-word / voice command
   pipeline).
+- Build capability-aware and voice/AI-driven **Coordinator** agents that fuse
+  live fleet perceptions, map state, and user goals into cooperative behaviors
+  across up to 8 robots.
 - Add optional Fleet Server / LAN worker inference offload and
-  `redbot-ros2-bridge` for experimenting with RViz2, Foxglove, and Nav2 across
-  up to 8 robots.
+  `redbot-ros2-bridge` for experimenting with RViz2, Foxglove, and Nav2.
