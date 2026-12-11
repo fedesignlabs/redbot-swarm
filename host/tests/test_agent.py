@@ -9,7 +9,7 @@ from redbot_swarm.agent import (
     AgentUnavailableError,
     ZeroAgent,
 )
-from redbot_swarm.models import WheelTargets
+from redbot_swarm.models import LedLevels, WheelTargets
 
 
 class FakePicoUartLink:
@@ -23,6 +23,7 @@ class FakePicoUartLink:
             f"B,{int(pressed)}" for pressed in (button_states or [])
         ] + (bumper_frames or []) + (range_frames or [])
         self.sent_targets: list[WheelTargets] = []
+        self.sent_led_levels: list[LedLevels] = []
 
     def read_frames(self) -> list[str]:
         frames = self.frames
@@ -31,6 +32,9 @@ class FakePicoUartLink:
 
     def send_wheel_targets(self, targets: WheelTargets) -> None:
         self.sent_targets.append(targets)
+
+    def send_led_levels(self, levels: LedLevels) -> None:
+        self.sent_led_levels.append(levels)
 
 
 class FakeBuzzer:
@@ -139,6 +143,8 @@ class ZeroAgentTests(unittest.TestCase):
             calls.append((path, method, body))
             if path.endswith("/tasks/next"):
                 return {"task": None}
+            if path.endswith("/leds"):
+                return {"levels": None}
             return {}
 
         with patch("redbot_swarm.agent.time.monotonic", return_value=100.2):
@@ -190,6 +196,8 @@ class ZeroAgentTests(unittest.TestCase):
         ) -> dict[str, object]:
             if path.endswith("/tasks/next"):
                 return {"task": None}
+            if path.endswith("/leds"):
+                return {"levels": None}
             return {}
 
         with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
@@ -204,6 +212,52 @@ class ZeroAgentTests(unittest.TestCase):
         self.assertEqual(
             uart_link.sent_targets,
             [WheelTargets(1.0, 1.0), WheelTargets(0.0, 0.0)],
+        )
+
+    def test_agent_polls_server_led_levels_and_sends_them_to_the_pico(self) -> None:
+        state_store = AgentStateStore(self.state_path, self.robot_id)
+        uart_link = FakePicoUartLink()
+        agent = ZeroAgent(
+            "http://localhost:8000",
+            self.robot_id,
+            "test-token",
+            state_store,
+            interval_seconds=1.0,
+            uart_link=uart_link,
+        )
+        calls = []
+        target = {
+            "left_a": 255,
+            "left_b": 0,
+            "right_a": 127,
+            "right_b": 42,
+        }
+
+        def fake_request(
+            server_url: str,
+            path: str,
+            *,
+            token: str,
+            method: str = "GET",
+            body: dict[str, object] | None = None,
+        ) -> dict[str, object]:
+            calls.append((path, method))
+            if path.endswith("/leds"):
+                return {"levels": target}
+            if path.endswith("/tasks/next"):
+                return {"task": None}
+            return {}
+
+        with patch("redbot_swarm.agent._request_json", side_effect=fake_request):
+            agent.step()
+
+        self.assertIn(
+            (f"/api/robots/{self.robot_id}/leds", "GET"),
+            calls,
+        )
+        self.assertEqual(
+            uart_link.sent_led_levels,
+            [LedLevels(255, 0, 127, 42)],
         )
 
     def test_agent_marks_button_state_unknown_after_uart_stales(self) -> None:

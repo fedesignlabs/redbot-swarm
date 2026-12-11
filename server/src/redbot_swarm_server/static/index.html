@@ -104,7 +104,7 @@
         white-space: pre-wrap;
       }
 
-      #message {
+      #message, #led-message {
         min-height: 1.4rem;
       }
     </style>
@@ -114,7 +114,8 @@
     <p class="notice">
       The Zero agent reports button, bumper, and front-range telemetry when
       the Pico UART is connected; motion remains unknown. It retains accepted
-      tasks but does not execute them. Use a trusted LAN only, and do not
+      tasks but does not execute them. It can also send server-set LED levels
+      to the Pico when UART is enabled. Use a trusted LAN only, and do not
       forward this server to the Internet.
     </p>
 
@@ -168,6 +169,39 @@
         <button type="submit">Queue task</button>
       </form>
       <p id="message" aria-live="polite"></p>
+    </section>
+
+    <section class="panel">
+      <h2>Set Pico LEDs</h2>
+      <p>
+        Set independent brightness levels from 0 to 255. The server stores the
+        target, and the Zero agent sends it to the Pico on its next poll when
+        its UART is configured.
+      </p>
+      <form id="led-form">
+        <label>
+          Robot ID
+          <input name="robot_id" value="robot-01" required maxlength="64">
+        </label>
+        <label>
+          Left A (<output id="left_a-value">0</output>)
+          <input name="left_a" type="range" min="0" max="255" step="1" value="0">
+        </label>
+        <label>
+          Left B (<output id="left_b-value">0</output>)
+          <input name="left_b" type="range" min="0" max="255" step="1" value="0">
+        </label>
+        <label>
+          Right A (<output id="right_a-value">0</output>)
+          <input name="right_a" type="range" min="0" max="255" step="1" value="0">
+        </label>
+        <label>
+          Right B (<output id="right_b-value">0</output>)
+          <input name="right_b" type="range" min="0" max="255" step="1" value="0">
+        </label>
+        <button type="submit">Set LED levels</button>
+      </form>
+      <p id="led-message" aria-live="polite"></p>
     </section>
 
     <script>
@@ -296,6 +330,49 @@
           await refreshRobots();
         } catch (error) {
           message.textContent = `Task was not queued: ${error.message}`;
+        }
+      });
+
+      const ledForm = document.getElementById("led-form");
+      for (const input of ledForm.querySelectorAll('input[type="range"]')) {
+        const output = document.getElementById(`${input.name}-value`);
+        input.addEventListener("input", () => {
+          output.value = input.value;
+        });
+      }
+
+      ledForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        const robotId = form.get("robot_id");
+        const levels = {
+          left_a: Number(form.get("left_a")),
+          left_b: Number(form.get("left_b")),
+          right_a: Number(form.get("right_a")),
+          right_b: Number(form.get("right_b")),
+        };
+
+        try {
+          const response = await apiFetch(
+            `/api/robots/${encodeURIComponent(robotId)}/leds`,
+            {
+              method: "PUT",
+              headers: {"Content-Type": "application/json"},
+              body: JSON.stringify(levels),
+            },
+          );
+          const result = await response.json();
+          if (!response.ok) {
+            const detail = response.status === 401
+              ? "Unauthorized. Enter the server bearer token above."
+              : result.detail || `HTTP ${response.status}`;
+            throw new Error(detail);
+          }
+          document.getElementById("led-message").textContent =
+            `Stored LED target for ${robotId}; the Zero agent will send it to the Pico on its next poll.`;
+        } catch (error) {
+          document.getElementById("led-message").textContent =
+            `LED target was not stored: ${error.message}`;
         }
       });
 

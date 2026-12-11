@@ -36,6 +36,22 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual(client.get("/healthz").status_code, 401)
         self.assertEqual(client.get("/api/robots").status_code, 401)
         self.assertEqual(
+            client.get("/api/robots/robot-01/leds").status_code,
+            401,
+        )
+        self.assertEqual(
+            client.put(
+                "/api/robots/robot-01/leds",
+                json={
+                    "left_a": 0,
+                    "left_b": 0,
+                    "right_a": 0,
+                    "right_b": 0,
+                },
+            ).status_code,
+            401,
+        )
+        self.assertEqual(
             client.get(
                 "/api/robots",
                 headers={"Authorization": "Bearer wrong-token"},
@@ -168,6 +184,51 @@ class ServerApiTests(unittest.TestCase):
         robot = self.client.get("/api/robots").json()[0]
         self.assertEqual(robot["latest_task"]["status"], "completed")
         self.assertEqual(robot["latest_task"]["progress"], 1.0)
+
+    def test_led_levels_can_be_set_polled_and_persisted(self) -> None:
+        initial = self.client.get("/api/robots/robot-01/leds")
+        self.assertEqual(initial.status_code, 200)
+        self.assertEqual(initial.json(), {"levels": None})
+
+        levels = {
+            "left_a": 255,
+            "left_b": 0,
+            "right_a": 127,
+            "right_b": 42,
+        }
+        updated = self.client.put(
+            "/api/robots/robot-01/leds",
+            json=levels,
+        )
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json(), {"levels": levels})
+        self.assertEqual(
+            self.client.get("/api/robots/robot-01/leds").json(),
+            {"levels": levels},
+        )
+        self.assertEqual(
+            self.client.get("/api/robots/robot-02/leds").json(),
+            {"levels": None},
+        )
+
+        restarted_client = TestClient(create_app(self.database_path))
+        self.assertEqual(
+            restarted_client.get("/api/robots/robot-01/leds").json(),
+            {"levels": levels},
+        )
+
+    def test_led_levels_reject_values_outside_the_pico_brightness_range(self) -> None:
+        response = self.client.put(
+            "/api/robots/robot-01/leds",
+            json={
+                "left_a": 256,
+                "left_b": 0,
+                "right_a": 0,
+                "right_b": 0,
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
 
     def test_invalid_robot_id_is_rejected(self) -> None:
         response = self.client.get("/api/robots/white%20space/tasks/next")
