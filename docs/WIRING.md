@@ -1,9 +1,13 @@
 # Wiring and hardware assumptions
 
-This document does not prescribe final motor-driver GPIO assignments. The
-tables below record the selected Zero W-to-Pico 2 W UART pins and the
-temporary Pico 2 W LED-test pin map; they do not identify the eventual
-H-bridge or encoder connections.
+This document records the selected Zero W-to-Pico 2 W UART pins, the
+independent LED pins, a proposed Pico-to-L298N map, and the HC-SR04 wiring.
+Verify the proposed motor wiring against the exact L298N module before
+connecting it or applying motor power.
+
+For authoritative Pico pinout and electrical limits, see the official
+[Raspberry Pi Pico-series documentation](https://www.raspberrypi.com/documentation/microcontrollers/pico-series.html);
+the assignments below are specific to this project.
 
 ## Selected Zero W–Pico 2 W UART link
 
@@ -23,20 +27,38 @@ flowchart LR
     pico["Pico 2 W"]
     probe["Raspberry Pi Debug Probe"]
     pc["Development PC"]
-    breadboard["Pico breadboard<br/>4 LEDs, resistors, pushbutton"]
+    breadboard["Pico breadboard<br/>4 LEDs, resistors, button, bumpers"]
+    motor_driver["L298N module<br/>two H-bridge channels"]
+    motors["Left and right motors"]
+    buzzer["Active buzzer<br/>transistor driver"]
+    range_sensor["HC-SR04<br/>front range"]
     zero_supply["Zero 5 V supply"]
     pico_supply["Pico supply<br/>(verify source/topology)"]
+    motor_supply["Motor supply<br/>(verify voltage/current)"]
+    sensor_supply["Sensor 5 V supply<br/>(verify)"]
 
     zero_supply -->|"Micro-USB to PWR IN"| zero
+    zero -->|"BCM GPIO17, physical pin 11"| buzzer
+    zero_supply -->|"Rated buzzer supply"| buzzer
     zero -->|"Pin 8 GPIO14 TXD -> Pico pin 12 GP9 UART1 RX<br/>115200 8N1"| pico
     pico -->|"Pin 11 GP8 UART1 TX -> Zero pin 10 GPIO15 RXD<br/>115200 8N1"| zero
     zero ---|"Zero pin 6 GND -> Pico pin 13 GND"| pico
     pico_supply -.->|"Pico USB power input; verify"| pico
+    pico -->|"GP10 ENA PWM; GP12/13 IN1/IN2"| motor_driver
+    pico -->|"GP11 ENB PWM; GP18/19 IN3/IN4"| motor_driver
+    motor_driver -->|"OUT1/OUT2 left; OUT3/OUT4 right"| motors
+    motor_supply -->|"Driver motor-supply input"| motor_driver
+    pico ---|"Pico ground -> driver logic ground"| motor_driver
+    pico -->|"GP20 TRIG"| range_sensor
+    range_sensor -->|"5 V ECHO -> divider -> GP21"| pico
+    sensor_supply -->|"5 V VCC"| range_sensor
+    range_sensor ---|"Common ground"| pico
 
     pico -->|"Pin 1 GP0 -> R1 -> Left A LED<br/>Pin 4 GP2 -> R2 -> Left B LED"| breadboard
     pico -->|"Pin 5 GP3 -> R3 -> Right A LED<br/>Pin 6 GP4 -> R4 -> Right B LED"| breadboard
     breadboard -->|"LED returns -> Pico pin 13 GND"| pico
     pico -->|"Pin 36 3V3_OUT -> pushbutton -> pin 19 GP14<br/>GP14 internal pull-down to GND"| breadboard
+    pico -->|"GP1 front / GP15 rear bumpers<br/>active-low to Pico GND"| breadboard
 
     pico -->|"UART0: pin 21 GP16 TX -> Probe UART RX"| probe
     probe -->|"UART0: Probe UART TX -> pin 22 GP17 RX<br/>Probe UART GND -> Pico pin 13 GND"| pico
@@ -48,42 +70,131 @@ The diagram labels the Zero's PWR IN port and the Pico USB power input; the
 actual supply/regulator arrangement must still be verified. Do not connect
 either board's 5 V or 3.3 V power pin as part of the UART link. Both UARTs use
 3.3 V logic, and the shared ground is required as the signal reference. Keep
-GP8 and GP9 reserved for the Zero-to-Pico link when assigning other pins.
+GP8 and GP9 reserved for the Zero-to-Pico link.
 
 On the Zero W, enable the serial hardware and disable the serial login
 console; the host device is `/dev/serial0`. See the Raspberry Pi setup steps in
-the [README](../README.md). The configured `redbot-agent` owns this device,
-sending wheel-target test frames and receiving the Pico's debounced button
-state. The Pico LED-test image applies wheel targets to its LEDs only; keep
-motors disconnected.
+the [README](../README.md). The configured `redbot-agent` owns this device
+when enabled, sending motor wheel-target frames and receiving the Pico's
+debounced button, bumper, and range telemetry. It mirrors the button state to
+the Zero-side buzzer. The standalone `redbot-uart-test` sends only motor
+targets, while `redbot-led-test` sends only LED levels. Only one process may
+own the UART at a time.
 
-The host sends `W,<left_rad_s>,<right_rad_s>\n` frames. The Pico returns
-`B,1\n` while the debounced button is pressed and `B,0\n` while released,
-including periodic state frames so a newly started agent can discover the
-current state. Do not run the standalone `redbot-uart-test` while the agent
-owns `/dev/serial0`.
+The Zero sends `W,<left_rad_s>,<right_rad_s>\n` frames for open-loop motor
+output and `L,<left_a>,<left_b>,<right_a>,<right_b>\n` frames for independent
+LED brightness (0-255). Valid W frames refresh the 800 ms motor watchdog;
+LED frames neither refresh that watchdog nor change motor output. LED levels
+persist until another L frame or a Pico reset. The Pico returns `B,1\n` while
+the debounced button is pressed and `B,0\n` while released, including periodic
+state frames so a newly started agent can discover the current state. Range
+measurements are sent as `R,<distance_mm>\n`, `R,timeout\n`, or
+`R,out_of_range\n` every 100 ms. Bumper state is sent as
+`C,<front>,<rear>\n` every 250 ms and on changes; 1 means pressed.
 
-## Temporary Pico 2 W LED-test connections
+## Pico 2 W LED, button, and bumper connections
 
-| Pico 2 W GPIO | Physical pin | Breadboard / Debug Probe connection |
+| Pico 2 W GPIO | Physical pin | Connection |
 | --- | --- | --- |
 | GP0 | Header pin 1 | R1 -> Left A LED -> Pico GND, pin 13 |
 | GP2 | Header pin 4 | R2 -> Left B LED -> Pico GND, pin 13 |
 | GP3 | Header pin 5 | R3 -> Right A LED -> Pico GND, pin 13 |
 | GP4 | Header pin 6 | R4 -> Right B LED -> Pico GND, pin 13 |
 | GP14 | Header pin 19 | Pushbutton to Pico 3V3_OUT, pin 36 |
+| GP1 | Header pin 2 | Front bumper switch to Pico GND |
+| GP15 | Header pin 20 | Rear bumper switch to Pico GND |
 | GP16 / UART0 TX | Header pin 21 | Debug Probe UART RX |
 | GP17 / UART0 RX | Header pin 22 | Debug Probe UART TX |
-| Pico GND | Header pin 13 | LED returns and Debug Probe UART GND |
+| Pico GND | Header pin 13 | LED returns, button/bumpers, and Debug Probe UART GND |
 | SWCLK / SWDIO / GND | SWD pads/connector | Debug Probe SWD connector |
 
 Use one current-limiting resistor per LED, in series between its GPIO and LED;
 connect each LED return to Pico GND. The button connects GP14 to 3V3_OUT. The
 firmware enables GP14's internal pull-down, so a press reads high. Do not
-connect 5 V to GP14. These assignments are for the LED test only and must not
-be assumed to match a future motor driver. The button is debounced for 30 ms,
-continues to pause or resume the LED test, and its state is sent to the Zero
-over UART1.
+connect 5 V to GP14. The LEDs run an independent local demonstration until
+the first valid L frame; then the four host-specified brightness levels
+persist independently from motor commands and the motor watchdog. The button
+is debounced for 30 ms, toggles motor pause/resume, and its state is sent to
+the Zero over UART1. Pressing the button does not change LED state.
+
+Connect each bumper switch between its GPIO and Pico GND. GP1 and GP15 use
+internal pull-ups, so a closed switch reads pressed/low. The Pico debounces
+both inputs for 30 ms and sends `C,<front>,<rear>\n` frames, where 1 means
+pressed. Bumper frames are reported to the server as sensor telemetry; they
+do not currently stop the motors and are not an emergency-stop circuit.
+
+## HC-SR04 front range sensor
+
+Use the common GPIO pins below for the HC-SR04. Its VCC requires 5 V; connect
+its ground to Pico ground. GP20's 3.3 V trigger pulse is normally sufficient,
+but verify the threshold for the exact module.
+
+| HC-SR04 pin | Pico 2 W connection | Notes |
+| --- | --- | --- |
+| VCC | Regulated 5 V supply | Do not connect to Pico 3V3 |
+| GND | Pico GND, header pin 13 | Common signal ground |
+| TRIG | GP20, header pin 26 | Pico output; 10 us trigger pulse |
+| ECHO | GP21, header pin 27 through a divider | Never connect the 5 V echo directly |
+
+For a 5 V ECHO output, use a resistor divider: connect a 1 kohm resistor from
+ECHO to GP21, and a 2 kohm resistor from GP21 to GND. This reduces 5 V to about
+3.3 V. Verify the divider and actual sensor output before powering the Pico;
+Pico GPIO is not 5 V tolerant.
+
+The Pico triggers a measurement every 100 ms, waits up to 30 ms for the echo,
+and reports valid distances from 20 to 4000 mm. The Zero converts valid
+millimetres to `sensors.front_range_m` in the server report. Timeout,
+out-of-range, and stale measurements are reported using
+`sensors.front_range_status`; they do not imply a zero-distance reading.
+
+## Zero 2 W button buzzer
+
+Use an active buzzer driven from Zero 2 W BCM GPIO17 (physical header pin 11)
+through a transistor or MOSFET and a suitable base/gate resistor. Connect the
+transistor emitter/source to ground and its collector/drain to the buzzer's
+negative terminal; connect the buzzer positive terminal to a supply rated for
+the buzzer. Join the supply ground to Zero ground. Do not drive the buzzer
+directly from the GPIO.
+
+The Zero agent turns the buzzer on while it receives `B,1\n` from the Pico
+button and off on `B,0\n` or when button telemetry becomes stale. It uses
+`gpiozero` with the `lgpio` backend. Install the host package with its `pi`
+extra on the Zero; `REDBOT_BUZZER_GPIO` defaults to BCM GPIO17. Use
+`--disable-buzzer` to run the agent without the Zero GPIO output.
+
+## Proposed Pico 2 W–L298N motor connections
+
+The table assumes one dual-channel L298N module, with channel A driving the
+left motor and channel B driving the right motor. Connect OUT1/OUT2 to the
+left motor and OUT3/OUT4 to the right motor. If using separate L298N modules,
+use one channel per motor and adjust the pin mapping in the firmware and this
+table together.
+
+| Pico 2 W GPIO | Physical pin | L298N signal | Function |
+| --- | --- | --- | --- |
+| GP10 | Header pin 14 | ENA | Left motor PWM enable |
+| GP12 | Header pin 16 | IN1 | Left motor direction A |
+| GP13 | Header pin 17 | IN2 | Left motor direction B |
+| GP11 | Header pin 15 | ENB | Right motor PWM enable |
+| GP18 | Header pin 24 | IN3 | Right motor direction A |
+| GP19 | Header pin 25 | IN4 | Right motor direction B |
+
+Remove the L298N module's ENA and ENB jumpers before connecting GP10 and GP11;
+otherwise a jumper may hold an enable high or connect it to the module's logic
+rail. Verify the exact module's jumper and 5V-regulator behavior before
+applying power. Confirm that its inputs recognize Pico 3.3 V logic. If not,
+use a suitable level shifter; never connect a 5 V logic output to a Pico GPIO.
+The firmware uses PWM on ENA/ENB at 20 kHz and direction inputs IN1-IN4.
+Ensure ENA and ENB are pulled low while the Pico is resetting; add external
+pull-down resistors if the module does not provide them.
+
+Join Pico ground and L298N logic/input ground as the signal reference. Power
+the motors from a separately sized motor supply connected to the L298N motor
+supply input; never power motors from Pico GPIO or the Pico 3.3 V rail. Check
+motor voltage/current, driver thermal limits, fuse, polarity, and the
+module's logic-supply requirements before energizing it. Reverse a motor's
+output leads if its forward direction is opposite to the expected direction.
+Provide a hardware motor-disable path independent of the Pico.
 
 The Debug Probe's USB connection goes to the development PC for SWD flashing
 and serial monitoring. Its UART connection crosses TX/RX (Pico GP16 TX to
@@ -91,7 +202,8 @@ Probe UART RX; Probe UART TX to Pico GP17 RX) and shares Pico GND. Its separate
 SWD connection uses SWCLK, SWDIO, and GND at the Pico SWD pads/connector. UART0
 logs at 115200 baud, 8 data bits, no parity, and 1 stop bit (8N1).
 
-Do not connect motors, an H-bridge, or motor power for this test.
+Do not apply motor power until the L298N wiring, power arrangement, and
+independent disable path have been verified.
 
 ## Required hardware details
 
@@ -99,7 +211,10 @@ Do not connect motors, an H-bridge, or motor power for this test.
 | --- | --- |
 | Host computer | Zero W for interim development or Zero 2 W as the intended target; for a Zero W, confirm an ARMv6-compatible 32-bit OS and Python 3.11 or newer |
 | Controller | Pico 2 W board and available GPIOs |
-| Motor driver | Exact H-bridge part/board, logic voltage, input mode, and whether both channels share standby/enable |
+| Motor driver | Exact L298N module, enable jumpers, logic threshold/supply, motor-supply range, and channel labels |
+| Range sensor | HC-SR04 supply voltage and ECHO output level; verify the divider |
+| Bumpers | Switch type and normally-open/normally-closed contact behavior |
+| Buzzer | Active buzzer supply/current and transistor or MOSFET driver |
 | Motors | Rated voltage and safe stall/current limits |
 | Encoders | Supply voltage, output type, channel count, and counts per wheel revolution |
 | Power | Battery chemistry/voltage, fuse, switch, regulator output/current, and common-ground plan |
@@ -109,13 +224,17 @@ Do not connect motors, an H-bridge, or motor power for this test.
 
 - Keep the wheels raised during first motor tests.
 - Pico GPIO is 3.3 V; never apply 5 V to a GPIO pin.
+- HC-SR04 ECHO is a 5 V signal on common modules; use a divider or level
+  shifter before GP21.
 - Cross UART TX/RX and connect the Zero and Pico grounds; do not connect their
   power rails through the UART wiring.
-- The UART LED test maps 5 rad/s to full LED brightness as a visualization
-  scale, not a calibrated motor-speed limit. It does not control motors.
+- The Pico currently maps 5 rad/s to full L298N PWM duty as an open-loop
+  bench scale. It is not a calibrated wheel speed and has no encoder feedback.
+- W frames control motors only. L frames control LEDs only; motor watchdog
+  expiry does not turn off LEDs.
 - The agent owns `/dev/serial0` for both target transmission and button
   reception; do not run two serial clients at once.
-- Confirm the H-bridge motor-supply and logic-supply pins from its datasheet.
+- Confirm the L298N motor-supply and logic-supply pins from its datasheet.
 - Never power a motor from a Pico GPIO or the Pico 3.3 V rail.
 - Tie grounds together only as required by the verified power and signal design.
 - Verify regulator voltage and polarity before connecting either computer.
@@ -123,5 +242,5 @@ Do not connect motors, an H-bridge, or motor power for this test.
 - Start with a low duty limit and confirm that a stale/lost command stops both
   wheels.
 
-Once the exact motor and encoder parts are known, add their verified pin table
-and board-specific configuration rather than copying an assumed pin map.
+Once the exact motor and encoder parts are known, verify this proposed pin map
+and add encoder wiring rather than assuming a calibrated speed response.

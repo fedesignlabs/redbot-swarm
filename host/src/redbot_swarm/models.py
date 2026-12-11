@@ -16,3 +16,19 @@ class TwistCommand:
 class WheelTargets:
     left_rad_s: float
     right_rad_s: float
+
+
+@dataclass(frozen=True)
+class LedLevels:
+    left_a: int
+    left_b: int
+    right_a: int
+    right_b: int
+
+    def __post_init__(self) -> None:
+        levels = (self.left_a, self.left_b, self.right_a, self.right_b)
+        if any(
+            type(level) is not int or not 0 <= level <= 255
+            for level in levels
+        ):
+            raise ValueError("LED levels must be integers from 0 to 255")

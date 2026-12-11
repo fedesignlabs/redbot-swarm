@@ -1,7 +1,7 @@
 import math
 import sys
 
-from redbot_swarm.models import WheelTargets
+from redbot_swarm.models import LedLevels, WheelTargets
 
 MAX_UART_FRAME_LENGTH = 63
 
@@ -21,12 +21,49 @@ def encode_wheel_targets(targets: WheelTargets) -> bytes:
     ).encode("ascii")
 
 
+def encode_led_levels(levels: LedLevels) -> bytes:
+    return (
+        f"L,{levels.left_a},{levels.left_b},"
+        f"{levels.right_a},{levels.right_b}\n"
+    ).encode("ascii")
+
+
 def parse_button_state_frame(frame: str) -> bool:
     if frame == "B,1":
         return True
     if frame == "B,0":
         return False
     raise ValueError("button frame must be B,1 or B,0")
+
+
+def parse_range_frame(frame: str) -> tuple[str, int | None]:
+    if not frame.startswith("R,"):
+        raise ValueError("range frame must start with R,")
+
+    reading = frame[2:]
+    if reading in ("timeout", "out_of_range"):
+        return reading, None
+    if not reading.isascii() or not reading.isdecimal():
+        raise ValueError(
+            "range frame must contain millimetres or a range status"
+        )
+
+    distance_mm = int(reading)
+    if not 20 <= distance_mm <= 4000:
+        raise ValueError("range distance must be from 20 to 4000 mm")
+    return "ok", distance_mm
+
+
+def parse_bumper_frame(frame: str) -> tuple[bool, bool]:
+    fields = frame.split(",")
+    if (
+        len(fields) != 3
+        or fields[0] != "C"
+        or fields[1] not in ("0", "1")
+        or fields[2] not in ("0", "1")
+    ):
+        raise ValueError("bumper frame must be C,0|1,0|1")
+    return fields[1] == "1", fields[2] == "1"
 
 
 class UartFrameReader:
@@ -95,15 +132,22 @@ class PicoUartLink:
         return False
 
     def send_wheel_targets(self, targets: WheelTargets) -> None:
-        frame = encode_wheel_targets(targets)
+        self._write_frame(encode_wheel_targets(targets), "target")
+
+    def send_led_levels(self, levels: LedLevels) -> None:
+        self._write_frame(encode_led_levels(levels), "LED")
+
+    def _write_frame(self, frame: bytes, frame_name: str) -> None:
         try:
             written = self._port.write(frame)
         except self._serial_module.SerialException as exc:
             raise UARTError(f"could not write to Pico UART: {exc}") from exc
         if written != len(frame):
-            raise UARTError("Pico UART accepted only part of a target frame")
+            raise UARTError(
+                f"Pico UART accepted only part of a {frame_name} frame"
+            )
 
-    def read_button_states(self) -> list[bool]:
+    def read_frames(self) -> list[str]:
         try:
             data = self._port.read(256)
         except self._serial_module.SerialException as exc:
@@ -117,17 +161,7 @@ class PicoUartLink:
                 flush=True,
             )
 
-        states = []
-        for frame in frames:
-            try:
-                states.append(parse_button_state_frame(frame))
-            except ValueError as exc:
-                print(
-                    f"discarded Pico UART frame {frame!r}: {exc}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-        return states
+        return frames
 
     def close(self) -> None:
         try:

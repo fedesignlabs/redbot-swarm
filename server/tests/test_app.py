@@ -68,7 +68,14 @@ class ServerApiTests(unittest.TestCase):
                 "mode": "idle",
                 "motion": {"linear_m_s": 0.0},
                 "health": {"status": "nominal"},
-                "sensors": {"front_range_m": 0.7},
+                "sensors": {
+                    "front_range_m": 0.7,
+                    "front_range_status": "ok",
+                    "bumpers": {
+                        "front_pressed": False,
+                        "rear_pressed": True,
+                    },
+                },
             },
         )
 
@@ -77,7 +84,17 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual(robot["robot_id"], "robot-01")
         self.assertTrue(robot["online"])
         self.assertEqual(robot["mode"], "idle")
-        self.assertEqual(robot["sensors"], {"front_range_m": 0.7})
+        self.assertEqual(
+            robot["sensors"],
+            {
+                "front_range_m": 0.7,
+                "front_range_status": "ok",
+                "bumpers": {
+                    "front_pressed": False,
+                    "rear_pressed": True,
+                },
+            },
+        )
 
     def test_reports_button_state_and_press_count(self) -> None:
         report = self.client.post(

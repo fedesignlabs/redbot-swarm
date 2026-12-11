@@ -9,10 +9,10 @@
  *   command < 0  -> A=0, B=1, duty=|command|  (reverse)
  *   command == 0 -> A=0, B=0, duty=0          (both inputs low)
  *
- * A=0, B=0 means coast (outputs off) on common IN1/IN2 drivers such as the
- * TB6612FNG and DRV8833. This mapping never requests brake (A=1, B=1). The
- * driver board is not yet confirmed, so verify this truth table, and how the
- * board treats the PWM pin's low phase, against its datasheet before use.
+ * The Pico's L298N adapter applies pwm_duty to the channel enable pin and
+ * input_a/input_b to its two direction pins. With enable low, the L298N
+ * outputs are disabled. This mapping never requests brake (A=1, B=1); verify
+ * the exact module's enable wiring and truth table against its datasheet.
  *
  * This mapping does not control a shared enable/standby pin. If one pin gates
  * both channels, the I/O layer must manage it separately and disable it only
@@ -25,5 +25,15 @@ typedef struct {
 } redbot_hbridge_output_t;
 
 bool redbot_hbridge_map_command(float command, redbot_hbridge_output_t *output);
+
+/*
+ * Converts an open-loop wheel-speed target into normalized motor effort.
+ * The full-scale target maps to full duty; larger targets are saturated.
+ */
+bool redbot_hbridge_normalize_wheel_target(
+    float wheel_rad_s,
+    float full_scale_rad_s,
+    float *command
+);
 
 #endif

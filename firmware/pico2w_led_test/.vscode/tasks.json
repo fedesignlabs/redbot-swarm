@@ -31,7 +31,7 @@
                 "-f",
                 "target/rp2350.cfg",
                 "-c",
-                "adapter speed 1000; program {${workspaceFolder}\\..\\build\\pico2w-led-test\\redbot_pico2w_led_test.elf} verify reset exit"
+                "adapter speed 1000; program {${workspaceFolder}\\..\\build\\pico2w-led-test\\redbot_pico2w_controller.elf} verify reset exit"
             ],
             "dependsOn": "Compile Project",
             "dependsOrder": "sequence",
