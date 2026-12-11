@@ -59,12 +59,14 @@
       form { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); align-items: end; }
       label { display: grid; gap: .25rem; font-weight: 600; }
       input, textarea { width: 100%; border: 1px solid #8a9baa; border-radius: .3rem; padding: .55rem; }
+      input[type="range"] { padding: 0; }
       textarea { min-height: 3rem; }
+      #led-form { grid-template-columns: minmax(0, 1fr); }
       form button { background: #135ba1; color: white; border: 0; border-radius: .3rem; padding: .6rem; cursor: pointer; }
       pre { margin: .5rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
       details { margin-top: 1rem; }
       summary { cursor: pointer; font-weight: 600; }
-      #message, #refresh-status { min-height: 1.4rem; }
+      #message, #refresh-status, #led-message { min-height: 1.4rem; }
       [hidden] { display: none !important; }
       @media (max-width: 500px) {
         .header-inner, main { padding: 1rem; }
@@ -152,17 +154,32 @@
             <text x="340" y="327" text-anchor="middle" class="svg-muted" font-size="12">Wheel speed feedback is not implemented</text>
           </svg>
         </div>
-        <small>Sensor and LED positions are schematic; LED markers do not show state. Wheel speeds are not reported by the current system.</small>
+        <small>Sensor and LED positions are schematic. LED controls set desired brightness; the Pico does not report LED state. Wheel speeds are not reported by the current system.</small>
         <p class="section-label">LEDs</p>
-        <div class="led-groups">
-          <div class="led-group" role="group" aria-label="Left side LEDs"><strong>Left side</strong><div class="led-row">
-            <button type="button" disabled>LED A · Unknown</button><button type="button" disabled>LED B · Unknown</button>
-          </div></div>
-          <div class="led-group" role="group" aria-label="Right side LEDs"><strong>Right side</strong><div class="led-row">
-            <button type="button" disabled>LED A · Unknown</button><button type="button" disabled>LED B · Unknown</button>
-          </div></div>
-        </div>
-        <p class="muted"><small>LED state and controls are not available through the server.</small></p>
+        <form id="led-form" aria-label="Set selected robot LED brightness">
+          <div class="led-groups">
+            <div class="led-group" role="group" aria-label="Left side LEDs">
+              <strong>Left side</strong>
+              <label>LED A (<output id="left_a-value">0</output>)
+                <input name="left_a" type="range" min="0" max="255" step="1" value="0">
+              </label>
+              <label>LED B (<output id="left_b-value">0</output>)
+                <input name="left_b" type="range" min="0" max="255" step="1" value="0">
+              </label>
+            </div>
+            <div class="led-group" role="group" aria-label="Right side LEDs">
+              <strong>Right side</strong>
+              <label>LED A (<output id="right_a-value">0</output>)
+                <input name="right_a" type="range" min="0" max="255" step="1" value="0">
+              </label>
+              <label>LED B (<output id="right_b-value">0</output>)
+                <input name="right_b" type="range" min="0" max="255" step="1" value="0">
+              </label>
+            </div>
+          </div>
+          <button type="submit">Set LED levels</button>
+        </form>
+        <p id="led-message" class="muted" aria-live="polite"></p>
         <p class="section-label">Latest task</p>
         <p id="task-detail"></p>
         <details>
@@ -193,6 +210,9 @@
       const message = document.getElementById("message");
       const apiTokenInput = document.getElementById("api-token");
       const taskForm = document.getElementById("task-form");
+      const ledForm = document.getElementById("led-form");
+      const ledMessage = document.getElementById("led-message");
+      const ledFields = ["left_a", "left_b", "right_a", "right_b"];
       const tokenStorageKey = "redbot-server-token";
       const cards = new Map();
       let robots = [];
@@ -200,6 +220,8 @@
       let serverAvailable = false;
       let refreshInProgress = false;
       let taskRobotEdited = false;
+      let ledLevelsRobotId = null;
+      let ledLevelsRequestId = 0;
       apiTokenInput.value = sessionStorage.getItem(tokenStorageKey) || "";
       taskForm.elements.robot_id.addEventListener("input", () => { taskRobotEdited = true; });
 
@@ -208,6 +230,42 @@
         const token = apiTokenInput.value.trim();
         if (token) headers.Authorization = `Bearer ${token}`;
         return fetch(url, {...options, headers});
+      }
+
+      function setLedInputs(levels) {
+        for (const field of ledFields) {
+          const value = String(levels[field]);
+          ledForm.elements[field].value = value;
+          document.getElementById(`${field}-value`).value = value;
+        }
+      }
+
+      async function loadLedLevels(robotId, requestId) {
+        try {
+          const response = await apiFetch(
+            `/api/robots/${encodeURIComponent(robotId)}/leds`,
+          );
+          const result = await response.json();
+          if (!response.ok) {
+            throw new Error(response.status === 401
+              ? "Unauthorized. Enter the server bearer token above."
+              : result.detail || `HTTP ${response.status}`);
+          }
+          if (requestId !== ledLevelsRequestId || selectedRobotId !== robotId) return;
+          if (result.levels === null) {
+            setLedInputs({left_a: 0, left_b: 0, right_a: 0, right_b: 0});
+            ledMessage.textContent =
+              "No server target is saved; the Pico's local LED demo remains active until you set one.";
+            return;
+          }
+          setLedInputs(result.levels);
+          ledMessage.textContent =
+            "Showing the server's desired LED levels; Pico output is not reported.";
+        } catch (error) {
+          if (requestId === ledLevelsRequestId && selectedRobotId === robotId) {
+            ledMessage.textContent = `Could not load LED target: ${error.message}`;
+          }
+        }
       }
 
       function lastSeen(robot) {
@@ -300,7 +358,16 @@
         }
         const selected = robots.find(robot => robot.robot_id === selectedRobotId);
         robotDetail.hidden = !selected;
-        if (!selected) return;
+        if (!selected) {
+          ledLevelsRobotId = null;
+          ledLevelsRequestId += 1;
+          return;
+        }
+        if (ledLevelsRobotId !== selected.robot_id) {
+          ledLevelsRobotId = selected.robot_id;
+          const requestId = ++ledLevelsRequestId;
+          loadLedLevels(selected.robot_id, requestId);
+        }
         document.getElementById("detail-title").textContent = selected.robot_id;
         const detailStatus = !serverAvailable ? "Server unavailable" : selected.online ? "Online" : "Offline / stale";
         document.getElementById("detail-seen").textContent = `${detailStatus} · Last seen: ${lastSeen(selected)}`;
@@ -350,6 +417,8 @@
         const token = apiTokenInput.value.trim();
         if (token) sessionStorage.setItem(tokenStorageKey, token);
         else sessionStorage.removeItem(tokenStorageKey);
+        ledLevelsRobotId = null;
+        ledLevelsRequestId += 1;
         refreshRobots();
       });
 
@@ -382,6 +451,52 @@
           await refreshRobots();
         } catch (error) {
           message.textContent = `Task was not queued: ${error.message}`;
+        }
+      });
+
+      for (const input of ledForm.querySelectorAll('input[type="range"]')) {
+        const output = document.getElementById(`${input.name}-value`);
+        input.addEventListener("input", () => {
+          output.value = input.value;
+        });
+      }
+
+      ledForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const robotId = selectedRobotId;
+        if (!robotId) {
+          ledMessage.textContent = "Select a robot before setting LED levels.";
+          return;
+        }
+        const form = new FormData(ledForm);
+        const levels = {
+          left_a: Number(form.get("left_a")),
+          left_b: Number(form.get("left_b")),
+          right_a: Number(form.get("right_a")),
+          right_b: Number(form.get("right_b")),
+        };
+
+        try {
+          const response = await apiFetch(
+            `/api/robots/${encodeURIComponent(robotId)}/leds`,
+            {
+              method: "PUT",
+              headers: {"Content-Type": "application/json"},
+              body: JSON.stringify(levels),
+            },
+          );
+          const result = await response.json();
+          if (!response.ok) {
+            const detail = response.status === 401
+              ? "Unauthorized. Enter the server bearer token above."
+              : result.detail || `HTTP ${response.status}`;
+            throw new Error(detail);
+          }
+          setLedInputs(levels);
+          ledMessage.textContent =
+            `Stored desired levels for ${robotId}. The Zero agent forwards them on its next poll when UART is enabled; Pico output is not reported.`;
+        } catch (error) {
+          ledMessage.textContent = `LED target was not stored: ${error.message}`;
         }
       });
 

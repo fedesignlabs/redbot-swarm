@@ -103,6 +103,11 @@ class ServerStore:
                     updated_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS led_commands (
+                    robot_id TEXT PRIMARY KEY REFERENCES robots(robot_id),
+                    levels_json TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS tasks_by_robot_created
                     ON tasks(robot_id, created_at DESC);
                 CREATE INDEX IF NOT EXISTS queued_tasks_by_robot
@@ -156,6 +161,43 @@ class ServerStore:
             )
 
         return timestamp
+
+    def set_led_levels(
+        self,
+        robot_id: str,
+        levels: dict[str, int],
+    ) -> dict[str, int]:
+        levels_json = _encode_json(levels)
+        with self._connection() as connection:
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO robots (
+                    robot_id, mode, motion_json, health_json, sensors_json
+                )
+                VALUES (?, 'unknown', '{}', '{}', '{}')
+                """,
+                (robot_id,),
+            )
+            connection.execute(
+                """
+                INSERT INTO led_commands (robot_id, levels_json)
+                VALUES (?, ?)
+                ON CONFLICT(robot_id) DO UPDATE SET
+                    levels_json = excluded.levels_json
+                """,
+                (robot_id, levels_json),
+            )
+
+        return levels
+
+    def get_led_levels(self, robot_id: str) -> dict[str, int] | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT levels_json FROM led_commands WHERE robot_id = ?",
+                (robot_id,),
+            ).fetchone()
+
+        return _decode_json(row["levels_json"]) if row is not None else None
 
     def list_robots(self, stale_after_seconds: float) -> list[dict[str, Any]]:
         now = utc_now()

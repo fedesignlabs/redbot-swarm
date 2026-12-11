@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from redbot_swarm.buzzer import BuzzerError, GpioBuzzer
-from redbot_swarm.models import TwistCommand, WheelTargets
+from redbot_swarm.models import LedLevels, TwistCommand, WheelTargets
 from redbot_swarm.motion.kinematics import differential_drive_targets
 from redbot_swarm.remote.keys import velocity_command_key
 from redbot_swarm.uart import (
@@ -493,6 +493,25 @@ class ZeroAgent:
         self.active_task = response
         self.needs_acknowledgement = False
 
+    def _poll_led_levels(self) -> None:
+        if self.uart_link is None:
+            return
+
+        response = self._call(f"/api/robots/{self.robot_id}/leds")
+        if "levels" not in response:
+            raise AgentServerError("LED poll response is missing the levels field")
+        raw_levels = response["levels"]
+        if raw_levels is None:
+            return
+        if not isinstance(raw_levels, dict):
+            raise AgentServerError("LED poll response must contain an object or null")
+        try:
+            levels = LedLevels(**raw_levels)
+        except (TypeError, ValueError) as exc:
+            raise AgentServerError("server returned invalid LED levels") from exc
+
+        self.uart_link.send_led_levels(levels)
+
     def _poll_for_task(self) -> None:
         response = self._call(f"/api/robots/{self.robot_id}/tasks/next")
         if "task" not in response:
@@ -519,6 +538,7 @@ class ZeroAgent:
             if self.needs_acknowledgement:
                 self._acknowledge_active_task()
             self._report_state()
+        self._poll_led_levels()
 
     def _set_connection(self, connected: bool, detail: str = "") -> None:
         if not connected and self.active_task is not None:

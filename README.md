@@ -8,7 +8,8 @@ to grow into a multi-robot system.
 The initial software boundary is:
 
 - **PC server:** monitor each robot's connectivity, motion, health,
-  and sensor state, and issue robot-scoped task-level commands.
+  and sensor state, issue robot-scoped task-level commands, and set
+  per-robot Pico LED levels.
 - **Remote commands (Zero W interim / Zero 2 W target):** receive a
   body-velocity command for one robot, using a robot-specific command key.
 - **Motion control (Zero W interim / Zero 2 W target):** convert linear
@@ -22,7 +23,8 @@ SQLite storage, and a simulated robot. The Zero agent can report state and
 accept tasks, but does not execute them. Motion and health remain unknown;
 when configured for the Pico UART, the agent reports the debounced button
 state, press count, bumper state, and HC-SR04 front range under sensors.
-Accepted work is retained locally through a PC disconnect.
+It also polls the server for desired LED levels and sends them to the Pico
+over UART. Accepted work is retained locally through a PC disconnect.
 
 The Zero 2 W remains the intended host target. An original Zero W can be used
 for interim development with an ARMv6-compatible 32-bit OS and Python 3.11 or
@@ -81,12 +83,15 @@ python -m redbot_swarm_server.simulator --robot-id sim-01
 Start additional simulator processes with different robot IDs to see multiple
 robots. Select a robot to see its reported range and bumper readings on the
 schematic; offline or unavailable readings are marked stale. Wheel speed
-feedback and server-side LED state and control are not implemented. Queue a
-task in the dashboard and watch its accepted/running/completed state update.
-The simulator continues a task locally while the server is
-unavailable, then reports its state after reconnecting. Run the server tests
-with `python -m unittest discover -s server\tests -v`. The API schema is
-available at `http://127.0.0.1:8000/docs`.
+feedback is not implemented. The dashboard can set desired server-side LED
+brightness for the selected robot; the Zero agent forwards it to the Pico on
+its next poll when UART is configured. The simulator does not have a Pico and
+cannot apply LED levels. Queue a task in the dashboard and watch its
+accepted/running/completed state update. The simulator continues a task
+locally while the server is unavailable, then reports its state after
+reconnecting. Run the server tests with
+`python -m unittest discover -s server\tests -v`. The API schema is available
+at `http://127.0.0.1:8000/docs`.
 
 The server binds to localhost by default. To bind to a LAN interface, set
 `REDBOT_SERVER_TOKEN` to a random secret of at least 32 characters; the server
@@ -129,7 +134,7 @@ python -m redbot_swarm.agent
 Do not use `localhost` or `127.0.0.1` for the PC URL; those refer to the Pi
 itself. The agent reports unknown motion and health, reports Pico button
 state, press count, bumper state, and front range when UART is enabled, polls
-for tasks, and stores an accepted task in
+for tasks and server LED targets, and stores an accepted task in
 `~/.redbot-swarm/<robot-id>.sqlite3`. It re-acknowledges that task after
 reconnecting, but does not execute or complete it. Therefore, later tasks stay
 queued while one is accepted. The agent owns `/dev/serial0` while Pico UART is

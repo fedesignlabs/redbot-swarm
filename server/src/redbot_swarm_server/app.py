@@ -8,6 +8,8 @@ from fastapi.responses import HTMLResponse
 from redbot_swarm.remote.keys import velocity_command_key
 
 from redbot_swarm_server.models import (
+    LedLevels,
+    LedLevelsResponse,
     NextTaskResponse,
     RobotStateReport,
     RobotView,
@@ -94,6 +96,26 @@ def create_app(
     )
     def list_robots() -> list[dict[str, Any]]:
         return store.list_robots(stale_after_seconds)
+
+    @app.get(
+        "/api/robots/{robot_id}/leds",
+        response_model=LedLevelsResponse,
+        dependencies=[Depends(require_auth)],
+    )
+    def get_led_levels(robot_id: str) -> dict[str, Any]:
+        _validate_robot_id(robot_id)
+        return {"levels": store.get_led_levels(robot_id)}
+
+    @app.put(
+        "/api/robots/{robot_id}/leds",
+        response_model=LedLevelsResponse,
+        dependencies=[Depends(require_auth)],
+    )
+    def set_led_levels(robot_id: str, levels: LedLevels) -> dict[str, Any]:
+        _validate_robot_id(robot_id)
+        return {
+            "levels": store.set_led_levels(robot_id, levels.model_dump()),
+        }
 
     @app.post(
         "/api/robots/{robot_id}/state",
