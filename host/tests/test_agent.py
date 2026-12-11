@@ -17,10 +17,11 @@ class FakePicoUartLink:
         self,
         button_states: list[bool] | None = None,
         range_frames: list[str] | None = None,
+        bumper_frames: list[str] | None = None,
     ) -> None:
         self.frames = [
             f"B,{int(pressed)}" for pressed in (button_states or [])
-        ] + (range_frames or [])
+        ] + (bumper_frames or []) + (range_frames or [])
         self.sent_targets: list[WheelTargets] = []
 
     def read_frames(self) -> list[str]:
@@ -30,6 +31,17 @@ class FakePicoUartLink:
 
     def send_wheel_targets(self, targets: WheelTargets) -> None:
         self.sent_targets.append(targets)
+
+
+class FakeBuzzer:
+    def __init__(self) -> None:
+        self.active_states: list[bool] = []
+        self.active = False
+
+    def set_active(self, active: bool) -> None:
+        if active != self.active:
+            self.active_states.append(active)
+            self.active = active
 
 
 class ZeroAgentTests(unittest.TestCase):
@@ -83,7 +95,9 @@ class ZeroAgentTests(unittest.TestCase):
         uart_link = FakePicoUartLink(
             [True, False],
             ["R,125", "R,387"],
+            ["C,1,0", "C,0,1"],
         )
+        buzzer = FakeBuzzer()
         with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
             agent = ZeroAgent(
                 "http://localhost:8000",
@@ -94,6 +108,7 @@ class ZeroAgentTests(unittest.TestCase):
                 uart_link=uart_link,
                 test_wheel_targets=WheelTargets(2.0, -2.0),
                 uart_test_duration_seconds=1.0,
+                buzzer=buzzer,
             )
 
         agent._service_uart(100.0)
@@ -109,6 +124,7 @@ class ZeroAgentTests(unittest.TestCase):
             ],
         )
         self.assertEqual(state_store.load_button_state(), (False, 1))
+        self.assertEqual(buzzer.active_states[:2], [True, False])
 
         calls = []
 
@@ -141,6 +157,10 @@ class ZeroAgentTests(unittest.TestCase):
             state_report["sensors"],
             {
                 "button": {"pressed": False, "press_count": 1},
+                "bumpers": {
+                    "front_pressed": False,
+                    "rear_pressed": True,
+                },
                 "front_range_m": 0.387,
                 "front_range_status": "ok",
             },
@@ -188,7 +208,8 @@ class ZeroAgentTests(unittest.TestCase):
 
     def test_agent_marks_button_state_unknown_after_uart_stales(self) -> None:
         state_store = AgentStateStore(self.state_path, self.robot_id)
-        uart_link = FakePicoUartLink([True])
+        uart_link = FakePicoUartLink([True], bumper_frames=["C,1,0"])
+        buzzer = FakeBuzzer()
         with patch("redbot_swarm.agent.time.monotonic", return_value=200.0):
             agent = ZeroAgent(
                 "http://localhost:8000",
@@ -197,6 +218,7 @@ class ZeroAgentTests(unittest.TestCase):
                 state_store,
                 interval_seconds=1.0,
                 uart_link=uart_link,
+                buzzer=buzzer,
             )
 
         agent._service_uart(200.0)
@@ -220,10 +242,12 @@ class ZeroAgentTests(unittest.TestCase):
             reports[0]["sensors"],
             {
                 "button": {"status": "unknown", "press_count": 1},
+                "bumpers": {"status": "unknown"},
                 "front_range_m": None,
                 "front_range_status": "unknown",
             },
         )
+        self.assertEqual(buzzer.active_states, [True, False])
 
     def test_agent_reports_range_timeout_and_marks_stale_range_unknown(self) -> None:
         state_store = AgentStateStore(self.state_path, self.robot_id)

@@ -54,6 +54,18 @@ def parse_range_frame(frame: str) -> tuple[str, int | None]:
     return "ok", distance_mm
 
 
+def parse_bumper_frame(frame: str) -> tuple[bool, bool]:
+    fields = frame.split(",")
+    if (
+        len(fields) != 3
+        or fields[0] != "C"
+        or fields[1] not in ("0", "1")
+        or fields[2] not in ("0", "1")
+    ):
+        raise ValueError("bumper frame must be C,0|1,0|1")
+    return fields[1] == "1", fields[2] == "1"
+
+
 class UartFrameReader:
     def __init__(self) -> None:
         self._buffer = bytearray()

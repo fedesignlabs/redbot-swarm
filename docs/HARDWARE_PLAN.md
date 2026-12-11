@@ -1,0 +1,74 @@
+# Proposed final hardware plan
+
+Status: Working proposal. Most final-product additions are not yet selected or
+implemented. Bumper input reporting and button-driven buzzer control are
+implemented in prototype software, but their physical wiring has not been
+verified. Current wiring is recorded in [WIRING.md](WIRING.md).
+
+## Controller split
+
+- **Pico 2 W:** time-sensitive I/O, wheel encoders, bumpers, local range
+  sensors, motor-driver control, and hardware safety state.
+- **Zero 2 W:** network and task handling, camera or lidar processing, and
+  higher-level navigation. Continue reporting sensor summaries over the
+  existing UART link.
+
+## Proposed sensor connections
+
+The pin numbers below are Pico 2 W GPIO numbers followed by physical header
+pins. New GPIO assignments are proposals; verify them against the exact board
+and preserve the existing assignments in [WIRING.md](WIRING.md).
+
+| Sensor | Controller and proposed connection | Notes |
+| --- | --- | --- |
+| Left wheel encoder | Pico: A=GP5/pin 7, B=GP6/pin 9 | Quadrature inputs; use 3.3 V-compatible outputs or level shifting. |
+| Right wheel encoder | Pico: A=GP7/pin 10, B=GP22/pin 29 | Same electrical requirements as the left encoder. |
+| IMU, e.g. BMI270 | Pico I2C1: SDA=GP26/pin 31, SCL=GP27/pin 32 | Poll over the shared bus; place near the chassis center. |
+| Additional ToF range sensor, e.g. VL53L1X | Pico I2C1: GP26/GP27 | A single sensor shares the bus. Multiple same-address sensors may need a TCA9548A I2C mux. |
+| Motor-supply voltage/current monitor, e.g. INA226 | Pico I2C1: GP26/GP27 | Put its correctly rated shunt in the motor-supply path; confirm the IC's bus-voltage and current limits. |
+| Battery-voltage-only divider (alternative) | Pico ADC2: GP28/pin 34 | Size the divider for the pack's maximum voltage so the ADC input stays below 3.3 V. |
+| Front/rear bumper switches | Pico: GP1/pin 2 and GP15/pin 20 | Prototype firmware reports both as debounced, active-low inputs; wiring and switch topology remain to be verified. |
+| 2D lidar | Zero 2 W USB OTG | Choose a USB model; a powered OTG hub may be required. Avoid competing for the UART used by the Pico. |
+| Camera | Zero 2 W CSI connector | Use the correct cable for the 22-pin Zero connector and the selected camera. |
+
+The HC-SR04 remains on Pico GP20/pin 26 (TRIG) and GP21/pin 27 (ECHO through
+a divider) in the current prototype. Decide whether it is sufficient for the
+final obstacle-detection requirements or should be supplemented or replaced
+by ToF sensors.
+
+## Proposed actuators and safety connections
+
+| Actuator or safety device | Controller and proposed connection | Notes |
+| --- | --- | --- |
+| Drive motors | Pico to the two driver channels; current prototype uses GP10/GP11 for ENA/ENB PWM, GP12/GP13 for IN1/IN2, and GP18/GP19 for IN3/IN4 | Select the production driver from the motor voltage and stall current. A MOSFET-based driver with fault reporting and current sensing is preferable to the L298N for a battery-powered final build. |
+| Status LEDs | Pico GP0, GP2, GP3, GP4 | Existing independent LED outputs. |
+| Button buzzer (optional) | Zero 2 W BCM GPIO17, physical pin 11, through a transistor driver | Prototype agent turns an active buzzer on while GP14 is pressed; hardware wiring remains to be verified. |
+| Servo or gripper (only if required) | PCA9685 on Pico I2C1, GP26/GP27; use a PWM channel such as channel 0 | Power servos from a separate supply with common ground. Set I2C address straps to avoid conflicts with the current monitor. |
+| Emergency stop | Hardwired switch in the motor supply or a hardware driver-enable circuit | Must stop the motors independently of either processor; a GPIO-only stop is not sufficient. A status contact can be reported separately. |
+
+## Pin and bus constraints
+
+The current prototype uses Pico GP0-GP4, GP8-GP21 for LEDs, bumper/button
+inputs, UART, motor control, debug UART, and the HC-SR04. The proposed
+encoders and I2C/ADC connections use the remaining exposed GPIOs. This leaves
+little room for extra discrete signals; use an I2C mux or GPIO expander, or
+revise the proposed map, before adding more devices.
+
+Keep all Pico inputs within 0-3.3 V. Verify breakout-board pull-up voltage,
+sensor supply requirements, I2C addresses, motor current limits, and the
+battery-voltage divider before wiring. Do not treat this proposal as a
+verified wiring schematic.
+
+## Decisions to make before procurement
+
+- Record motor rated voltage, stall current, encoder output type, and counts
+  per wheel revolution; use these to select the motor driver and encoder
+  interface.
+- Decide whether the final navigation requirements need only short-range
+  obstacle detection, a 2D lidar, a camera, or a combination.
+- Choose the battery chemistry and maximum voltage before sizing the voltage
+  divider, current monitor, fuse, and regulators.
+- Confirm bumper placement, switch behavior, and the independent emergency-
+  stop circuit.
+- Confirm whether the Zero 2 W is the required host for camera or lidar
+  processing; the original Zero W has substantially less compute headroom.

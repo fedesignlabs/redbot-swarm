@@ -16,6 +16,7 @@
 
 enum {
     LEFT_A_GPIO = 0,
+    FRONT_BUMPER_GPIO = 1,
     LEFT_B_GPIO = 2,
     RIGHT_A_GPIO = 3,
     RIGHT_B_GPIO = 4,
@@ -26,6 +27,7 @@ enum {
     L298N_ENB_GPIO = 11,
     L298N_IN3_GPIO = 18,
     L298N_IN4_GPIO = 19,
+    REAR_BUMPER_GPIO = 15,
     RANGE_TRIGGER_GPIO = 20,
     RANGE_ECHO_GPIO = 21,
     HOST_UART_TX_GPIO = 8,
@@ -41,6 +43,7 @@ enum {
     RANGE_ECHO_TIMEOUT_US = 30000,
     BUTTON_DEBOUNCE_MS = 30,
     BUTTON_REPORT_INTERVAL_MS = 250,
+    BUMPER_REPORT_INTERVAL_MS = 250,
     COMMAND_TIMEOUT_MS = 800,
     STEP_DURATION_MS = 1800, //1800
     IDLE_DURATION_MS = 1000, //1000
@@ -62,7 +65,7 @@ typedef struct {
     bool raw_pressed;
     bool stable_pressed;
     uint32_t raw_change_ms;
-} button_state_t;
+} debounced_input_state_t;
 
 typedef struct {
     bool active;
@@ -469,28 +472,47 @@ static void begin_led_test_step(const led_test_step_t *step) {
     debug_message(step->name);
 }
 
-static void initialize_button(button_state_t *button, uint32_t now_ms) {
-    gpio_init(BUTTON_GPIO);
-    gpio_set_dir(BUTTON_GPIO, GPIO_IN);
-    gpio_pull_down(BUTTON_GPIO);
-
-    const bool pressed = gpio_get(BUTTON_GPIO) != 0;
-    button->raw_pressed = pressed;
-    button->stable_pressed = pressed;
-    button->raw_change_ms = now_ms;
+static bool read_input_pressed(uint gpio, bool active_low) {
+    const bool level_high = gpio_get(gpio) != 0;
+    return active_low ? !level_high : level_high;
 }
 
-static bool update_button_state(button_state_t *button, uint32_t now_ms) {
-    const bool raw_pressed = gpio_get(BUTTON_GPIO) != 0;
-
-    if (raw_pressed != button->raw_pressed) {
-        button->raw_pressed = raw_pressed;
-        button->raw_change_ms = now_ms;
+static void initialize_debounced_input(
+    debounced_input_state_t *input,
+    uint gpio,
+    bool active_low,
+    uint32_t now_ms
+) {
+    gpio_init(gpio);
+    gpio_set_dir(gpio, GPIO_IN);
+    if (active_low) {
+        gpio_pull_up(gpio);
+    } else {
+        gpio_pull_down(gpio);
     }
 
-    if (button->raw_pressed != button->stable_pressed &&
-        (uint32_t)(now_ms - button->raw_change_ms) >= BUTTON_DEBOUNCE_MS) {
-        button->stable_pressed = button->raw_pressed;
+    const bool pressed = read_input_pressed(gpio, active_low);
+    input->raw_pressed = pressed;
+    input->stable_pressed = pressed;
+    input->raw_change_ms = now_ms;
+}
+
+static bool update_debounced_input(
+    debounced_input_state_t *input,
+    uint gpio,
+    bool active_low,
+    uint32_t now_ms
+) {
+    const bool raw_pressed = read_input_pressed(gpio, active_low);
+
+    if (raw_pressed != input->raw_pressed) {
+        input->raw_pressed = raw_pressed;
+        input->raw_change_ms = now_ms;
+    }
+
+    if (input->raw_pressed != input->stable_pressed &&
+        (uint32_t)(now_ms - input->raw_change_ms) >= BUTTON_DEBOUNCE_MS) {
+        input->stable_pressed = input->raw_pressed;
         return true;
     }
 
@@ -499,6 +521,21 @@ static bool update_button_state(button_state_t *button, uint32_t now_ms) {
 
 static void send_button_state(bool pressed) {
     uart_puts(uart1, pressed ? "B,1\n" : "B,0\n");
+}
+
+static void send_bumper_state(bool front_pressed, bool rear_pressed) {
+    char frame[12];
+    const int frame_length = snprintf(
+        frame,
+        sizeof(frame),
+        "C,%u,%u\n",
+        front_pressed ? 1U : 0U,
+        rear_pressed ? 1U : 0U
+    );
+    if (frame_length < 0 || (size_t)frame_length >= sizeof(frame)) {
+        panic("Could not format the Pico bumper frame");
+    }
+    uart_puts(uart1, frame);
 }
 
 int main(void) {
@@ -514,7 +551,7 @@ int main(void) {
     turn_led_outputs_off();
     turn_motor_outputs_off();
     debug_message(
-        "L298N outputs initialized disabled; HC-SR04 uses GP20/GP21"
+        "L298N outputs disabled; HC-SR04 GP20/GP21; bumpers GP1/GP15"
     );
 
     uint32_t now_ms = to_ms_since_boot(get_absolute_time());
@@ -522,10 +559,34 @@ int main(void) {
         panic("Could not initialize the Pico motor watchdog");
     }
 
-    button_state_t button;
-    initialize_button(&button, now_ms);
+    debounced_input_state_t button;
+    debounced_input_state_t front_bumper;
+    debounced_input_state_t rear_bumper;
+    initialize_debounced_input(
+        &button,
+        BUTTON_GPIO,
+        false,
+        now_ms
+    );
+    initialize_debounced_input(
+        &front_bumper,
+        FRONT_BUMPER_GPIO,
+        true,
+        now_ms
+    );
+    initialize_debounced_input(
+        &rear_bumper,
+        REAR_BUMPER_GPIO,
+        true,
+        now_ms
+    );
     send_button_state(button.stable_pressed);
+    send_bumper_state(
+        front_bumper.stable_pressed,
+        rear_bumper.stable_pressed
+    );
     uint32_t last_button_report_ms = now_ms;
+    uint32_t last_bumper_report_ms = now_ms;
 
     const size_t led_test_step_count =
         sizeof(led_test_steps) / sizeof(led_test_steps[0]);
@@ -550,7 +611,24 @@ int main(void) {
             &led_host_control_active
         );
 
-        const bool button_changed = update_button_state(&button, now_ms);
+        const bool button_changed = update_debounced_input(
+            &button,
+            BUTTON_GPIO,
+            false,
+            now_ms
+        );
+        const bool front_bumper_changed = update_debounced_input(
+            &front_bumper,
+            FRONT_BUMPER_GPIO,
+            true,
+            now_ms
+        );
+        const bool rear_bumper_changed = update_debounced_input(
+            &rear_bumper,
+            REAR_BUMPER_GPIO,
+            true,
+            now_ms
+        );
         if (button_changed) {
             send_button_state(button.stable_pressed);
             last_button_report_ms = now_ms;
@@ -560,6 +638,23 @@ int main(void) {
         ) {
             send_button_state(button.stable_pressed);
             last_button_report_ms = now_ms;
+        }
+
+        if (front_bumper_changed || rear_bumper_changed) {
+            send_bumper_state(
+                front_bumper.stable_pressed,
+                rear_bumper.stable_pressed
+            );
+            last_bumper_report_ms = now_ms;
+        } else if (
+            (uint32_t)(now_ms - last_bumper_report_ms) >=
+            BUMPER_REPORT_INTERVAL_MS
+        ) {
+            send_bumper_state(
+                front_bumper.stable_pressed,
+                rear_bumper.stable_pressed
+            );
+            last_bumper_report_ms = now_ms;
         }
 
         if (button_changed && button.stable_pressed) {

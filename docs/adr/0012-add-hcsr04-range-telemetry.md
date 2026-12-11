@@ -45,3 +45,6 @@ only.
   a valid frame of the corresponding type.
 - The existing server state schema and dashboard sensor display require no
   range-specific storage format; they retain and show the reported fields.
+
+The later bumper telemetry and Zero-side button buzzer are recorded in
+[ADR-0013](0013-report-bumpers-and-drive-zero-buzzer.md).

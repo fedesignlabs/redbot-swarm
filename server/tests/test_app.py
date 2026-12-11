@@ -71,6 +71,10 @@ class ServerApiTests(unittest.TestCase):
                 "sensors": {
                     "front_range_m": 0.7,
                     "front_range_status": "ok",
+                    "bumpers": {
+                        "front_pressed": False,
+                        "rear_pressed": True,
+                    },
                 },
             },
         )
@@ -82,7 +86,14 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual(robot["mode"], "idle")
         self.assertEqual(
             robot["sensors"],
-            {"front_range_m": 0.7, "front_range_status": "ok"},
+            {
+                "front_range_m": 0.7,
+                "front_range_status": "ok",
+                "bumpers": {
+                    "front_pressed": False,
+                    "rear_pressed": True,
+                },
+            },
         )
 
     def test_reports_button_state_and_press_count(self) -> None:

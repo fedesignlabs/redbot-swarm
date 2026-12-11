@@ -13,6 +13,7 @@ from redbot_swarm.uart import (
     encode_led_levels,
     encode_wheel_targets,
     parse_button_state_frame,
+    parse_bumper_frame,
     parse_range_frame,
 )
 from redbot_swarm import uart_test
@@ -53,13 +54,17 @@ class WheelTargetFrameTests(unittest.TestCase):
     def test_parses_button_and_range_frames_across_partial_reads(self) -> None:
         reader = UartFrameReader()
 
-        self.assertEqual(reader.feed(b"B,1\r\nR,125\r"), (["B,1"], 0))
+        self.assertEqual(
+            reader.feed(b"B,1\r\nC,1,0\nR,125\r"),
+            (["B,1", "C,1,0"], 0),
+        )
         self.assertEqual(
             reader.feed(b"\nB,0\nR,timeout\n"),
             (["R,125", "B,0", "R,timeout"], 0),
         )
         self.assertTrue(parse_button_state_frame("B,1"))
         self.assertFalse(parse_button_state_frame("B,0"))
+        self.assertEqual(parse_bumper_frame("C,1,0"), (True, False))
         self.assertEqual(parse_range_frame("R,125"), ("ok", 125))
         self.assertEqual(parse_range_frame("R,timeout"), ("timeout", None))
         self.assertEqual(
@@ -81,6 +86,12 @@ class WheelTargetFrameTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     parse_range_frame(frame)
 
+    def test_rejects_malformed_bumper_frames(self) -> None:
+        for frame in ("C", "C,0", "C,0,1,0", "C,2,0", "X,1,0"):
+            with self.subTest(frame=frame):
+                with self.assertRaises(ValueError):
+                    parse_bumper_frame(frame)
+
     def test_discards_invalid_and_overlong_button_frames(self) -> None:
         reader = UartFrameReader()
 
@@ -100,7 +111,7 @@ class PicoUartLinkTests(unittest.TestCase):
             def __init__(self, **kwargs) -> None:
                 self.kwargs = kwargs
                 self.incoming = bytearray(
-                    b"B,1\nR,234\nB,0\nR,timeout\n"
+                    b"B,1\nC,1,0\nR,234\nB,0\nC,0,1\nR,timeout\n"
                 )
                 self.writes = []
                 self.closed = False
@@ -133,7 +144,7 @@ class PicoUartLinkTests(unittest.TestCase):
 
         self.assertEqual(
             frames,
-            ["B,1", "R,234", "B,0", "R,timeout"],
+            ["B,1", "C,1,0", "R,234", "B,0", "C,0,1", "R,timeout"],
         )
         self.assertEqual(
             link._port.writes,

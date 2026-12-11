@@ -13,28 +13,30 @@ The initial software boundary is:
   body-velocity command for one robot, using a robot-specific command key.
 - **Motion control (Zero W interim / Zero 2 W target):** convert linear
   velocity and yaw rate into left and right wheel angular-velocity targets.
-- **I/O control (Pico 2 W):** drive the two L298N channels with a motor
-  watchdog, while controlling the four LEDs through a separate UART command.
+- **I/O control (Pico 2 W):** drive the two motor channels with a watchdog,
+  control the four LEDs independently, and report button, bumper, and range
+  sensor state. The Zero 2 W uses the Pico button state to control a buzzer.
 
 The PC server MVP is implemented in `server/` with a FastAPI API, dashboard,
 SQLite storage, and a simulated robot. The Zero agent can report state and
 accept tasks, but does not execute them. Motion and health remain unknown;
 when configured for the Pico UART, the agent reports the debounced button
-state, press count, and HC-SR04 front range under sensors. Accepted work is
-retained locally through a PC disconnect.
+state, press count, bumper state, and HC-SR04 front range under sensors.
+Accepted work is retained locally through a PC disconnect.
 
 The Zero 2 W remains the intended host target. An original Zero W can be used
 for interim development with an ARMv6-compatible 32-bit OS and Python 3.11 or
 newer. The host agent has no mandatory runtime dependencies; the optional
-`uart` extra adds PySerial for Pico telemetry and UART testing. Validate
-transport dependencies and command rates on the Zero W before relying on it
-for the complete robot. See
+`uart` extra adds PySerial, and the `pi` extra adds GPIO Zero and lgpio for the
+Zero-side buzzer. Validate transport dependencies and command rates on the
+Zero W before relying on it for the complete robot. See
 [ADR-0005](docs/adr/0005-use-zero-w-as-interim-host.md).
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the architecture and
 [docs/WIRING.md](docs/WIRING.md) for the hardware details that must be confirmed
-before connecting motors. See [docs/adr/](docs/adr/README.md) for architecture
-decisions and their rationale.
+before connecting motors. The tentative final-product hardware plan is in
+[docs/HARDWARE_PLAN.md](docs/HARDWARE_PLAN.md). See
+[docs/adr/](docs/adr/README.md) for architecture decisions and their rationale.
 
 ## Develop
 
@@ -108,19 +110,20 @@ Then configure the PC URL, robot ID, same token, and Pico serial device:
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
-python3 -m pip install -e "./host[uart]"
+python3 -m pip install -e "./host[uart,pi]"
 export REDBOT_SERVER_URL="http://<PC-LAN-IP>:8000"
 export REDBOT_ROBOT_ID="robot-01"
 export REDBOT_AGENT_TOKEN="<same-generated-secret>"
 export REDBOT_SERIAL_DEVICE="/dev/serial0"
+export REDBOT_BUZZER_GPIO="17"
 curl -H "Authorization: Bearer $REDBOT_AGENT_TOKEN" "$REDBOT_SERVER_URL/healthz"
 python -m redbot_swarm.agent
 ```
 
 Do not use `localhost` or `127.0.0.1` for the PC URL; those refer to the Pi
-itself. The agent reports unknown motion and health, reports the Pico button
-state, press count, and front range when UART is enabled, polls for tasks, and
-stores an accepted task in
+itself. The agent reports unknown motion and health, reports Pico button
+state, press count, bumper state, and front range when UART is enabled, polls
+for tasks, and stores an accepted task in
 `~/.redbot-swarm/<robot-id>.sqlite3`. It re-acknowledges that task after
 reconnecting, but does not execute or complete it. Therefore, later tasks stay
 queued while one is accepted. The agent owns `/dev/serial0` while Pico UART is
@@ -150,6 +153,7 @@ printf '\n'
   printf '%s\n' 'REDBOT_SERVER_URL=http://<PC-LAN-IP>:8000'
   printf '%s\n' 'REDBOT_ROBOT_ID=robot-01'
   printf '%s\n' 'REDBOT_SERIAL_DEVICE=/dev/serial0'
+  printf '%s\n' 'REDBOT_BUZZER_GPIO=17'
   printf 'REDBOT_AGENT_TOKEN=%s\n' "$REDBOT_AGENT_TOKEN"
 } | sudo tee /etc/redbot-swarm/agent.env >/dev/null
 unset REDBOT_AGENT_TOKEN
@@ -232,7 +236,7 @@ calculated wheel targets. It does not open a network or serial connection,
 use GPIO, or control motors. The server agent is separate from this dry-run:
 it retains accepted tasks and does not execute them. Without a configured
 Pico UART it reports sensors as unknown; with UART enabled it reports button
-state/count and front range, while motion and health remain unknown.
+state/count, bumpers, and front range, while motion and health remain unknown.
 
 Configure the Zero W serial port before connecting it to the Pico:
 
@@ -242,10 +246,12 @@ Configure the Zero W serial port before connecting it to the Pico:
 3. Reboot, then confirm `/dev/serial0` exists. The link settings are 115200
    baud, 8N1, with no hardware flow control.
 
-Set `REDBOT_SERIAL_DEVICE=/dev/serial0` for button and range telemetry and the
-integrated motor/LED interface. Ensure the agent account has permission to
-access that device. Only one process can own the UART; stop `redbot-agent`
-before running the standalone `redbot-uart-test` or `redbot-led-test`.
+Set `REDBOT_SERIAL_DEVICE=/dev/serial0` for button, bumper, and range telemetry
+and the integrated motor/LED interface. The agent defaults the Zero buzzer to
+BCM GPIO17; install the `pi` extra and wire it as described in
+[WIRING.md](docs/WIRING.md). Only one process can own the UART; stop
+`redbot-agent` before running the standalone `redbot-uart-test` or
+`redbot-led-test`.
 
 #### Integrated Zero-to-Pico motor, LED, and button interface
 
@@ -255,10 +261,11 @@ the exact L298N module, remove its ENA/ENB jumpers when using Pico PWM, confirm
 that its inputs accept 3.3 V logic, and provide an independent motor-disable
 path. Raise the wheels for all initial tests. The firmware maps wheel targets
 to open-loop PWM; it has no encoder feedback or calibrated speed control.
-Install the optional PySerial extra if it is not already installed:
+Install the optional PySerial and Pi GPIO extras if they are not already
+installed:
 
 ```sh
-python3 -m pip install -e "./host[uart]"
+python3 -m pip install -e "./host[uart,pi]"
 ```
 
 Stop the systemd agent so the foreground agent below is the sole UART owner.
@@ -282,9 +289,12 @@ redbot-agent \
 The agent sends wheel targets at 10 Hz. The Pico maps 5 rad/s to full PWM duty
 as an initial open-loop scale, not a calibrated wheel speed; larger targets
 are saturated. After one second the agent sends a zero target; Ctrl+C also
-sends zero before closing the port. Debounced `B,1`/`B,0` button-state frames
-are returned to the Zero and reported to the dashboard. The button pauses and
-resumes motor outputs only; it does not change LED state. With the HC-SR04
+sends zero before closing the port. Debounced `B,1`/`B,0` button-state and
+`C,<front>,<rear>` bumper frames are returned to the Zero and reported to the
+dashboard. The active buzzer on Zero GPIO17 is on while the Pico button is
+pressed and turns off on release or stale button telemetry. The button pauses
+and resumes motor outputs only; bumpers are currently telemetry-only, and
+neither input changes LED state. With the HC-SR04
 wired as described in [WIRING.md](docs/WIRING.md), the Pico samples range at
 10 Hz and the agent reports valid values as `sensors.front_range_m`, along
 with `sensors.front_range_status`. The dashboard's Sensors column displays
@@ -326,10 +336,12 @@ HC-SR04 on GP20/GP21. Level-shift the sensor's 5 V ECHO output before it
 reaches GP21. A local LED demonstration runs until the first valid Zero LED
 command; wheel-target frames never change LED output. The 800 ms watchdog
 stops only motor outputs when wheel-target frames go stale. Active-high GP14
-pauses/resumes the motors only; debounced button state and range readings are
-sent over UART1. The image does not sample encoders or provide closed-loop
-speed control. Progress and received messages use UART0 on GP16/GP17 at
-115200 baud, 8N1.
+pauses/resumes the motors only; button, bumper, and range telemetry are sent
+over UART1. The Zero-side buzzer follows the GP14 button and is silenced if
+button telemetry goes stale. Bumpers are telemetry-only and do not replace
+the hardware motor-disable path. The image does not sample encoders or provide
+closed-loop speed control. Progress and received messages use UART0 on
+GP16/GP17 at 115200 baud, 8N1.
 
 Build the standalone Pico target from the repository root with
 `PICO_SDK_PATH` set to the Pico SDK and `PICO_TOOLCHAIN_PATH` set to the

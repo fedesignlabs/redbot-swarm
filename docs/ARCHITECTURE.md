@@ -8,38 +8,59 @@ robot-scoped commands and state from the beginning so fleet support does not
 require redesigning the interfaces.
 
 ```mermaid
-flowchart LR
+flowchart TB
     operator["Operator browser"]
-    simulator["Simulator<br/>fake robot state"]
+    simulator["Simulator"]
 
     subgraph pc["PC / server"]
-        api["FastAPI dashboard + REST API<br/>LAN mode: bearer token required"]
-        serverdb[("SQLite<br/>task queue + latest reported state")]
+        direction LR
+        api["FastAPI dashboard<br/>+ REST API"]
+        serverdb[("SQLite<br/>tasks + latest state")]
         api --> serverdb
     end
 
     subgraph robot["Robot: robot-01"]
-        supervisor["systemd<br/>redbot-agent.service<br/>enabled at boot"]
-        zero["RPi Zero W / Zero 2 W<br/>redbot-agent; UART telemetry"]
-        agentdb[("Local SQLite<br/>accepted task")]
-        pico["Pico 2 W<br/>L298N motor + independent LED controller"]
-        motors["L298N channels<br/>+ differential-drive motors"]
-        range_sensor["HC-SR04<br/>front range"]
-        supervisor -->|"starts / restarts on failure"| zero
+        direction LR
+
+        subgraph zero["Raspberry Pi Zero W / Zero 2 W"]
+            direction TB
+            supervisor["systemd<br/>redbot-agent.service"]
+            zero_agent["redbot-agent<br/>HTTP + UART telemetry"]
+            agentdb[("Local SQLite<br/>accepted task")]
+            buzzer["Active buzzer<br/>BCM GPIO17"]
+            supervisor -->|"starts / restarts"| zero_agent
+            zero_agent -->|"persist task"| agentdb
+            zero_agent -->|"Pico button state"| buzzer
+        end
+
+        subgraph pico["Pico 2 W"]
+            direction TB
+            pico_fw["RedBot firmware<br/>UART1 + motor watchdog"]
+            l298n["L298N<br/>two motor channels"]
+            motors["Differential-drive<br/>motors"]
+            leds["Four LEDs<br/>independent subsystem"]
+            range_sensor["HC-SR04<br/>front range"]
+            button["GP14 button"]
+            bumpers["Front/rear bumpers<br/>GP1 / GP15"]
+            pico_fw --> l298n --> motors
+            pico_fw --> leds
+            range_sensor -->|"GP20 TRIG / GP21 ECHO<br/>(level shifted)"| pico_fw
+            button --> pico_fw
+            bumpers --> pico_fw
+        end
+
+        zero_agent <-->|"UART1: W/L down;<br/>B/C/R telemetry up"| pico_fw
     end
 
     operator -->|"HTML / REST"| api
-    simulator -->|"HTTP/JSON demo client"| api
-    zero -->|"POST state; GET next task;<br/>POST accepted status"| api
-    api -->|"HTTP responses / queued task"| zero
-    zero -->|"persist before acknowledgment"| agentdb
-    zero <-->|"3.3 V UART1, 115200 8N1<br/>W motor / L LED commands; button state up"| pico
-    pico -->|"ENA/ENB PWM + direction inputs"| motors
-    range_sensor -->|"GP20 TRIG / GP21 ECHO (level shifted)"| pico
+    simulator -->|"HTTP / JSON"| api
+    zero_agent <-->|"HTTP: state + tasks"| api
 ```
 
-Solid links show working MVP paths. Dashed links are selected or planned
-interfaces that are not integrated yet.
+The Zero owns server communication, task persistence, UART coordination, and
+the button-driven buzzer. The Pico owns time-sensitive motor I/O, independent
+LED output, and button, bumper, and range sampling. The server stores each
+robot's latest reported state.
 
 The Zero 2 W remains the intended host target. The original Zero W is an
 interim development option if it can run an ARMv6-compatible 32-bit OS and
@@ -59,8 +80,9 @@ dashboard distinguishes stale state and displays task progress.
 The lightweight Zero agent in `host/src/redbot_swarm/agent.py` reports
 connectivity, polls for tasks, and persists the accepted task in a local
 SQLite file. When `REDBOT_SERIAL_DEVICE` is configured, it reports Pico
-button state, press count, and HC-SR04 front range, and can run a bounded motor
-test. Motor output is open-loop, so measured motion and health remain
+button state, press count, bumper state, and HC-SR04 front range, and can run
+a bounded motor test. It also drives the Zero GPIO17 buzzer from the Pico
+button state. Motor output is open-loop, so measured motion and health remain
 `unknown`; task execution and completion are not implemented.
 
 The deployed Zero runs the agent as `redbot-agent.service`, enabled at boot and
@@ -85,9 +107,10 @@ and the dashboard accepts the token for the current browser tab. Bearer tokens
 are sent over HTTP, so LAN mode is only for a trusted private network. Do not
 port-forward the server. The current LAN deployment binds to all interfaces
 and uses a Windows Firewall rule restricted to the robot's local subnet.
-Button and HC-SR04 telemetry and open-loop motor actuation are supported when
-the agent's UART is configured; motion feedback, health, other hardware
-telemetry, and task execution remain unimplemented.
+Button, bumper, and HC-SR04 telemetry, button-driven buzzer output, and
+open-loop motor actuation are supported when the agent's UART is configured;
+motion feedback, health, other hardware telemetry, and task execution remain
+unimplemented.
 Supported task types and fields depend on the robot's eventual sensors and
 localization support.
 
@@ -109,18 +132,20 @@ flowchart TB
     subgraph ZERO["Zero process: redbot-agent"]
         loop["Polling loop<br/>default 1 s"]
         http["Standard-library HTTP client"]
-        report["State builder<br/>button + range telemetry"]
+        report["State builder<br/>button + bumper + range telemetry"]
         localdb[("SQLite<br/>accepted task")]
         executor["Onboard task executor<br/>not implemented"]
         uart_test["Optional bounded<br/>wheel-target test"]
         kinematics["Wheel kinematics<br/>shared with dry-run CLI"]
-        uart["PySerial UART client<br/>TX W motor / L LED; RX B button / R range"]
+        uart["PySerial UART client<br/>TX W motor / L LED; RX B/C/R telemetry"]
+        buzzer["Zero GPIO17 buzzer<br/>follows B button state"]
 
         loop --> http
         loop --> report --> http
         loop --> localdb
         loop -.-> executor
         loop --> uart --> report
+        uart --> buzzer
         uart_test --> kinematics --> uart
     end
 
@@ -130,13 +155,15 @@ flowchart TB
         leds["Independent LED subsystem<br/>local demo or host levels"]
         range_sensor["HC-SR04<br/>GP20 TRIG / GP21 ECHO"]
         button["Debounced GP14<br/>pause/resume"]
-        uart_tx["UART1 TX<br/>B button / R range frames"]
+        bumpers["Debounced GP1/GP15<br/>front/rear switches"]
+        uart_tx["UART1 TX<br/>B button / C bumper / R range"]
         core["Portable C core<br/>wheel scaling / H-bridge map / watchdog"]
 
         uart_rx --> motor_adapter
         uart_rx --> leds
         range_sensor --> uart_tx
         button --> uart_tx
+        bumpers --> uart_tx
         core --> motor_adapter
     end
 
@@ -148,9 +175,12 @@ flowchart TB
 
 The PC web dependencies are isolated in `server/`; `redbot-agent` in `host/`
 uses the Python standard library plus SQLite. The optional `uart` extra adds
-PySerial. When configured, `redbot-agent` is the sole owner of `/dev/serial0`:
-it can send a bounded motor test and receive button states while reporting to
-the server. The standalone `redbot-uart-test` sends only motor targets, and
+PySerial, and the optional `pi` extra adds GPIO Zero and lgpio for the buzzer.
+When configured, `redbot-agent` is the sole owner of `/dev/serial0`: it can
+send a bounded motor test and receive button, bumper, and range telemetry while
+reporting to the server. It turns on the Zero buzzer while the Pico button is
+pressed and turns it off on release or stale button telemetry. The standalone
+`redbot-uart-test` sends only motor targets, and
 `redbot-led-test` sends only LED levels; use either only while the agent is
 stopped. `redbot-agent` runs under the Raspberry Pi
 `systemd` supervisor. The PC's `redbot-server` is manually started and has no
@@ -175,8 +205,11 @@ The selected inter-board link is 3.3 V UART: the Zero uses `/dev/serial0`, and
 the Pico uses UART1 on GP8 (TX) and GP9 (RX). The Zero sends
 `W,<left_rad_s>,<right_rad_s>\n` wheel targets for open-loop motor output and
 `L,<left_a>,<left_b>,<right_a>,<right_b>\n` LED brightness levels (0-255).
-The Pico sends range frames as `R,<distance_mm>\n`, `R,timeout\n`, or
-`R,out_of_range\n` every 100 ms. The agent reports valid values as
+The Pico sends bumper frames as `C,<front>,<rear>\n` every 250 ms and when
+either debounced switch changes; 1 means pressed. These inputs are telemetry
+only and do not stop the motors. It also sends range frames as
+`R,<distance_mm>\n`, `R,timeout\n`, or `R,out_of_range\n` every 100 ms. The
+agent reports valid range values as
 `sensors.front_range_m` with a `sensors.front_range_status`, or reports
 `null` distance with `timeout`, `out_of_range`, or `unknown` status when no
 current measurement is available.
@@ -185,10 +218,11 @@ after 800 ms without one. LED levels persist independently of motor commands
 and watchdog expiry. Before the first L frame, the Pico runs an independent
 local LED demonstration. The Pico sends `B,1\n` or `B,0\n` on button
 transitions and periodically reports the current debounced state. The agent
-publishes `sensors.button.pressed`, `sensors.button.press_count`, and
-front-range fields through its state POST. Button and range values are marked
-unknown when their respective UART telemetry is stale for more than one
-second. The server stores the latest state, not an event history.
+publishes `sensors.button.pressed`, `sensors.button.press_count`,
+`sensors.bumpers.front_pressed`, `sensors.bumpers.rear_pressed`, and
+front-range fields through its state POST. Button, bumper, and range values
+are marked unknown when their respective UART telemetry is stale for more
+than one second. The server stores the latest state, not an event history.
 
 ### Interface catalogue
 
@@ -196,11 +230,11 @@ second. The server stores the latest state, not an event history.
 | --- | --- | --- | --- |
 | Browser | `GET /`, `GET /api/robots` | Dashboard and robot state | Implemented; API requires bearer auth when configured |
 | Browser | `POST /api/robots/{id}/tasks` | Queue a task | Implemented with a generic task type and parameters |
-| Zero agent | `POST /api/robots/{id}/state` | Heartbeat/state report | Implemented; button state/count and front range included when UART is configured; motion and health remain `unknown` |
+| Zero agent | `POST /api/robots/{id}/state` | Heartbeat/state report | Implemented; button, bumper, and front-range telemetry included when UART is configured; motion and health remain `unknown` |
 | Zero agent | `GET /api/robots/{id}/tasks/next` | Poll for work | Implemented over outbound HTTP |
 | Zero agent | `POST /api/robots/{id}/tasks/{task_id}/status` | Acknowledge task | Implemented; the agent reports `accepted` only |
 | Admin/agent | `GET /healthz` | Liveness check | Bearer-protected when a token is configured |
-| Zero ↔ Pico | Zero GPIO14/TXD pin 8 ↔ Pico GP9/RX pin 12; Pico GP8/TX pin 11 ↔ Zero GPIO15/RXD pin 10 | Open-loop motor targets, independent LED levels, button and range telemetry | 3.3 V UART1, 115200 8N1, common ground; motor outputs stop after 800 ms without a valid W frame |
+| Zero ↔ Pico | Zero GPIO14/TXD pin 8 ↔ Pico GP9/RX pin 12; Pico GP8/TX pin 11 ↔ Zero GPIO15/RXD pin 10 | Open-loop motor targets, independent LED levels, button, bumper, and range telemetry | 3.3 V UART1, 115200 8N1, common ground; motor outputs stop after 800 ms without a valid W frame |
 
 LAN requests use `Authorization: Bearer <token>`. The Zero and PC share the
 MVP token. The API does not yet enforce per-robot roles.
@@ -286,6 +320,11 @@ The Zero converts valid readings to `sensors.front_range_m`; timeout,
 out-of-range, and stale values carry an explicit status instead of being
 reported as zero distance.
 
+The front and rear bumper inputs on GP1/GP15 are active-low, debounced, and
+reported as `sensors.bumpers`; they do not currently stop the motors. The Zero
+drives an active buzzer on BCM GPIO17 while the Pico's GP14 button is pressed.
+If button telemetry becomes stale, the Zero silences the buzzer.
+
 ## Scale-out conventions
 
 - Every robot has a distinct `robot_id`.
@@ -310,8 +349,8 @@ reported as zero distance.
 3. Validate that the L298N inputs accept 3.3 V, remove ENA/ENB jumpers before
    connecting Pico PWM, and verify that stale W frames disable both channels.
 4. Run the Zero UART tests with the wheels raised; verify independent L-frame
-   LED control, button telemetry, front-range readings, motor direction, and
-   watchdog stopping.
+   LED control, button-to-buzzer behavior, bumper telemetry, front-range
+   readings, motor direction, and watchdog stopping.
 5. Add encoder feedback and onboard task execution; define any further
    hardware telemetry and supported task types.
 6. Add TLS or a VPN before using the bearer-authenticated HTTP API on an

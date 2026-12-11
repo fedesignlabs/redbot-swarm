@@ -14,6 +14,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+from redbot_swarm.buzzer import BuzzerError, GpioBuzzer
 from redbot_swarm.models import TwistCommand, WheelTargets
 from redbot_swarm.motion.kinematics import differential_drive_targets
 from redbot_swarm.remote.keys import velocity_command_key
@@ -21,13 +22,16 @@ from redbot_swarm.uart import (
     PicoUartLink,
     UARTError,
     parse_button_state_frame,
+    parse_bumper_frame,
     parse_range_frame,
 )
 
 UART_SERVICE_INTERVAL_SECONDS = 0.02
 UART_TARGET_INTERVAL_SECONDS = 0.1
 BUTTON_STATE_STALE_AFTER_SECONDS = 1.0
+BUMPER_STATE_STALE_AFTER_SECONDS = 1.0
 RANGE_STATE_STALE_AFTER_SECONDS = 1.0
+DEFAULT_BUZZER_GPIO = 17
 
 
 class AgentError(Exception):
@@ -266,6 +270,7 @@ class ZeroAgent:
         uart_link: PicoUartLink | None = None,
         test_wheel_targets: WheelTargets | None = None,
         uart_test_duration_seconds: float = 5.0,
+        buzzer: GpioBuzzer | None = None,
     ) -> None:
         self.server_url = server_url.rstrip("/")
         self.robot_id = robot_id
@@ -274,6 +279,8 @@ class ZeroAgent:
         self.interval_seconds = interval_seconds
         if test_wheel_targets is not None and uart_link is None:
             raise AgentStateError("Pico UART is required for a UART motor test")
+        if buzzer is not None and uart_link is None:
+            raise AgentStateError("Pico UART is required for button buzzer control")
         if (
             not math.isfinite(uart_test_duration_seconds)
             or uart_test_duration_seconds <= 0.0
@@ -282,7 +289,11 @@ class ZeroAgent:
                 "UART test duration must be finite and greater than zero"
             )
         self.uart_link = uart_link
+        self.buzzer = buzzer
         self._button_state_received_at: float | None = None
+        self._bumper_state_received_at: float | None = None
+        self._front_bumper_pressed: bool | None = None
+        self._rear_bumper_pressed: bool | None = None
         self._range_state_received_at: float | None = None
         self._range_status = "unknown"
         self._range_distance_mm: int | None = None
@@ -333,6 +344,8 @@ class ZeroAgent:
                 or now - self._button_state_received_at
                 > BUTTON_STATE_STALE_AFTER_SECONDS
             ):
+                if self.buzzer is not None:
+                    self.buzzer.set_active(False)
                 button_sensor = {
                     "status": "unknown",
                     "press_count": button_press_count,
@@ -341,6 +354,18 @@ class ZeroAgent:
                 button_sensor = {
                     "pressed": button_pressed,
                     "press_count": button_press_count,
+                }
+
+            if (
+                self._bumper_state_received_at is None
+                or now - self._bumper_state_received_at
+                > BUMPER_STATE_STALE_AFTER_SECONDS
+            ):
+                bumper_sensor = {"status": "unknown"}
+            else:
+                bumper_sensor = {
+                    "front_pressed": self._front_bumper_pressed,
+                    "rear_pressed": self._rear_bumper_pressed,
                 }
 
             if (
@@ -355,6 +380,7 @@ class ZeroAgent:
                 distance_mm = self._range_distance_mm
             sensors = {
                 "button": button_sensor,
+                "bumpers": bumper_sensor,
                 "front_range_m": (
                     distance_mm / 1000.0 if distance_mm is not None else None
                 ),
@@ -389,6 +415,21 @@ class ZeroAgent:
                 else:
                     self._button_state_received_at = now
                     self.state_store.record_button_state(pressed)
+                    if self.buzzer is not None:
+                        self.buzzer.set_active(pressed)
+            elif frame.startswith("C,"):
+                try:
+                    front_pressed, rear_pressed = parse_bumper_frame(frame)
+                except ValueError as exc:
+                    print(
+                        f"discarded Pico UART frame {frame!r}: {exc}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                else:
+                    self._bumper_state_received_at = now
+                    self._front_bumper_pressed = front_pressed
+                    self._rear_bumper_pressed = rear_pressed
             elif frame.startswith("R,"):
                 try:
                     range_status, distance_mm = parse_range_frame(frame)
@@ -408,6 +449,13 @@ class ZeroAgent:
                     file=sys.stderr,
                     flush=True,
                 )
+
+        if self.buzzer is not None and (
+            self._button_state_received_at is None
+            or now - self._button_state_received_at
+            > BUTTON_STATE_STALE_AFTER_SECONDS
+        ):
+            self.buzzer.set_active(False)
 
         if self.test_wheel_targets is None or self._uart_stop_sent:
             return
@@ -562,6 +610,16 @@ def _positive_float(value: str) -> float:
     return parsed
 
 
+def _bcm_gpio_pin(value: str) -> int:
+    try:
+        pin = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("GPIO pin must be an integer") from exc
+    if not 0 <= pin <= 27:
+        raise argparse.ArgumentTypeError("BCM GPIO pin must be from 0 to 27")
+    return pin
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -576,6 +634,20 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--serial-device",
         default=os.environ.get("REDBOT_SERIAL_DEVICE"),
+    )
+    parser.add_argument(
+        "--buzzer-gpio",
+        type=_bcm_gpio_pin,
+        default=os.environ.get(
+            "REDBOT_BUZZER_GPIO",
+            str(DEFAULT_BUZZER_GPIO),
+        ),
+        help="Zero BCM GPIO for the Pico-button buzzer (default: 17)",
+    )
+    parser.add_argument(
+        "--disable-buzzer",
+        action="store_true",
+        help="do not use a Zero GPIO buzzer",
     )
     parser.add_argument("--wheel-radius-m", type=float)
     parser.add_argument("--track-width-m", type=float)
@@ -650,20 +722,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             else nullcontext()
         )
         with uart_context as uart_link:
-            agent = ZeroAgent(
-                args.server_url,
-                args.robot_id,
-                token,
-                AgentStateStore(state_file, args.robot_id),
-                args.interval,
-                uart_link=uart_link,
-                test_wheel_targets=test_wheel_targets,
-                uart_test_duration_seconds=args.duration_seconds or 5.0,
+            buzzer_context = (
+                GpioBuzzer(args.buzzer_gpio)
+                if args.serial_device and not args.disable_buzzer
+                else nullcontext()
             )
-            agent.run()
+            with buzzer_context as buzzer:
+                agent = ZeroAgent(
+                    args.server_url,
+                    args.robot_id,
+                    token,
+                    AgentStateStore(state_file, args.robot_id),
+                    args.interval,
+                    uart_link=uart_link,
+                    test_wheel_targets=test_wheel_targets,
+                    uart_test_duration_seconds=args.duration_seconds or 5.0,
+                    buzzer=buzzer,
+                )
+                agent.run()
     except KeyboardInterrupt:
         print(f"{args.robot_id}: agent stopped", flush=True)
-    except (AgentError, UARTError) as exc:
+    except (AgentError, BuzzerError, UARTError) as exc:
         print(f"{args.robot_id}: {exc}", file=sys.stderr)
         return 1
     return 0

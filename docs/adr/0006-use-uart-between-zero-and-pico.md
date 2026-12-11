@@ -49,4 +49,6 @@ The LED-only behavior above describes the initial UART implementation. The
 current motor and independent LED command interfaces are recorded in
 [ADR-0011](0011-l298n-motors-and-independent-leds.md), and the HC-SR04
 telemetry extension is recorded in
-[ADR-0012](0012-add-hcsr04-range-telemetry.md).
+[ADR-0012](0012-add-hcsr04-range-telemetry.md). Bumper telemetry and the
+Zero-side button buzzer are recorded in
+[ADR-0013](0013-report-bumpers-and-drive-zero-buzzer.md).
