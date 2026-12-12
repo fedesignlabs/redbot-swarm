@@ -25,6 +25,17 @@ class TaskStatusUpdate(BaseModel):
     message: str | None = Field(default=None, max_length=512)
 
 
+class LedLevels(BaseModel):
+    left_a: int = Field(ge=0, le=255, strict=True)
+    left_b: int = Field(ge=0, le=255, strict=True)
+    right_a: int = Field(ge=0, le=255, strict=True)
+    right_b: int = Field(ge=0, le=255, strict=True)
+
+
+class LedLevelsResponse(BaseModel):
+    levels: LedLevels | None
+
+
 class TaskView(BaseModel):
     task_id: str
     robot_id: str

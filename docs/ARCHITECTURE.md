@@ -58,7 +58,7 @@ flowchart TB
 
     operator -->|"HTML / REST"| api
     simulator -->|"HTTP / JSON"| api
-    zero_agent <-->|"HTTP: state + tasks"| api
+    zero_agent <-->|"HTTP: state + tasks + LED targets"| api
 ```
 
 The Zero owns server communication, task persistence, UART coordination, and
@@ -84,8 +84,9 @@ dashboard distinguishes stale state and displays task progress.
 The lightweight Zero agent in `host/src/redbot_swarm/agent.py` reports
 connectivity, polls for tasks, and persists the accepted task in a local
 SQLite file. When `REDBOT_SERIAL_DEVICE` is configured, it reports Pico
-button state, press count, bumper state, and HC-SR04 front range, and can run
-a bounded motor test. It also drives the Zero GPIO17 buzzer from the Pico
+button state, press count, bumper state, and HC-SR04 front range, polls the
+server for desired LED levels, and sends them over UART. It can also run a
+bounded motor test. It also drives the Zero GPIO17 buzzer from the Pico
 button state. Motor output is open-loop, so measured motion and health remain
 `unknown`; task execution and completion are not implemented.
 
@@ -141,7 +142,7 @@ flowchart TB
         executor["Onboard task executor<br/>not implemented"]
         uart_test["Optional bounded<br/>wheel-target test"]
         kinematics["Wheel kinematics<br/>shared with dry-run CLI"]
-        uart["PySerial UART client<br/>TX W motor / L LED; RX B/C/R telemetry"]
+        uart["PySerial UART client<br/>TX W motor / L server LED target; RX B/C/R telemetry"]
         buzzer["Zero GPIO17 buzzer<br/>follows B button state"]
 
         loop --> http
@@ -205,6 +206,13 @@ generic task envelope. The MVP persists task type and parameters and tracks
 queued, accepted, running, completed, and failed states. Hardware-supported
 task types and their parameter schemas still need to be defined.
 
+The server can also store a per-robot desired LED level through
+`PUT /api/robots/{robot_id}/leds`. The Zero agent polls
+`GET /api/robots/{robot_id}/leds` and sends a valid target as
+`L,<left_a>,<left_b>,<right_a>,<right_b>\n` over UART when configured. Each
+channel is 0-255; no UART frame is sent until the server has a target. LED
+levels are independent of wheel targets and motor-watchdog expiry.
+
 The selected inter-board link is 3.3 V UART: the Zero uses `/dev/serial0`, and
 the Pico uses UART1 on GP8 (TX) and GP9 (RX). The Zero sends
 `W,<left_rad_s>,<right_rad_s>\n` wheel targets for open-loop motor output and
@@ -234,8 +242,10 @@ than one second. The server stores the latest state, not an event history.
 | --- | --- | --- | --- |
 | Browser | `GET /`, `GET /api/robots` | Dashboard and robot state | Implemented; API requires bearer auth when configured |
 | Browser | `POST /api/robots/{id}/tasks` | Queue a task | Implemented with a generic task type and parameters |
+| Browser | `PUT /api/robots/{id}/leds` | Set desired brightness for four Pico LEDs | Implemented; agent applies it when polling with UART enabled |
 | Zero agent | `POST /api/robots/{id}/state` | Heartbeat/state report | Implemented; button, bumper, and front-range telemetry included when UART is configured; motion and health remain `unknown` |
 | Zero agent | `GET /api/robots/{id}/tasks/next` | Poll for work | Implemented over outbound HTTP |
+| Zero agent | `GET /api/robots/{id}/leds` | Poll desired LED levels | Implemented; sends `L` frames over UART when configured |
 | Zero agent | `POST /api/robots/{id}/tasks/{task_id}/status` | Acknowledge task | Implemented; the agent reports `accepted` only |
 | Admin/agent | `GET /healthz` | Liveness check | Bearer-protected when a token is configured |
 | Zero ↔ Pico | Zero GPIO14/TXD pin 8 ↔ Pico GP9/RX pin 12; Pico GP8/TX pin 11 ↔ Zero GPIO15/RXD pin 10 | Open-loop motor targets, independent LED levels, button, bumper, and range telemetry | 3.3 V UART1, 115200 8N1, common ground; motor outputs stop after 800 ms without a valid W frame |
