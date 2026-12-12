@@ -35,6 +35,10 @@
             ],
             "dependsOn": "Compile Project",
             "dependsOrder": "sequence",
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
             "problemMatcher": []
         }
     ]
