@@ -1,6 +1,7 @@
 #include "redbot/hbridge.h"
 #include "redbot/hcsr04.h"
 #include "redbot/led_command_protocol.h"
+#include "redbot/packet_protocol.h"
 #include "redbot/pid.h"
 #include "redbot/watchdog.h"
 #include "redbot/wheel_target_protocol.h"
@@ -8,6 +9,9 @@
 #include <assert.h>
 #include <math.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 static void test_hbridge_mapping(void) {
     redbot_hbridge_output_t output;
@@ -185,6 +189,121 @@ static void test_led_command_protocol(void) {
     assert(!redbot_led_command_parse("L,0,0,0,0", NULL));
 }
 
+static size_t parse_hex_bytes(
+    const char *text,
+    uint8_t *bytes,
+    size_t capacity
+) {
+    if (strcmp(text, "-") == 0) {
+        return 0U;
+    }
+
+    const size_t length = strlen(text);
+    assert(length % 2U == 0U);
+    assert(length / 2U <= capacity);
+    for (size_t index = 0U; index < length / 2U; ++index) {
+        char pair[3] = {text[index * 2U], text[index * 2U + 1U], '\0'};
+        char *end = NULL;
+        const unsigned long value = strtoul(pair, &end, 16);
+        assert(end != pair && *end == '\0' && value <= 0xFFU);
+        bytes[index] = (uint8_t)value;
+    }
+    return length / 2U;
+}
+
+static void test_packet_protocol_shared_vectors(void) {
+    FILE *vectors = fopen("protocol/uart_v1_test_vectors.tsv", "r");
+    assert(vectors != NULL);
+
+    char line[512];
+    size_t vector_count = 0U;
+    while (fgets(line, sizeof(line), vectors) != NULL) {
+        char *name = strtok(line, "|");
+        char *message_type = strtok(NULL, "|");
+        char *sequence = strtok(NULL, "|");
+        char *payload_hex = strtok(NULL, "|");
+        char *frame_hex = strtok(NULL, "|\r\n");
+        assert(name != NULL && message_type != NULL && sequence != NULL &&
+               payload_hex != NULL && frame_hex != NULL);
+
+        redbot_packet_t packet = {
+            .message_type = (uint8_t)strtoul(message_type, NULL, 16),
+            .sequence = (uint8_t)strtoul(sequence, NULL, 16),
+        };
+        packet.payload_length = (uint8_t)parse_hex_bytes(
+            payload_hex,
+            packet.payload,
+            sizeof(packet.payload)
+        );
+
+        uint8_t expected_frame[REDBOT_PACKET_MAX_FRAME_SIZE];
+        const size_t expected_length = parse_hex_bytes(
+            frame_hex,
+            expected_frame,
+            sizeof(expected_frame)
+        );
+        uint8_t encoded[REDBOT_PACKET_MAX_FRAME_SIZE];
+        size_t encoded_length = 0U;
+        assert(redbot_packet_encode(
+            &packet,
+            encoded,
+            sizeof(encoded),
+            &encoded_length
+        ));
+        assert(encoded_length == expected_length);
+        assert(memcmp(encoded, expected_frame, expected_length) == 0);
+
+        redbot_packet_t decoded = {0};
+        assert(redbot_packet_decode(encoded, encoded_length, &decoded));
+        assert(decoded.message_type == packet.message_type);
+        assert(decoded.sequence == packet.sequence);
+        assert(decoded.payload_length == packet.payload_length);
+        assert(memcmp(decoded.payload, packet.payload, packet.payload_length) == 0);
+        ++vector_count;
+    }
+
+    assert(fclose(vectors) == 0);
+    assert(vector_count == 4U);
+}
+
+static void test_packet_protocol_rejects_invalid_frames(void) {
+    redbot_packet_t packet = {
+        .message_type = 0x01U,
+        .sequence = 0x02U,
+        .payload_length = 1U,
+        .payload = {0xA5U},
+    };
+    uint8_t frame[REDBOT_PACKET_MAX_FRAME_SIZE];
+    size_t frame_length = 0U;
+
+    assert(!redbot_packet_encode(NULL, frame, sizeof(frame), &frame_length));
+    assert(!redbot_packet_encode(&packet, NULL, sizeof(frame), &frame_length));
+    assert(!redbot_packet_encode(&packet, frame, sizeof(frame), NULL));
+    assert(!redbot_packet_encode(&packet, frame, 1U, &frame_length));
+
+    packet.payload_length = REDBOT_PACKET_MAX_PAYLOAD_SIZE + 1U;
+    assert(!redbot_packet_encode(&packet, frame, sizeof(frame), &frame_length));
+    packet.payload_length = 1U;
+    assert(redbot_packet_encode(&packet, frame, sizeof(frame), &frame_length));
+
+    redbot_packet_t decoded = {
+        .message_type = 0x7FU,
+        .sequence = 0x7EU,
+        .payload_length = 1U,
+        .payload = {0x11U},
+    };
+    uint8_t corrupted[REDBOT_PACKET_MAX_FRAME_SIZE];
+    memcpy(corrupted, frame, frame_length);
+    corrupted[frame_length - 2U] ^= 0x01U;
+    assert(!redbot_packet_decode(corrupted, frame_length, &decoded));
+    assert(decoded.message_type == 0x7FU);
+    assert(decoded.sequence == 0x7EU);
+    assert(decoded.payload[0] == 0x11U);
+    assert(!redbot_packet_decode(frame, frame_length - 1U, &decoded));
+    assert(!redbot_packet_decode(NULL, frame_length, &decoded));
+    assert(!redbot_packet_decode(frame, frame_length, NULL));
+}
+
 static void test_pid_response_and_output_limit(void) {
     redbot_pid_t pid;
     float output;
@@ -250,6 +369,8 @@ int main(void) {
     test_watchdog_configuration();
     test_wheel_target_protocol();
     test_led_command_protocol();
+    test_packet_protocol_shared_vectors();
+    test_packet_protocol_rejects_invalid_frames();
     test_pid_response_and_output_limit();
     test_pid_anti_windup_and_invalid_input();
     test_pid_integral_accumulates();

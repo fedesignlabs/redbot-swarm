@@ -11,6 +11,7 @@ add_library(redbot_firmware_core
     src/hcsr04.c
     src/hbridge.c
     src/led_command_protocol.c
+    src/packet_protocol.c
     src/pid.c
     src/watchdog.c
     src/wheel_target_protocol.c
@@ -28,4 +29,7 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_firmware_core PRIVATE redbot_firmware_core)
     add_test(NAME firmware_core COMMAND test_firmware_core)
+    set_tests_properties(firmware_core PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
+    )
 endif()

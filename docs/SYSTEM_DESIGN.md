@@ -162,7 +162,8 @@ experiment with **Zephyr** in the future, firmware is split into two layers:
 - **Framing:** `0x00`-delimited **Consistent Overhead Byte Stuffing (COBS)**
   frames. Because `0x00` never appears inside an encoded frame, either side
   resynchronizes immediately on the next `0x00` byte after a reset or cable
-  glitch.
+  glitch. The 64-byte frame limit includes the trailing delimiter; payloads are
+  limited to 56 bytes.
 - **Decoded packet layout (little-endian, max 64 bytes encoded):**
 
 ```text
@@ -173,7 +174,10 @@ experiment with **Zephyr** in the future, firmware is split into two layers:
 
 - **Integrity and diagnostics:** Invalid COBS blocks, length mismatches, or bad
   CRC16 values are discarded without side effects; per-direction `crc_errors`
-  and `seq_drops` counters are exposed in health telemetry.
+  and `seq_drops` counters are exposed in health telemetry. CRC uses
+  CRC-16/CCITT-FALSE (polynomial `0x1021`, initial value `0xFFFF`, no reflection,
+  xorout `0x0000`) over the message type, sequence, payload length, and payload;
+  its 16-bit value is appended little-endian.
 
 ### 3.2 Message catalogue
 
