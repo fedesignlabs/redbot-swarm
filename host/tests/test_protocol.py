@@ -1,0 +1,93 @@
+import unittest
+from pathlib import Path
+
+from redbot_swarm.protocol import (
+    MAX_PACKET_FRAME_SIZE,
+    MAX_PACKET_PAYLOAD_SIZE,
+    PacketProtocolError,
+    UartPacket,
+    UartPacketFrameReader,
+    decode_packet,
+    encode_packet,
+)
+
+
+VECTOR_FILE = (
+    Path(__file__).resolve().parents[2]
+    / "protocol"
+    / "uart_v1_test_vectors.tsv"
+)
+
+
+def _read_vectors():
+    for line in VECTOR_FILE.read_text(encoding="ascii").splitlines():
+        name, message_type, sequence, payload, frame = line.split("|")
+        yield (
+            name,
+            UartPacket(
+                int(message_type, 16),
+                int(sequence, 16),
+                b"" if payload == "-" else bytes.fromhex(payload),
+            ),
+            bytes.fromhex(frame),
+        )
+
+
+class UartPacketTests(unittest.TestCase):
+    def test_shared_vectors_encode_and_decode(self) -> None:
+        vectors = list(_read_vectors())
+        self.assertEqual(len(vectors), 4)
+        for name, packet, expected_frame in vectors:
+            with self.subTest(vector=name):
+                self.assertEqual(encode_packet(packet), expected_frame)
+                self.assertEqual(decode_packet(expected_frame), packet)
+
+    def test_rejects_invalid_fields_and_payloads(self) -> None:
+        invalid_packets = (
+            UartPacket(-1, 0, b""),
+            UartPacket(0, 256, b""),
+            UartPacket(True, 0, b""),
+            UartPacket(0, 0, b"x" * (MAX_PACKET_PAYLOAD_SIZE + 1)),
+        )
+        for packet in invalid_packets:
+            with self.subTest(packet=packet):
+                with self.assertRaises(PacketProtocolError):
+                    encode_packet(packet)
+
+    def test_rejects_truncated_corrupt_and_oversized_frames(self) -> None:
+        valid = encode_packet(UartPacket(1, 2, b"payload"))
+        corrupted = bytearray(valid)
+        corrupted[-2] ^= 0x01
+        invalid_frames = (
+            b"",
+            b"\x00",
+            b"\x02\x00",
+            valid[:-1],
+            bytes(corrupted),
+            valid[:-1] + b"\x00\x00",
+            b"\x01" * MAX_PACKET_FRAME_SIZE + b"\x00",
+        )
+        for frame in invalid_frames:
+            with self.subTest(frame=frame):
+                with self.assertRaises(PacketProtocolError):
+                    decode_packet(frame)
+
+    def test_reader_handles_partial_frames_and_recovers_after_overflow(self) -> None:
+        packet = UartPacket(0x82, 0x11, b"\x00telemetry")
+        frame = encode_packet(packet)
+        reader = UartPacketFrameReader()
+
+        self.assertEqual(reader.feed(frame[:4]), ([], 0))
+        self.assertEqual(
+            reader.feed(
+                frame[4:]
+                + b"\x01" * MAX_PACKET_FRAME_SIZE
+                + b"\x00"
+                + frame
+            ),
+            ([packet, packet], 1),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
