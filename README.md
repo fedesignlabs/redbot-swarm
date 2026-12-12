@@ -383,9 +383,9 @@ Open `firmware\pico2w_led_test` as its own VS Code folder, then select
 CMSIS-DAP and stops at `main`, where you can set breakpoints and inspect
 variables. Continue execution to resume the LED sequence. The `Flash` task
 (also used by **Raspberry Pi Pico: Flash Pico Project (SWD)**) builds, flashes,
-verifies, and resets the board. UART output remains on the Debug Probe's serial
-port at 115200 baud, 8N1, with DTR enabled. This debug UART is separate from
-the host link on UART1 GP8/GP9.
+verifies, and resets the board. Run it from **Terminal > Run Task > Flash**.
+UART output remains on the Debug Probe's serial port at 115200 baud, 8N1, with
+DTR enabled. This debug UART is separate from the host link on UART1 GP8/GP9.
 
 The host-side firmware CTest target requires a native C compiler in addition
 to CMake; keep it in a separate native build directory from the Pico
