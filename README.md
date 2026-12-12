@@ -377,15 +377,25 @@ requirements.
 
 ### VS Code Run and Debug
 
-Open `firmware\pico2w_led_test` as its own VS Code folder, then select
-**Pico 2 W motor and LED controller (SWD)** from Run and Debug and press F5. The
-`Compile Project` task builds the ELF; Cortex-Debug uses the Debug Probe over
-CMSIS-DAP and stops at `main`, where you can set breakpoints and inspect
-variables. Continue execution to resume the LED sequence. The `Flash` task
-(also used by **Raspberry Pi Pico: Flash Pico Project (SWD)**) builds, flashes,
-verifies, and resets the board. UART output remains on the Debug Probe's serial
-port at 115200 baud, 8N1, with DTR enabled. This debug UART is separate from
-the host link on UART1 GP8/GP9.
+Open `firmware\pico2w_led_test` as its own VS Code folder with the Raspberry Pi
+Pico extension installed, then select **Pico 2 W motor and LED controller
+(SWD)** from Run and Debug and press F5. The `Compile Project` task runs
+`Configure Project` and builds the ELF in `firmware\pico2w_led_test\build`;
+Cortex-Debug uses the Debug Probe over CMSIS-DAP and stops at `main`, where you
+can set breakpoints and inspect variables. Continue execution to resume the LED
+sequence. The `Flash` task (also used by **Raspberry Pi Pico: Flash Pico
+Project (SWD)**) builds, flashes, verifies, and resets the board. Run it from
+**Terminal > Run Task > Flash**. UART output remains on the Debug Probe's serial
+port at 115200 baud, 8N1, with DTR enabled. This debug UART is separate from the
+host link on UART1 GP8/GP9.
+
+The project is already set up for the extension: the header at the top of
+`CMakeLists.txt` selects the extension-managed SDK and toolchain under
+`~\.pico-sdk` unless `PICO_SDK_PATH` and `PICO_TOOLCHAIN_PATH` are passed to
+CMake. Do not accept an offer to import the folder as a Raspberry Pi Pico
+project; the import regenerates `CMakeLists.txt`, `pico_sdk_import.cmake`, and
+the `.vscode` files. After switching the SDK or toolchain version, delete
+`firmware\pico2w_led_test\build` before building again.
 
 The host-side firmware CTest target requires a native C compiler in addition
 to CMake; keep it in a separate native build directory from the Pico
