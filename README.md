@@ -375,6 +375,46 @@ build and flash the firmware. See [docs/WIRING.md](docs/WIRING.md) for the
 Zero-to-Pico UART wiring, L298N and HC-SR04 pin maps, and electrical
 requirements.
 
+### Static FreeRTOS binary UART bench controller
+
+The separate [Pico 2/2 W bench controller](firmware/pico2_controller/) uses
+FreeRTOS and COBS/CRC16 UART at 460800 baud. **Keep motors physically
+disconnected or unpowered**: this image holds the motor-control pins low and
+does not support motor commands. It provides the four LEDs, debounced button
+and bumpers, and HC-SR04 readings. The IMU, current monitor, and encoder
+drivers are not yet implemented. The original ASCII controller remains available.
+CRC/sequence counters and task-health telemetry are also not yet reported.
+
+Install the Pico SDK/toolchain as above, and obtain FreeRTOS-Kernel V11.2.0
+with its Community-Supported-Ports submodule. Set `FREERTOS_KERNEL_PATH` to
+that checkout. For example, from the repository root in PowerShell:
+
+```powershell
+$env:FREERTOS_KERNEL_PATH = "C:\path\to\FreeRTOS-Kernel"
+cmake -S firmware\pico2_controller -B firmware\build\pico2w-bench -G Ninja -DPICO_BOARD=pico2_w
+cmake --build firmware\build\pico2w-bench --parallel
+```
+
+Use `-DPICO_BOARD=pico2` for a Pico 2. Open `firmware\pico2_controller` as its
+own VS Code folder to use its **Compile Project** and **Flash** tasks, which
+build in `firmware\pico2_controller\build`. VS Code only reads environment
+variables at startup, so set `FREERTOS_KERNEL_PATH` as a persistent user
+environment variable and restart VS Code; after one successful configure, the
+build folder keeps the path. As with the controller project below, do not
+accept an offer to import the folder as a Raspberry Pi Pico project. Its Flash
+task programs the bench controller ELF, not the legacy controller. UART0 debug
+output remains at 115200 baud. Hardware operation and long-duration stability
+still require bench verification.
+
+On the Zero, install this branch's host package in the agent's existing
+virtual environment. Set `REDBOT_UART_PROTOCOL=binary` in the agent's
+protected environment file and restart `redbot-agent.service`; alternatively
+start the agent with `--uart-protocol binary`. Both ends must use the matching
+firmware and mode. For the standalone LED tool, stop the agent first and pass
+`--uart-protocol binary`. Binary mode rejects motor tests; the legacy mode
+remains the default. To return to the legacy setup, stop the agent, restore the
+legacy Pico image, remove the binary-mode setting, and restart the agent.
+
 ### VS Code Run and Debug
 
 Open `firmware\pico2w_led_test` as its own VS Code folder with the Raspberry Pi

@@ -1,6 +1,8 @@
+import io
 import sqlite3
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -8,6 +10,7 @@ from redbot_swarm.agent import (
     AgentStateStore,
     AgentUnavailableError,
     ZeroAgent,
+    main,
 )
 from redbot_swarm.models import LedLevels, WheelTargets
 
@@ -445,6 +448,22 @@ class ZeroAgentTests(unittest.TestCase):
             state_store.load_active_task(),
             {**self.task, "status": "accepted"},
         )
+
+    def test_binary_mode_rejects_motor_test(self) -> None:
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), self.assertRaises(SystemExit) as result:
+            main([
+                "--server-url", "http://localhost:8000",
+                "--robot-id", "robot-01",
+                "--serial-device", "/dev/ttyTEST",
+                "--uart-protocol", "binary",
+                "--wheel-radius-m", "0.05",
+                "--track-width-m", "0.3",
+                "--linear-m-s", "0.1",
+                "--angular-rad-s", "0",
+            ])
+        self.assertEqual(result.exception.code, 2)
+        self.assertIn("motor tests are disabled", stderr.getvalue())
 
 
 if __name__ == "__main__":

@@ -12,14 +12,19 @@ the assignments below are specific to this project.
 ## Selected Zero W–Pico 2 W UART link
 
 Use UART1 on the Pico for the host link and keep UART0 on GP16/GP17 for the
-Debug Probe. Connect the signals crossed, share ground, and use 115200 baud,
-8 data bits, no parity, 1 stop bit (8N1), with no hardware flow control.
+Debug Probe. Connect the signals crossed and share ground. The existing ASCII
+controller uses 115200 baud; the separate static FreeRTOS bench controller uses
+460800 baud. Both use 8 data bits, no parity, 1 stop bit (8N1), with no
+hardware flow control. Select the matching protocol on the Zero.
 
 | From | To |
 | --- | --- |
 | Zero W GPIO14 / TXD, physical pin 8 | Pico 2 W GP9 / UART1 RX, physical pin 12 |
 | Pico 2 W GP8 / UART1 TX, physical pin 11 | Zero W GPIO15 / RXD, physical pin 10 |
 | Zero W GND, physical pin 6 | Pico 2 W GND, physical pin 13 |
+
+The diagram labels the legacy ASCII link; the binary bench image uses the
+same connections at 460800 baud.
 
 ```mermaid
 flowchart LR
@@ -81,7 +86,8 @@ the Zero-side buzzer. The standalone `redbot-uart-test` sends only motor
 targets, while `redbot-led-test` sends only LED levels. Only one process may
 own the UART at a time.
 
-The Zero sends `W,<left_rad_s>,<right_rad_s>\n` frames for open-loop motor
+The existing ASCII controller uses the following messages. The Zero sends
+`W,<left_rad_s>,<right_rad_s>\n` frames for open-loop motor
 output and `L,<left_a>,<left_b>,<right_a>,<right_b>\n` frames for independent
 LED brightness (0-255). Valid W frames refresh the 800 ms motor watchdog;
 LED frames neither refresh that watchdog nor change motor output. LED levels

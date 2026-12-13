@@ -656,6 +656,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("REDBOT_SERIAL_DEVICE"),
     )
     parser.add_argument(
+        "--uart-protocol",
+        choices=("ascii", "binary"),
+        default=os.environ.get("REDBOT_UART_PROTOCOL", "ascii"),
+        help="Pico UART protocol (default: ascii; binary is static bench only)",
+    )
+    parser.add_argument(
         "--buzzer-gpio",
         type=_bcm_gpio_pin,
         default=os.environ.get(
@@ -708,6 +714,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if has_motion_argument and not args.serial_device:
         parser.error("--serial-device is required for the UART motor test")
+    if has_motion_argument and args.uart_protocol == "binary":
+        parser.error("UART motor tests are disabled in binary bench mode")
     if args.duration_seconds is not None and not has_motion_argument:
         parser.error("--duration-seconds requires the UART motor-test arguments")
 
@@ -737,7 +745,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     try:
         uart_context = (
-            PicoUartLink(args.serial_device)
+            PicoUartLink(args.serial_device, protocol=args.uart_protocol)
             if args.serial_device
             else nullcontext()
         )

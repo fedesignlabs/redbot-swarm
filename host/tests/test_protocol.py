@@ -36,7 +36,7 @@ def _read_vectors():
 class UartPacketTests(unittest.TestCase):
     def test_shared_vectors_encode_and_decode(self) -> None:
         vectors = list(_read_vectors())
-        self.assertEqual(len(vectors), 4)
+        self.assertEqual(len(vectors), 7)
         for name, packet, expected_frame in vectors:
             with self.subTest(vector=name):
                 self.assertEqual(encode_packet(packet), expected_frame)

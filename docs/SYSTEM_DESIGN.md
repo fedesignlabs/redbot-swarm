@@ -196,6 +196,18 @@ experiment with **Zephyr** in the future, firmware is split into two layers:
 | `0x85` | `TEL_RANGE` | Pico → Zero | 10 Hz | `front_status (u8)`, `front_mm (u16)`, `aux_tof_mm (u16)` |
 | `0x86` | `TEL_POWER_DIAG` | Pico → Zero | 5 Hz | `bus_mv (u16)`, `current_ma (i16)`, `rx_crc_errors (u16)`, `rx_seq_drops (u16)` |
 
+The static bench controller currently implements only `CMD_LEDS`,
+`TEL_SAFETY_IO`, and `TEL_RANGE`. For `TEL_SAFETY_IO`, bits 0 and 1 of
+`bumper_mask` indicate front and rear, `button_pressed` is 0 or 1,
+`button_count` is little-endian, `motor_paused` is always 1, and `fault_mask`
+is currently 0 because fault reporting is not implemented; it must not be
+interpreted as a health check. For `TEL_RANGE`, status 0 means valid
+millimetres, 1 means timeout, and 2 means out of range; the unavailable
+auxiliary ToF field is `0xFFFF`. Safety and range packets are emitted at 10 Hz
+and on debounced button or bumper changes. The Zero's binary
+bench mode accepts these telemetry messages and LED commands; it does not
+support motor commands. Other catalogue entries describe future work.
+
 ---
 
 ## 4. Two-layer safety and motion arbitration

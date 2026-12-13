@@ -1,0 +1,360 @@
+#include "FreeRTOS.h"
+#include "queue.h"
+#include "task.h"
+#include "hardware/irq.h"
+#include "hardware/pwm.h"
+#include "hardware/uart.h"
+#include "pico/stdlib.h"
+#include "redbot/bench_protocol.h"
+#include "redbot/hcsr04.h"
+#include "redbot/packet_protocol.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+enum {
+    HOST_TX = 8,
+    HOST_RX = 9,
+    DEBUG_TX = 16,
+    DEBUG_RX = 17,
+    BUTTON = 14,
+    FRONT_BUMPER = 1,
+    REAR_BUMPER = 15,
+    RANGE_TRIGGER = 20,
+    RANGE_ECHO = 21,
+};
+
+static const uint led_pins[] = {0, 2, 3, 4};
+static const uint motor_pins[] = {10, 11, 12, 13, 18, 19};
+static QueueHandle_t uart_rx_queue;
+static volatile bool uart_rx_overflow;
+static volatile bool echo_started;
+static volatile bool echo_finished;
+static volatile uint32_t echo_started_us;
+static volatile uint32_t echo_finished_us;
+static bool safety_changed;
+
+typedef struct {
+    bool raw;
+    bool stable;
+    uint32_t changed_at_ms;
+} input_state_t;
+
+static redbot_bench_sensors_t sensors = {
+    .range_status = REDBOT_BENCH_RANGE_TIMEOUT,
+};
+
+static void fail(const char *message) {
+    (void)save_and_disable_interrupts();
+    uart_puts(uart0, message);
+    uart_puts(uart0, "\r\n");
+    for (;;) {
+        tight_loop_contents();
+    }
+}
+
+void redbot_freertos_assert_failed(void) {
+    fail("FreeRTOS assertion failed");
+}
+
+void vApplicationMallocFailedHook(void) {
+    fail("FreeRTOS allocation failed");
+}
+
+void vApplicationStackOverflowHook(TaskHandle_t task, char *name) {
+    (void)task;
+    (void)name;
+    fail("FreeRTOS task stack overflow");
+}
+
+static void initialize_outputs(void) {
+    for (size_t i = 0; i < sizeof(motor_pins) / sizeof(motor_pins[0]); ++i) {
+        gpio_init(motor_pins[i]);
+        gpio_put(motor_pins[i], false);
+        gpio_set_dir(motor_pins[i], GPIO_OUT);
+    }
+
+    bool initialized[NUM_PWM_SLICES] = {false};
+    for (size_t i = 0; i < sizeof(led_pins) / sizeof(led_pins[0]); ++i) {
+        const uint gpio = led_pins[i];
+        const uint slice = pwm_gpio_to_slice_num(gpio);
+        if (!initialized[slice]) {
+            pwm_config config = pwm_get_default_config();
+            pwm_config_set_wrap(&config, 255);
+            pwm_config_set_clkdiv(&config, 125.0f);
+            pwm_init(slice, &config, false);
+            initialized[slice] = true;
+        }
+        gpio_set_function(gpio, GPIO_FUNC_PWM);
+        pwm_set_gpio_level(gpio, 0);
+    }
+    for (uint slice = 0; slice < NUM_PWM_SLICES; ++slice) {
+        if (initialized[slice]) {
+            pwm_set_enabled(slice, true);
+        }
+    }
+}
+
+static void uart_rx_irq(void) {
+    BaseType_t task_woken = pdFALSE;
+    while (uart_is_readable(uart1)) {
+        const uint8_t value = (uint8_t)uart_getc(uart1);
+        if (xQueueSendFromISR(uart_rx_queue, &value, &task_woken) != pdTRUE) {
+            uart_rx_overflow = true;
+        }
+    }
+    portYIELD_FROM_ISR(task_woken);
+}
+
+static void send_packet(const redbot_packet_t *packet) {
+    uint8_t frame[REDBOT_PACKET_MAX_FRAME_SIZE];
+    size_t length = 0;
+    if (!redbot_packet_encode(packet, frame, sizeof(frame), &length)) {
+        fail("Could not encode telemetry");
+    }
+    uart_write_blocking(uart1, frame, length);
+}
+
+static void send_telemetry(uint8_t *sequence) {
+    redbot_bench_sensors_t snapshot;
+    taskENTER_CRITICAL();
+    snapshot = sensors;
+    taskEXIT_CRITICAL();
+
+    redbot_packet_t packet;
+    if (!redbot_bench_safety_packet(&snapshot, *sequence, &packet)) {
+        fail("Could not build safety telemetry");
+    }
+    send_packet(&packet);
+    ++*sequence;
+    if (!redbot_bench_range_packet(&snapshot, *sequence, &packet)) {
+        fail("Could not build range telemetry");
+    }
+    send_packet(&packet);
+    ++*sequence;
+}
+
+static void uart_task(void *argument) {
+    (void)argument;
+    redbot_bench_receiver_t receiver = {0};
+    bool led_host_control = false;
+    uint8_t sequence = 0;
+    TickType_t last_telemetry = xTaskGetTickCount();
+    TickType_t last_demo = last_telemetry;
+    size_t demo_step = 0;
+    static const uint8_t demo_levels[][4] = {
+        {0, 0, 0, 0},
+        {255, 0, 0, 0},
+        {0, 255, 0, 0},
+        {0, 0, 255, 0},
+        {0, 0, 0, 255},
+        {140, 0, 140, 0},
+        {0, 140, 0, 140},
+        {0, 0, 0, 0},
+    };
+
+    irq_set_exclusive_handler(UART1_IRQ, uart_rx_irq);
+    irq_set_priority(UART1_IRQ, PICO_DEFAULT_IRQ_PRIORITY);
+    irq_set_enabled(UART1_IRQ, true);
+    uart_set_irq_enables(uart1, true, false);
+
+    for (;;) {
+        if (uart_rx_overflow) {
+            taskENTER_CRITICAL();
+            uart_rx_overflow = false;
+            xQueueReset(uart_rx_queue);
+            taskEXIT_CRITICAL();
+            if (!redbot_bench_receiver_discard(&receiver)) {
+                fail("Could not reset UART receiver");
+            }
+            uart_puts(uart0, "UART RX overflow; discarding through delimiter\r\n");
+        }
+
+        uint8_t value;
+        size_t received = 0;
+        while (received < 128U &&
+               xQueueReceive(uart_rx_queue, &value, 0) == pdTRUE) {
+            ++received;
+            redbot_packet_t packet;
+            uint8_t levels[4];
+            const redbot_bench_rx_result_t result =
+                redbot_bench_receiver_feed(&receiver, value, &packet);
+            if (result == REDBOT_BENCH_RX_INVALID) {
+                uart_puts(uart0, "Invalid or overlong UART packet\r\n");
+            } else if (result == REDBOT_BENCH_RX_PACKET) {
+                if (redbot_bench_read_leds(&packet, levels)) {
+                    for (size_t i = 0; i < 4U; ++i) {
+                        pwm_set_gpio_level(led_pins[i], levels[i]);
+                    }
+                    led_host_control = true;
+                } else {
+                    uart_puts(uart0, "Unsupported UART command\r\n");
+                }
+            }
+        }
+        const TickType_t now = xTaskGetTickCount();
+        const uint32_t demo_duration_ms =
+            (demo_step == 0U || demo_step == 7U) ? 1000U : 1800U;
+        if (!led_host_control &&
+            now - last_demo >= pdMS_TO_TICKS(demo_duration_ms)) {
+            demo_step = (demo_step + 1U) %
+                (sizeof(demo_levels) / sizeof(demo_levels[0]));
+            for (size_t i = 0; i < 4U; ++i) {
+                pwm_set_gpio_level(led_pins[i], demo_levels[demo_step][i]);
+            }
+            last_demo = now;
+        }
+        taskENTER_CRITICAL();
+        const bool changed = safety_changed;
+        safety_changed = false;
+        taskEXIT_CRITICAL();
+        if (changed || now - last_telemetry >= pdMS_TO_TICKS(100)) {
+            send_telemetry(&sequence);
+            last_telemetry = now;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+}
+
+static void setup_input(uint pin, bool active_low, input_state_t *input) {
+    gpio_init(pin);
+    gpio_set_dir(pin, GPIO_IN);
+    if (active_low) {
+        gpio_pull_up(pin);
+    } else {
+        gpio_pull_down(pin);
+    }
+    input->raw = gpio_get(pin) != active_low;
+    input->stable = input->raw;
+    input->changed_at_ms = to_ms_since_boot(get_absolute_time());
+}
+
+static bool update_input(uint pin, bool active_low, input_state_t *input,
+                         uint32_t now_ms) {
+    const bool raw = gpio_get(pin) != active_low;
+    if (raw != input->raw) {
+        input->raw = raw;
+        input->changed_at_ms = now_ms;
+    }
+    if (input->stable != input->raw && now_ms - input->changed_at_ms >= 30U) {
+        input->stable = input->raw;
+        return true;
+    }
+    return false;
+}
+
+static void input_task(void *argument) {
+    (void)argument;
+    input_state_t button, front, rear;
+    setup_input(BUTTON, false, &button);
+    setup_input(FRONT_BUMPER, true, &front);
+    setup_input(REAR_BUMPER, true, &rear);
+    for (;;) {
+        const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
+        const bool button_changed = update_input(BUTTON, false, &button, now_ms);
+        const bool front_changed = update_input(FRONT_BUMPER, true, &front, now_ms);
+        const bool rear_changed = update_input(REAR_BUMPER, true, &rear, now_ms);
+        taskENTER_CRITICAL();
+        sensors.button = button.stable;
+        sensors.front = front.stable;
+        sensors.rear = rear.stable;
+        if (button_changed && button.stable) {
+            ++sensors.button_count;
+        }
+        if (button_changed || front_changed || rear_changed) {
+            safety_changed = true;
+        }
+        taskEXIT_CRITICAL();
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+static void range_echo_irq(uint gpio, uint32_t events) {
+    if (gpio != RANGE_ECHO) {
+        return;
+    }
+    if ((events & GPIO_IRQ_EDGE_RISE) != 0U && !echo_started) {
+        echo_started_us = time_us_32();
+        echo_started = true;
+    }
+    if ((events & GPIO_IRQ_EDGE_FALL) != 0U && echo_started &&
+        !echo_finished) {
+        echo_finished_us = time_us_32();
+        echo_finished = true;
+    }
+}
+
+static void range_task(void *argument) {
+    (void)argument;
+    gpio_init(RANGE_TRIGGER);
+    gpio_put(RANGE_TRIGGER, false);
+    gpio_set_dir(RANGE_TRIGGER, GPIO_OUT);
+    gpio_init(RANGE_ECHO);
+    gpio_set_dir(RANGE_ECHO, GPIO_IN);
+    gpio_pull_down(RANGE_ECHO);
+    gpio_set_irq_callback(range_echo_irq);
+    irq_set_enabled(IO_IRQ_BANK0, true);
+    TickType_t next_sample = xTaskGetTickCount();
+
+    for (;;) {
+        taskENTER_CRITICAL();
+        echo_started = false;
+        echo_finished = false;
+        gpio_acknowledge_irq(RANGE_ECHO, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL);
+        gpio_set_irq_enabled(
+            RANGE_ECHO, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, true
+        );
+        taskEXIT_CRITICAL();
+
+        const uint32_t trigger_at = time_us_32();
+        gpio_put(RANGE_TRIGGER, true);
+        busy_wait_us_32(10);
+        gpio_put(RANGE_TRIGGER, false);
+        while (!echo_finished && time_us_32() - trigger_at < 30000U) {
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
+
+        taskENTER_CRITICAL();
+        gpio_set_irq_enabled(
+            RANGE_ECHO, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, false
+        );
+        const bool finished =
+            echo_finished && echo_finished_us - trigger_at <= 30000U;
+        const uint32_t pulse_us = echo_finished_us - echo_started_us;
+        taskEXIT_CRITICAL();
+        uint8_t status = REDBOT_BENCH_RANGE_TIMEOUT;
+        uint32_t distance = 0;
+        if (finished) {
+            status = redbot_hcsr04_pulse_to_distance_mm(
+                pulse_us, &distance
+            ) ? REDBOT_BENCH_RANGE_OK : REDBOT_BENCH_RANGE_OUT_OF_RANGE;
+        }
+        taskENTER_CRITICAL();
+        sensors.range_status = status;
+        sensors.range_mm = (uint16_t)distance;
+        taskEXIT_CRITICAL();
+        vTaskDelayUntil(&next_sample, pdMS_TO_TICKS(100));
+    }
+}
+
+int main(void) {
+    initialize_outputs();
+    gpio_set_function(DEBUG_TX, UART_FUNCSEL_NUM(uart0, DEBUG_TX));
+    gpio_set_function(DEBUG_RX, UART_FUNCSEL_NUM(uart0, DEBUG_RX));
+    uart_init(uart0, 115200);
+    uart_puts(uart0, "RedBot static FreeRTOS controller; motors disabled\r\n");
+    gpio_set_function(HOST_TX, UART_FUNCSEL_NUM(uart1, HOST_TX));
+    gpio_set_function(HOST_RX, UART_FUNCSEL_NUM(uart1, HOST_RX));
+    uart_init(uart1, 460800);
+    uart_set_format(uart1, 8, 1, UART_PARITY_NONE);
+    uart_rx_queue = xQueueCreate(256, sizeof(uint8_t));
+    if (uart_rx_queue == NULL ||
+        xTaskCreate(uart_task, "uart", 512, NULL, 3, NULL) != pdPASS ||
+        xTaskCreate(input_task, "inputs", 256, NULL, 2, NULL) != pdPASS ||
+        xTaskCreate(range_task, "range", 256, NULL, 1, NULL) != pdPASS) {
+        fail("Could not create controller tasks");
+    }
+    vTaskStartScheduler();
+    fail("FreeRTOS scheduler stopped");
+    return 1;
+}
