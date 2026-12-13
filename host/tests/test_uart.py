@@ -7,8 +7,10 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
 from redbot_swarm.models import LedLevels, WheelTargets
+from redbot_swarm.protocol import UartPacket, decode_packet, encode_packet
 from redbot_swarm.uart import (
     PicoUartLink,
+    UARTError,
     UartFrameReader,
     encode_led_levels,
     encode_wheel_targets,
@@ -152,6 +154,83 @@ class PicoUartLinkTests(unittest.TestCase):
         )
         self.assertEqual(link._port.kwargs["baudrate"], 115200)
         self.assertTrue(link._port.closed)
+
+    def test_binary_bench_mode_sends_leds_and_decodes_telemetry(self) -> None:
+        class FakeSerialPort:
+            def __init__(self, **kwargs) -> None:
+                self.kwargs = kwargs
+                self.writes = []
+                self.incoming = (
+                    encode_packet(UartPacket(0x84, 0, b"\x02\x01\x03\x00\x01\x00\x00"))
+                    + encode_packet(UartPacket(0x85, 1, b"\x00\xea\x00\xff\xff"))
+                )
+
+            def write(self, data: bytes) -> int:
+                self.writes.append(data)
+                return len(data)
+
+            def read(self, size: int) -> bytes:
+                size = min(size, 7)
+                result, self.incoming = self.incoming[:size], self.incoming[size:]
+                return result
+
+            def close(self) -> None:
+                pass
+
+        serial_module = types.SimpleNamespace(
+            Serial=FakeSerialPort,
+            SerialException=OSError,
+            EIGHTBITS=8,
+            PARITY_NONE="N",
+            STOPBITS_ONE=1,
+        )
+        with patch.dict(sys.modules, {"serial": serial_module}):
+            link = PicoUartLink("/dev/ttyTEST", protocol="binary")
+            link.send_led_levels(LedLevels(255, 0, 127, 64))
+            frames = []
+            while link._port.incoming:
+                frames.extend(link.read_frames())
+            self.assertEqual(frames, ["B,1", "C,0,1", "R,234"])
+            with self.assertRaises(UARTError):
+                link.send_wheel_targets(WheelTargets(0.0, 0.0))
+
+        self.assertEqual(link._port.kwargs["baudrate"], 460800)
+        self.assertEqual(
+            decode_packet(link._port.writes[0]),
+            UartPacket(0x03, 0, b"\xff\x00\x7f\x40"),
+        )
+
+    def test_binary_bench_mode_discards_invalid_telemetry(self) -> None:
+        class FakeSerialPort:
+            def __init__(self, **kwargs) -> None:
+                corrupt = bytearray(
+                    encode_packet(UartPacket(0x85, 0, b"\x01\x00\x00\xff\xff"))
+                )
+                corrupt[-2] ^= 1
+                self.incoming = (
+                    bytes(corrupt)
+                    + encode_packet(UartPacket(0x84, 0, b"\x04\x01\x00\x00\x01\x00\x00"))
+                    + encode_packet(UartPacket(0x85, 1, b"\x01\x00\x00\xff\xff"))
+                )
+
+            def read(self, size: int) -> bytes:
+                result, self.incoming = self.incoming[:size], self.incoming[size:]
+                return result
+
+        serial_module = types.SimpleNamespace(
+            Serial=FakeSerialPort,
+            SerialException=OSError,
+            EIGHTBITS=8,
+            PARITY_NONE="N",
+            STOPBITS_ONE=1,
+        )
+        stderr = io.StringIO()
+        with patch.dict(sys.modules, {"serial": serial_module}):
+            with redirect_stderr(stderr):
+                link = PicoUartLink("/dev/ttyTEST", protocol="binary")
+                self.assertEqual(link.read_frames(), ["R,timeout"])
+        self.assertIn("invalid safety I/O payload", stderr.getvalue())
+        self.assertIn("discarded invalid or overlong Pico UART frame", stderr.getvalue())
 
 
 class UartTestCommandTests(unittest.TestCase):

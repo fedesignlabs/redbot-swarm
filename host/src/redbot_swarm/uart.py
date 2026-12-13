@@ -2,8 +2,12 @@ import math
 import sys
 
 from redbot_swarm.models import LedLevels, WheelTargets
+from redbot_swarm.protocol import UartPacket, UartPacketFrameReader, encode_packet
 
 MAX_UART_FRAME_LENGTH = 63
+CMD_LEDS = 0x03
+TEL_SAFETY_IO = 0x84
+TEL_RANGE = 0x85
 
 
 class UARTError(Exception):
@@ -100,7 +104,9 @@ class UartFrameReader:
 
 
 class PicoUartLink:
-    def __init__(self, device: str) -> None:
+    def __init__(self, device: str, *, protocol: str = "ascii") -> None:
+        if protocol not in ("ascii", "binary"):
+            raise UARTError(f"unsupported Pico UART protocol: {protocol}")
         try:
             import serial
         except ImportError as exc:
@@ -110,11 +116,14 @@ class PicoUartLink:
             ) from exc
 
         self._serial_module = serial
+        self._protocol = protocol
         self._reader = UartFrameReader()
+        self._packet_reader = UartPacketFrameReader()
+        self._sequence = 0
         try:
             self._port = serial.Serial(
                 port=device,
-                baudrate=115200,
+                baudrate=460800 if protocol == "binary" else 115200,
                 bytesize=serial.EIGHTBITS,
                 parity=serial.PARITY_NONE,
                 stopbits=serial.STOPBITS_ONE,
@@ -132,9 +141,20 @@ class PicoUartLink:
         return False
 
     def send_wheel_targets(self, targets: WheelTargets) -> None:
+        if self._protocol == "binary":
+            raise UARTError("motor commands are disabled in binary bench mode")
         self._write_frame(encode_wheel_targets(targets), "target")
 
     def send_led_levels(self, levels: LedLevels) -> None:
+        if self._protocol == "binary":
+            packet = UartPacket(
+                CMD_LEDS,
+                self._sequence,
+                bytes((levels.left_a, levels.left_b, levels.right_a, levels.right_b)),
+            )
+            self._write_frame(encode_packet(packet), "LED")
+            self._sequence = (self._sequence + 1) & 0xFF
+            return
         self._write_frame(encode_led_levels(levels), "LED")
 
     def _write_frame(self, frame: bytes, frame_name: str) -> None:
@@ -153,7 +173,20 @@ class PicoUartLink:
         except self._serial_module.SerialException as exc:
             raise UARTError(f"could not read from Pico UART: {exc}") from exc
 
-        frames, invalid_count = self._reader.feed(data)
+        if self._protocol == "binary":
+            packets, invalid_count = self._packet_reader.feed(data)
+            frames = []
+            for packet in packets:
+                try:
+                    frames.extend(_binary_telemetry_frames(packet))
+                except ValueError as exc:
+                    print(
+                        f"discarded invalid Pico telemetry packet: {exc}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+        else:
+            frames, invalid_count = self._reader.feed(data)
         for _ in range(invalid_count):
             print(
                 "discarded invalid or overlong Pico UART frame",
@@ -168,3 +201,32 @@ class PicoUartLink:
             self._port.close()
         except self._serial_module.SerialException as exc:
             raise UARTError(f"could not close Pico UART: {exc}") from exc
+
+
+def _binary_telemetry_frames(packet: UartPacket) -> list[str]:
+    if packet.message_type == TEL_SAFETY_IO:
+        if (
+            len(packet.payload) != 7
+            or packet.payload[0] & ~0x03
+            or packet.payload[1] not in (0, 1)
+            or packet.payload[4] not in (0, 1)
+        ):
+            raise ValueError("invalid safety I/O payload")
+        bumpers = packet.payload[0]
+        return [
+            f"B,{packet.payload[1]}",
+            f"C,{bumpers & 1},{(bumpers >> 1) & 1}",
+        ]
+    if packet.message_type == TEL_RANGE:
+        if len(packet.payload) != 5:
+            raise ValueError("invalid range payload length")
+        status = packet.payload[0]
+        distance = int.from_bytes(packet.payload[1:3], "little")
+        if status == 0 and 20 <= distance <= 4000:
+            return [f"R,{distance}"]
+        if status == 1:
+            return ["R,timeout"]
+        if status == 2:
+            return ["R,out_of_range"]
+        raise ValueError("invalid range status or distance")
+    raise ValueError(f"unknown packet type 0x{packet.message_type:02x}")

@@ -1,3 +1,4 @@
+#include "redbot/bench_protocol.h"
 #include "redbot/hbridge.h"
 #include "redbot/hcsr04.h"
 #include "redbot/led_command_protocol.h"
@@ -236,6 +237,24 @@ static void test_packet_protocol_shared_vectors(void) {
             sizeof(packet.payload)
         );
 
+        const redbot_bench_sensors_t sensors = {
+            .button = true,
+            .rear = true,
+            .button_count = 3U,
+            .range_status = REDBOT_BENCH_RANGE_OK,
+            .range_mm = 234U,
+        };
+        if (strcmp(name, "bench_safety") == 0) {
+            assert(redbot_bench_safety_packet(&sensors, 0U, &packet));
+        } else if (strcmp(name, "bench_range") == 0) {
+            assert(redbot_bench_range_packet(&sensors, 1U, &packet));
+        } else if (strcmp(name, "bench_leds") == 0) {
+            uint8_t levels[4] = {0};
+            const uint8_t expected[] = {255U, 0U, 127U, 64U};
+            assert(redbot_bench_read_leds(&packet, levels));
+            assert(memcmp(levels, expected, sizeof(expected)) == 0);
+        }
+
         uint8_t expected_frame[REDBOT_PACKET_MAX_FRAME_SIZE];
         const size_t expected_length = parse_hex_bytes(
             frame_hex,
@@ -263,7 +282,80 @@ static void test_packet_protocol_shared_vectors(void) {
     }
 
     assert(fclose(vectors) == 0);
-    assert(vector_count == 4U);
+    assert(vector_count == 7U);
+}
+
+static void test_bench_protocol_rejects_invalid_input(void) {
+    redbot_bench_sensors_t sensors = {
+        .range_status = REDBOT_BENCH_RANGE_OK,
+        .range_mm = 19U,
+    };
+    redbot_packet_t packet = {.message_type = 0x7FU};
+    uint8_t levels[4] = {1U, 2U, 3U, 4U};
+
+    assert(!redbot_bench_read_leds(&packet, levels));
+    assert(levels[0] == 1U && levels[3] == 4U);
+    assert(!redbot_bench_range_packet(&sensors, 0U, &packet));
+    assert(packet.message_type == 0x7FU);
+    sensors.range_mm = 4001U;
+    assert(!redbot_bench_range_packet(&sensors, 0U, &packet));
+    sensors.range_status = 3U;
+    assert(!redbot_bench_range_packet(&sensors, 0U, &packet));
+    assert(!redbot_bench_safety_packet(NULL, 0U, &packet));
+}
+
+static void test_bench_receiver_recovers_after_invalid_frames(void) {
+    const redbot_packet_t command = {
+        .message_type = REDBOT_BENCH_CMD_LEDS,
+        .sequence = 7U,
+        .payload_length = 4U,
+        .payload = {255U, 0U, 127U, 64U},
+    };
+    uint8_t frame[REDBOT_PACKET_MAX_FRAME_SIZE];
+    size_t frame_length = 0U;
+    assert(redbot_packet_encode(&command, frame, sizeof(frame), &frame_length));
+
+    redbot_bench_receiver_t receiver = {0};
+    redbot_packet_t decoded = {0};
+    for (size_t i = 0; i + 1U < frame_length; ++i) {
+        assert(redbot_bench_receiver_feed(&receiver, frame[i], &decoded) ==
+               REDBOT_BENCH_RX_INCOMPLETE);
+    }
+    assert(redbot_bench_receiver_feed(&receiver, 0U, &decoded) ==
+           REDBOT_BENCH_RX_PACKET);
+    uint8_t levels[4] = {0};
+    assert(redbot_bench_read_leds(&decoded, levels));
+    assert(memcmp(levels, command.payload, sizeof(levels)) == 0);
+
+    frame[frame_length - 2U] ^= 1U;
+    for (size_t i = 0; i + 1U < frame_length; ++i) {
+        assert(redbot_bench_receiver_feed(&receiver, frame[i], &decoded) ==
+               REDBOT_BENCH_RX_INCOMPLETE);
+    }
+    assert(redbot_bench_receiver_feed(&receiver, 0U, &decoded) ==
+           REDBOT_BENCH_RX_INVALID);
+    frame[frame_length - 2U] ^= 1U;
+
+    for (size_t i = 0; i < REDBOT_PACKET_MAX_FRAME_SIZE; ++i) {
+        assert(redbot_bench_receiver_feed(&receiver, 1U, &decoded) ==
+               REDBOT_BENCH_RX_INCOMPLETE);
+    }
+    assert(redbot_bench_receiver_feed(&receiver, 0U, &decoded) ==
+           REDBOT_BENCH_RX_INVALID);
+
+    for (size_t i = 0; i + 1U < frame_length; ++i) {
+        assert(redbot_bench_receiver_feed(&receiver, frame[i], &decoded) ==
+               REDBOT_BENCH_RX_INCOMPLETE);
+    }
+    assert(redbot_bench_receiver_feed(&receiver, 0U, &decoded) ==
+           REDBOT_BENCH_RX_PACKET);
+    assert(redbot_bench_read_leds(&decoded, levels));
+    assert(memcmp(levels, command.payload, sizeof(levels)) == 0);
+
+    assert(redbot_bench_receiver_discard(&receiver));
+    assert(redbot_bench_receiver_feed(&receiver, 0U, &decoded) ==
+           REDBOT_BENCH_RX_INVALID);
+    assert(!redbot_bench_receiver_discard(NULL));
 }
 
 static void test_packet_protocol_rejects_invalid_frames(void) {
@@ -371,6 +463,8 @@ int main(void) {
     test_led_command_protocol();
     test_packet_protocol_shared_vectors();
     test_packet_protocol_rejects_invalid_frames();
+    test_bench_protocol_rejects_invalid_input();
+    test_bench_receiver_recovers_after_invalid_frames();
     test_pid_response_and_output_limit();
     test_pid_anti_windup_and_invalid_input();
     test_pid_integral_accumulates();
