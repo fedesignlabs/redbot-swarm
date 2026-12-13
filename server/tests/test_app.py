@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from redbot_swarm_server.app import create_app
 
@@ -23,6 +24,43 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual(dashboard.status_code, 200)
         self.assertIn("RedBot Swarm", dashboard.text)
         self.assertEqual(health.json(), {"status": "ok"})
+
+    def test_websocket_authenticates_and_streams_robot_changes(self) -> None:
+        app = create_app(self.database_path, auth_token="test-token")
+        with TestClient(app) as client:
+            with client.websocket_connect("/api/robots/live") as websocket:
+                websocket.send_json({"token": "test-token"})
+                self.assertEqual(websocket.receive_json(), [])
+                client.post(
+                    "/api/robots/robot-01/state",
+                    headers={"Authorization": "Bearer test-token"},
+                    json={"mode": "idle"},
+                )
+                self.assertEqual(websocket.receive_json()[0]["robot_id"], "robot-01")
+
+    def test_websocket_rejects_wrong_token_and_cross_origin(self) -> None:
+        with TestClient(create_app(self.database_path, auth_token="secret")) as client:
+            with self.assertRaises(WebSocketDisconnect) as denied:
+                with client.websocket_connect("/api/robots/live") as websocket:
+                    websocket.send_json({"token": "wrong"})
+                    websocket.receive_json()
+            self.assertEqual(denied.exception.code, 1008)
+            with self.assertRaises(WebSocketDisconnect):
+                with client.websocket_connect(
+                    "/api/robots/live", headers={"Origin": "https://other.example"}
+                ):
+                    self.fail("cross-origin connection was accepted")
+
+    def test_websocket_marks_robot_stale_without_another_state_report(self) -> None:
+        app = create_app(self.database_path, stale_after_seconds=0.5)
+        with TestClient(app) as client:
+            with client.websocket_connect("/api/robots/live") as websocket:
+                websocket.send_json({})
+                self.assertEqual(websocket.receive_json(), [])
+                client.post("/api/robots/robot-01/state", json={"mode": "idle"})
+                websocket.send_text("refresh")
+                self.assertTrue(websocket.receive_json()[0]["online"])
+                self.assertFalse(websocket.receive_json()[0]["online"])
 
     def test_api_requires_bearer_token_when_configured(self) -> None:
         client = TestClient(

@@ -66,6 +66,13 @@ the button-driven buzzer. The Pico owns time-sensitive motor I/O, independent
 LED output, and button, bumper, and range sampling. The server stores each
 robot's latest reported state.
 
+An optional [Zenoh / Protobuf bridge](BUS.md) carries state, capability
+announcements and desired LED targets through a loopback-only router and an
+authenticated SSH tunnel. The HTTP path above remains the default, and task
+APIs remain HTTP in either mode. The dashboard supports authenticated WebSocket
+snapshots with HTTP polling fallback. This does not change Pico firmware or
+UART framing.
+
 The Zero 2 W remains the intended host target. The original Zero W is an
 interim development option if it can run an ARMv6-compatible 32-bit OS and
 Python 3.11 or newer. Its ARMv6 runtime and performance may limit future

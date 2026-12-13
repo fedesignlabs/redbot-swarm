@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from redbot_swarm.agent import (
     AgentStateStore,
@@ -66,6 +66,36 @@ class ZeroAgentTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
+
+    def test_bus_mode_moves_state_and_leds_off_http_but_preserves_task_poll(self) -> None:
+        bus = Mock()
+        bus.take_led_levels.return_value = None
+        bus.poll_led_levels.return_value = LedLevels(1, 2, 3, 4)
+        uart = FakePicoUartLink()
+        agent = ZeroAgent(
+            "http://localhost:8000", self.robot_id, "test-token",
+            AgentStateStore(self.state_path, self.robot_id),
+            interval_seconds=1.0, uart_link=uart, bus=bus,
+        )
+        with patch.object(agent, "_call", return_value={"task": None}) as http:
+            agent.step()
+        http.assert_called_once_with("/api/robots/robot-01/tasks/next")
+        self.assertEqual(bus.report_state.call_args.args[0]["mode"], "idle")
+        self.assertEqual(uart.sent_led_levels, [LedLevels(1, 2, 3, 4)])
+
+    def test_bus_reports_retained_task_even_when_http_acknowledgement_is_unavailable(self) -> None:
+        store = AgentStateStore(self.state_path, self.robot_id)
+        store.save_active_task(self.task)
+        bus = Mock()
+        agent = ZeroAgent(
+            "http://localhost:8000", self.robot_id, "test-token", store,
+            interval_seconds=1.0, bus=bus,
+        )
+        with patch.object(agent, "_call", side_effect=AgentUnavailableError("offline")):
+            with self.assertRaises(AgentUnavailableError):
+                agent.step()
+        self.assertEqual(bus.report_state.call_args.args[0]["active_task_id"], "task-1")
+        self.assertEqual(store.load_active_task()["task_id"], "task-1")
 
     def test_existing_state_database_migrates_button_fields(self) -> None:
         with sqlite3.connect(self.state_path) as connection:

@@ -222,6 +222,8 @@
       let taskRobotEdited = false;
       let ledLevelsRobotId = null;
       let ledLevelsRequestId = 0;
+      let liveSocket = null;
+      let liveRetry = null;
       apiTokenInput.value = sessionStorage.getItem(tokenStorageKey) || "";
       taskForm.elements.robot_id.addEventListener("input", () => { taskRobotEdited = true; });
 
@@ -230,6 +232,42 @@
         const token = apiTokenInput.value.trim();
         if (token) headers.Authorization = `Bearer ${token}`;
         return fetch(url, {...options, headers});
+      }
+
+      function connectLiveRobots() {
+        window.clearTimeout(liveRetry);
+        if (liveSocket) {
+          liveSocket.onclose = null;
+          liveSocket.close();
+        }
+        const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+        const socket = new WebSocket(`${scheme}//${location.host}/api/robots/live`);
+        liveSocket = socket;
+        socket.onopen = () => {
+          socket.send(JSON.stringify({token: apiTokenInput.value.trim()}));
+        };
+        socket.onmessage = (event) => {
+          try {
+            const snapshot = JSON.parse(event.data);
+            if (!Array.isArray(snapshot)) throw new Error("Invalid robot snapshot");
+            robots = snapshot;
+            serverAvailable = true;
+            serverStatus.textContent = "Server connected";
+            serverStatus.className = "online";
+            refreshStatus.textContent = `Live update ${new Date().toLocaleTimeString()}`;
+            renderRobots();
+          } catch (error) {
+            refreshStatus.textContent = `Live update failed: ${error.message}`;
+            socket.close();
+          }
+        };
+        socket.onclose = () => {
+          if (liveSocket !== socket) return;
+          liveSocket = null;
+          refreshRobots();
+          liveRetry = window.setTimeout(connectLiveRobots, 3000);
+        };
+        socket.onerror = () => socket.close();
       }
 
       function setLedInputs(levels) {
@@ -420,6 +458,7 @@
         ledLevelsRobotId = null;
         ledLevelsRequestId += 1;
         refreshRobots();
+        connectLiveRobots();
       });
 
       taskForm.addEventListener("submit", async (event) => {
@@ -501,7 +540,10 @@
       });
 
       refreshRobots();
-      window.setInterval(refreshRobots, 1000);
+      connectLiveRobots();
+      window.setInterval(() => {
+        if (!liveSocket || liveSocket.readyState !== WebSocket.OPEN) refreshRobots();
+      }, 1000);
     </script>
   </body>
 </html>

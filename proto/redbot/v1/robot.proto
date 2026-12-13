@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package redbot.v1;
+
+import "google/protobuf/struct.proto";
+
+message RobotInfo {
+  uint32 schema_version = 1;
+  string robot_id = 2;
+  repeated string capabilities = 3;
+}
+
+message RobotState {
+  uint32 schema_version = 1;
+  string robot_id = 2;
+  string mode = 3;
+  google.protobuf.Struct motion = 4;
+  google.protobuf.Struct health = 5;
+  google.protobuf.Struct sensors = 6;
+  optional string active_task_id = 7;
+}
+
+message LedCommand {
+  uint32 schema_version = 1;
+  string robot_id = 2;
+  uint32 left_a = 3;
+  uint32 left_b = 4;
+  uint32 right_a = 5;
+  uint32 right_b = 6;
+}

@@ -20,6 +20,7 @@ Testing/
 *.sqlite3
 
 # Editor / OS
+*.code-workspace
 .vscode/
 !firmware/pico2w_led_test/.vscode/
 firmware/pico2w_led_test/.vscode/*
@@ -29,6 +30,5 @@ firmware/pico2w_led_test/.vscode/*
 firmware/pico2_controller/.vscode/*
 !firmware/pico2_controller/.vscode/tasks.json
 firmware/pico2w_led_test/.gitignore
-firmware/pico2w_led_test/pico2w_led_test.code-workspace
 .DS_Store
 Thumbs.db

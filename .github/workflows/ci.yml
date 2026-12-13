@@ -65,3 +65,31 @@ jobs:
 
       - name: Run tests
         run: ctest --test-dir firmware/build --output-on-failure --no-tests=error --timeout 60
+
+  bus-tests:
+    name: Protobuf generation and Zenoh integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install schema compiler and bus dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler libprotobuf-dev
+          python -m pip install -e "./host[bus,codegen]" -e "./server[bus,test]"
+
+      - name: Generate Python and C++ contracts
+        run: |
+          python tools/generate_proto.py --cpp-out "$RUNNER_TEMP/redbot-proto"
+          git diff --exit-code -- host/src/redbot/v1/robot_pb2.py
+          c++ -std=c++17 -I"$RUNNER_TEMP/redbot-proto" -c "$RUNNER_TEMP/redbot-proto/redbot/v1/robot.pb.cc" -o "$RUNNER_TEMP/robot.pb.o"
+
+      - name: Test agent, bridge, router recovery and WebSockets
+        run: |
+          python -m unittest discover -s host/tests -v
+          python -m unittest discover -s server/tests -v

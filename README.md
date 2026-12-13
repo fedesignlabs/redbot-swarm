@@ -43,6 +43,15 @@ final-product hardware plan is in [docs/HARDWARE_PLAN.md](docs/HARDWARE_PLAN.md)
 See [docs/adr/](docs/adr/README.md) for architecture decisions and their
 rationale.
 
+## Optional Zenoh / Protobuf bus
+
+The Stage 1B messaging foundation is opt-in: state, capabilities and LED targets
+use Zenoh with versioned Protobuf contracts, while tasks retain HTTP and local
+persistence. The dashboard supports authenticated WebSocket snapshots with HTTP
+polling fallback. Existing HTTP deployments remain supported.
+See [deployment, acceptance and rollback](docs/BUS.md) before enabling the bus.
+No Pico reflash or UART baud-rate change is required.
+
 ## Develop
 
 The [CI workflow](.github/workflows/ci.yml) runs the host, server, and firmware
