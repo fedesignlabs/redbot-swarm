@@ -52,6 +52,10 @@ polling fallback. Existing HTTP deployments remain supported.
 See [deployment, acceptance and rollback](docs/BUS.md) before enabling the bus.
 No Pico reflash or UART baud-rate change is required.
 
+For reboot-safe operation, the bus guide also includes an opt-in
+[supervised SSH tunnel](docs/BUS.md#supervised-tunnel-on-the-zero) with a dedicated
+forwarding key, systemd retries and agent startup ordering.
+
 ## Develop
 
 The [CI workflow](.github/workflows/ci.yml) runs the host, server, and firmware
