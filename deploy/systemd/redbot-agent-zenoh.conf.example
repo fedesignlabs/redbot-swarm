@@ -1,0 +1,8 @@
+[Unit]
+Wants=redbot-zenoh-tunnel@pfarkas.service
+After=redbot-zenoh-tunnel@pfarkas.service
+StartLimitIntervalSec=0
+
+[Service]
+Restart=on-failure
+RestartSec=5

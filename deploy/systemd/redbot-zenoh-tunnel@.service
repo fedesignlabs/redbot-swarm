@@ -1,0 +1,21 @@
+[Unit]
+Description=RedBot Zenoh SSH tunnel for %i
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=%i
+ExecStart=/usr/bin/ssh -N -T -F /etc/redbot-swarm/zenoh-ssh-%i.conf redbot-zenoh-router
+Restart=always
+RestartSec=5
+TimeoutStopSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

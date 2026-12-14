@@ -16,8 +16,9 @@ Keep the existing binary UART configuration and baud rate.
 
 - Python 3.11 or later on both server and Zero.
 - The optional `eclipse-zenoh` native package must support the Zero's architecture.
-  The original ARMv6 Zero W may not have a supported wheel. Prefer the Zero 2 W
-  with a supported OS; verify installation before changing the service.
+  Version 1.10.2 publishes a `linux_armv6l` wheel for the original Zero W, but
+  verify installation on your OS before changing the service. The Zero 2 W
+  remains the preferred host.
 - A compatible Zenoh 1.x router, `zenohd`, on the server. Integration was tested
   with the Python Zenoh 1.10.2 router.
 - For different machines, authenticated SSH access from the Zero to the server.
@@ -104,8 +105,143 @@ The agent reports that the Zenoh/Protobuf bus is enabled. Missing dependencies,
 invalid TOML or an unavailable router at startup fail explicitly; there is no
 silent fallback to HTTP state/LED control. After a successful connection, Zenoh
 reconnects automatically. Repeated state/capability publication and desired-LED
-queries restore state after router, server or agent restarts. A lost SSH tunnel
-must itself be restarted; supervise it separately for unattended operation.
+queries restore state after router, server or agent restarts. The manual tunnel
+does not restart itself. For unattended operation, use the opt-in service below.
+
+## Supervised tunnel on the Zero
+
+These steps target a Linux Zero and Linux server, such as the RPi 4. They do not
+change HTTP defaults, robot TOML, UART mode or Pico firmware. Run the Zero-side
+steps as the existing agent's Linux service user. Check it with
+`systemctl show redbot-agent.service --property=User`; the commands below use
+`ROBOT_USER=$(id -un)` and **that account must match**.
+
+### Dedicated authentication
+
+The service cannot answer a password or key-passphrase prompt. Use a new,
+dedicated Zero-side key without a passphrase, protected by filesystem permissions
+and server-side key restrictions. Do not remove passphrases from your existing
+PC login keys, copy private keys between machines, or reuse a general-purpose
+unencrypted login key.
+
+On the Zero, choose another filename if this key already exists:
+
+```bash
+mkdir -p ~/.ssh
+chmod 700 ~/.ssh
+ssh-keygen -t ed25519 -f ~/.ssh/redbot_zenoh_tunnel -N '' -C redbot-zenoh-tunnel
+chmod 600 ~/.ssh/redbot_zenoh_tunnel
+```
+
+First connect interactively to the server using your existing authentication.
+Verify any new host-key fingerprint through a trusted channel before accepting
+it. This populates the Zero user's `~/.ssh/known_hosts`.
+
+Append the dedicated **public** key with restrictions to the server account.
+Replace the server user/host below; it may differ from the Zero's service user:
+
+```bash
+{
+  printf '%s ' 'restrict,port-forwarding,permitopen="127.0.0.1:7447",command="/bin/false"'
+  cat ~/.ssh/redbot_zenoh_tunnel.pub
+} | ssh server-user@server-host \
+  'umask 077; mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys'
+```
+
+These key options disable shell commands, PTY, agent and X11 forwarding, and
+restrict local-forward destinations to the router. `port-forwarding` also enables
+remote forwarding; deployments requiring a local-forward-only policy should use
+a dedicated server account with `AllowTcpForwarding local` in its SSH server
+configuration. The router still listens only on server loopback.
+
+### Install the opt-in configuration
+
+From the Zero checkout, back up any existing files with these names before
+installing; do not overwrite customized configuration:
+
+```bash
+ROBOT_USER=$(id -un)
+sudo install -m 0644 config/zenoh-ssh.example.conf \
+  "/etc/redbot-swarm/zenoh-ssh-${ROBOT_USER}.conf"
+sudo nano "/etc/redbot-swarm/zenoh-ssh-${ROBOT_USER}.conf"
+```
+
+Set `HostName` to the server address and `User` to its login account. Keep
+`IdentityFile` pointing to the dedicated key. The SSH process runs as
+`ROBOT_USER`, so `~` refers to that user's home. The config's local port must match
+the robot TOML endpoint. Preserve `BatchMode`, `IdentityAgent none`,
+`StrictHostKeyChecking yes` and the loopback bind.
+
+Close the old manual tunnel with Ctrl+C before testing the new one:
+
+```bash
+ssh -N -T -F "/etc/redbot-swarm/zenoh-ssh-${ROBOT_USER}.conf" redbot-zenoh-router
+```
+
+It must stay connected without asking for credentials. In a second Zero terminal,
+run the agent environment's `open_bus("tcp/127.0.0.1:7447")` connectivity check.
+Fix authentication/host-key/port errors before enabling the service. Then close
+this test tunnel with Ctrl+C.
+
+Install the template and agent drop-in:
+
+```bash
+ROBOT_USER=$(id -un)
+sudo install -m 0644 deploy/systemd/redbot-zenoh-tunnel@.service \
+  /etc/systemd/system/redbot-zenoh-tunnel@.service
+sudo install -d -m 0755 /etc/systemd/system/redbot-agent.service.d
+sed "s/@pfarkas.service/@${ROBOT_USER}.service/g" \
+  deploy/systemd/redbot-agent-zenoh.conf.example |
+  sudo tee /etc/systemd/system/redbot-agent.service.d/50-zenoh-tunnel.conf >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl enable --now "redbot-zenoh-tunnel@${ROBOT_USER}.service"
+sudo systemctl restart redbot-agent.service
+systemctl is-active "redbot-zenoh-tunnel@${ROBOT_USER}.service" redbot-agent.service
+```
+
+This is a system service, not a user service: no login session, SSH agent or
+`loginctl enable-linger` is required. It retries after every SSH exit with a
+five-second delay, including initial server unavailability. Server-alive probes
+run every 15 seconds with three unanswered probes allowed; an unresponsive
+connection is then closed and restarted. The connection timeout is ten seconds.
+Authentication, host-key and port-bind errors appear in the journal rather than
+falling back to another identity or transport:
+
+```bash
+sudo journalctl -u "redbot-zenoh-tunnel@${ROBOT_USER}.service" \
+  -u redbot-agent.service -n 60 --no-pager
+```
+
+The agent drop-in uses `Wants` rather than `Requires`, so a tunnel restart does
+not stop UART servicing or retained task handling. Ordering starts the tunnel
+process first, but is not a readiness guarantee. If initial bus connection
+fails, the agent retries through its systemd restart policy until the tunnel
+is ready. Existing agents running through a later outage use Zenoh reconnection.
+
+### Supervised-tunnel acceptance and rollback
+
+Reboot the Zero without opening an SSH tunnel manually. Both services should
+be active and telemetry/LED targets should recover. Restart the tunnel service,
+temporarily disconnect the network, and restart the server/router independently.
+Check recovery, saved LED targets and existing HTTP tasks each time. A wrong
+host key or unavailable private key must prevent connection and produce a clear
+journal error.
+
+To return to a manual tunnel, move only this feature's agent drop-in out of the
+`.conf` suffix, preserving it and other drop-ins:
+
+```bash
+ROBOT_USER=$(id -un)
+sudo mv -i /etc/systemd/system/redbot-agent.service.d/50-zenoh-tunnel.conf \
+  /etc/systemd/system/redbot-agent.service.d/50-zenoh-tunnel.conf.disabled
+sudo systemctl daemon-reload
+sudo systemctl disable --now "redbot-zenoh-tunnel@${ROBOT_USER}.service"
+```
+
+Start the original manual tunnel in another terminal, then restart the agent.
+Keep the robot TOML and bus setting unless also rolling back the bus itself.
+The disabled unit/config/key may remain; remove only the dedicated public-key
+entry on the server if retiring this access, never the entire `authorized_keys`.
 
 ## Acceptance before PR
 
@@ -167,3 +303,17 @@ CI checks Python regeneration, generates/compiles C++, and exercises a real
 in-process Zenoh router, telemetry, capabilities, LED restoration, router restart
 and authenticated WebSockets. The router tests skip without the optional bus
 dependencies; the dedicated CI bus job installs them.
+
+The separate Linux tunnel CI job uses an isolated SSH daemon and a runtime-only
+systemd unit derived from the production template. It checks boot-time connection
+retries, rejection of an unknown host key, real TCP forwarding after verified
+trust, and restart after connection loss. To run on a Linux test machine with
+OpenSSH server installed and systemd running:
+
+```bash
+sudo python3 tools/test_zenoh_tunnel.py
+```
+
+The test uses temporary keys and files under `/run`, a loopback SSH port and a
+unique unit name. It does not alter production units or authorized keys, and
+cleans up its runtime unit and test processes.
