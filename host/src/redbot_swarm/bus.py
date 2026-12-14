@@ -7,14 +7,16 @@ from google.protobuf.json_format import MessageToDict
 from google.protobuf.message import DecodeError
 import zenoh
 
+from redbot.v1.robot_pb2 import BenchSnapshot as BenchSnapshotMessage
 from redbot.v1.robot_pb2 import LedCommand, RobotInfo, RobotState
 from redbot_swarm.models import LedLevels
 from redbot_swarm.robot_config import RobotConfig, validate_bus_endpoint
+from redbot_swarm.uart import BenchSnapshot
 
 LOGGER = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 MAX_MESSAGE_BYTES = 65536
-BusMessage = TypeVar("BusMessage", RobotInfo, RobotState, LedCommand)
+BusMessage = TypeVar("BusMessage", RobotInfo, RobotState, LedCommand, BenchSnapshotMessage)
 
 
 def open_bus(endpoint: str) -> zenoh.Session:
@@ -39,7 +41,7 @@ def robot_key(robot_id: str, suffix: str) -> str:
 
 
 def validate_message(
-    message: RobotInfo | RobotState | LedCommand, robot_id: str
+    message: RobotInfo | RobotState | LedCommand | BenchSnapshotMessage, robot_id: str
 ) -> None:
     if message.schema_version != SCHEMA_VERSION or message.robot_id != robot_id:
         raise ValueError("bus schema version or robot identity mismatch")
@@ -169,12 +171,40 @@ class AgentBus:
         )
 
     def poll_led_levels(self) -> LedLevels | None:
+        self.request_led_levels()
+        return self.take_led_levels()
+
+    def request_led_levels(self) -> None:
         self._session.get(
             robot_key(self.config.robot_id, "cmd/leds"),
             self._receive_reply,
             timeout=1.0,
         )
-        return self.take_led_levels()
+
+    def publish_snapshot(self, snapshot: BenchSnapshot) -> None:
+        message = BenchSnapshotMessage(
+            schema_version=SCHEMA_VERSION,
+            robot_id=self.config.robot_id,
+            boot_id=snapshot.boot_id,
+            snapshot_index=snapshot.snapshot_index,
+            uptime_ms=snapshot.uptime_ms,
+            front_bumper_pressed=snapshot.front_bumper_pressed,
+            rear_bumper_pressed=snapshot.rear_bumper_pressed,
+            button_pressed=snapshot.button_pressed,
+            button_count=snapshot.button_count,
+            range_status=snapshot.range_status,
+        )
+        if snapshot.range_age_ms is not None:
+            message.range_age_ms = snapshot.range_age_ms
+        if snapshot.range_mm is not None:
+            message.range_mm = snapshot.range_mm
+        self._session.put(
+            robot_key(self.config.robot_id, "telemetry/bench"),
+            message.SerializeToString(),
+            encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
+            congestion_control=zenoh.CongestionControl.DROP,
+            express=True,
+        )
 
     def take_led_levels(self) -> LedLevels | None:
         try:

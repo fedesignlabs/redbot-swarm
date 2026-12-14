@@ -1,5 +1,6 @@
 import io
 import math
+import struct
 import sys
 import types
 import unittest
@@ -12,6 +13,7 @@ from redbot_swarm.uart import (
     PicoUartLink,
     UARTError,
     UartFrameReader,
+    decode_snapshot,
     encode_led_levels,
     encode_wheel_targets,
     parse_button_state_frame,
@@ -108,6 +110,54 @@ class WheelTargetFrameTests(unittest.TestCase):
 
 
 class PicoUartLinkTests(unittest.TestCase):
+    def test_decodes_snapshot_freshness_and_rejects_bad_fields(self) -> None:
+        def packet(age: int, status: int = 0, inputs: int = 5, seq: int = 3):
+            payload = struct.pack("<IBBHIQIH", 1200, inputs, status, 234, age, 42, 259, 8)
+            return UartPacket(0x87, seq, payload)
+
+        snapshot = decode_snapshot(packet(47))
+        self.assertEqual(snapshot.snapshot_index, 259)
+        self.assertEqual(snapshot.boot_id, 42)
+        self.assertTrue(snapshot.front_bumper_pressed)
+        self.assertFalse(snapshot.rear_bumper_pressed)
+        self.assertTrue(snapshot.button_pressed)
+        self.assertEqual(snapshot.button_count, 8)
+        self.assertEqual((snapshot.range_status, snapshot.range_mm, snapshot.range_age_ms),
+                         ("ok", 234, 47))
+        initial = decode_snapshot(packet(0xFFFFFFFF, status=1))
+        self.assertEqual((initial.range_status, initial.range_mm, initial.range_age_ms),
+                         ("unknown", None, None))
+        for invalid in (packet(1, inputs=8), packet(1, seq=4), packet(1, status=3),
+                        UartPacket(0x87, 0, b"short")):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                decode_snapshot(invalid)
+
+    def test_dispatches_snapshots_without_changing_legacy_frames(self) -> None:
+        class FakeSerialPort:
+            def __init__(self, **kwargs) -> None:
+                self.incoming = (
+                    encode_packet(UartPacket(0x84, 0, b"\x02\x01\x03\x00\x01\x00\x00"))
+                    + encode_packet(UartPacket(
+                        0x87, 3, struct.pack("<IBBHIQIH", 1200, 5, 0, 234, 47, 42, 259, 8)
+                    ))
+                )
+
+            def read(self, size: int) -> bytes:
+                result, self.incoming = self.incoming[:size], self.incoming[size:]
+                return result
+
+        serial_module = types.SimpleNamespace(
+            Serial=FakeSerialPort, SerialException=OSError,
+            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+        )
+        snapshots = []
+        with patch.dict(sys.modules, {"serial": serial_module}):
+            link = PicoUartLink("/dev/ttyTEST", protocol="binary")
+            link.set_snapshot_handler(snapshots.append)
+            self.assertEqual(link.read_frames(), ["B,1", "C,0,1"])
+        self.assertEqual(len(snapshots), 1)
+        self.assertEqual(snapshots[0].range_age_ms, 47)
+
     def test_sends_commands_and_receives_sensor_telemetry(self) -> None:
         class FakeSerialPort:
             def __init__(self, **kwargs) -> None:
