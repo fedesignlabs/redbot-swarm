@@ -12,6 +12,8 @@ dependencies = []
 [project.optional-dependencies]
 uart = ["pyserial>=3.5"]
 pi = ["gpiozero>=2.0", "lgpio>=0.2.2.0"]
+bus = ["eclipse-zenoh>=1.7,<2", "protobuf>=6.33.5,<7"]
+codegen = ["grpcio-tools==1.81.0"]
 
 [project.scripts]
 redbot-agent = "redbot_swarm.agent:main"

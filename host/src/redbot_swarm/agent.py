@@ -7,9 +7,9 @@ import sqlite3
 import sys
 import time
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
@@ -18,6 +18,7 @@ from redbot_swarm.buzzer import BuzzerError, GpioBuzzer
 from redbot_swarm.models import LedLevels, TwistCommand, WheelTargets
 from redbot_swarm.motion.kinematics import differential_drive_targets
 from redbot_swarm.remote.keys import velocity_command_key
+from redbot_swarm.robot_config import RobotConfig
 from redbot_swarm.uart import (
     PicoUartLink,
     UARTError,
@@ -25,6 +26,9 @@ from redbot_swarm.uart import (
     parse_bumper_frame,
     parse_range_frame,
 )
+
+if TYPE_CHECKING:
+    from redbot_swarm.bus import AgentBus
 
 UART_SERVICE_INTERVAL_SECONDS = 0.02
 UART_TARGET_INTERVAL_SECONDS = 0.1
@@ -271,6 +275,7 @@ class ZeroAgent:
         test_wheel_targets: WheelTargets | None = None,
         uart_test_duration_seconds: float = 5.0,
         buzzer: GpioBuzzer | None = None,
+        bus: "AgentBus | None" = None,
     ) -> None:
         self.server_url = server_url.rstrip("/")
         self.robot_id = robot_id
@@ -290,6 +295,7 @@ class ZeroAgent:
             )
         self.uart_link = uart_link
         self.buzzer = buzzer
+        self.bus = bus
         self._button_state_received_at: float | None = None
         self._bumper_state_received_at: float | None = None
         self._front_bumper_pressed: bool | None = None
@@ -386,21 +392,30 @@ class ZeroAgent:
                 ),
                 "front_range_status": range_status,
             }
-        self._call(
-            f"/api/robots/{self.robot_id}/state",
-            method="POST",
-            body={
-                "mode": "task_accepted" if task_id is not None else "idle",
-                "motion": {"status": "unknown"},
-                "health": {"status": "unknown"},
-                "sensors": sensors,
-                "active_task_id": task_id,
-            },
-        )
+        report = {
+            "mode": "task_accepted" if task_id is not None else "idle",
+            "motion": {"status": "unknown"},
+            "health": {"status": "unknown"},
+            "sensors": sensors,
+            "active_task_id": task_id,
+        }
+        if self.bus is not None:
+            self.bus.report_state(report)
+        else:
+            self._call(
+                f"/api/robots/{self.robot_id}/state",
+                method="POST",
+                body=report,
+            )
 
     def _service_uart(self, now: float) -> None:
         if self.uart_link is None:
             return
+
+        if self.bus is not None:
+            levels = self.bus.take_led_levels()
+            if levels is not None:
+                self.uart_link.send_led_levels(levels)
 
         for frame in self.uart_link.read_frames():
             if frame.startswith("B,"):
@@ -497,6 +512,12 @@ class ZeroAgent:
         if self.uart_link is None:
             return
 
+        if self.bus is not None:
+            levels = self.bus.poll_led_levels()
+            if levels is not None:
+                self.uart_link.send_led_levels(levels)
+            return
+
         response = self._call(f"/api/robots/{self.robot_id}/leds")
         if "levels" not in response:
             raise AgentServerError("LED poll response is missing the levels field")
@@ -530,15 +551,21 @@ class ZeroAgent:
 
     def step(self) -> None:
         self._service_uart(time.monotonic())
-        if self.active_task is None:
+        if self.bus is not None:
+            self._poll_led_levels()
             self._report_state()
+        if self.active_task is None:
+            if self.bus is None:
+                self._report_state()
             self._poll_for_task()
 
         if self.active_task is not None:
             if self.needs_acknowledgement:
                 self._acknowledge_active_task()
-            self._report_state()
-        self._poll_led_levels()
+            if self.bus is None:
+                self._report_state()
+        if self.bus is None:
+            self._poll_led_levels()
 
     def _set_connection(self, connected: bool, detail: str = "") -> None:
         if not connected and self.active_task is not None:
@@ -564,6 +591,11 @@ class ZeroAgent:
         )
         if self.uart_link is not None:
             print("Pico UART enabled; agent is the serial-port owner.", flush=True)
+        if self.bus is not None:
+            print(
+                "Zenoh state/info/LED transport enabled; tasks still use HTTP.",
+                flush=True,
+            )
         if self.test_wheel_targets is not None:
             deadline = self._uart_test_deadline
             if deadline is None:
@@ -649,6 +681,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--server-url", default=os.environ.get("REDBOT_SERVER_URL"))
     parser.add_argument("--robot-id", default=os.environ.get("REDBOT_ROBOT_ID"))
+    parser.add_argument(
+        "--robot-config", type=Path, default=os.environ.get("REDBOT_ROBOT_CONFIG"),
+        help="robot.toml enables Zenoh state/info/LED transport; tasks remain HTTP",
+    )
     parser.add_argument("--interval", type=_positive_float, default=1.0)
     parser.add_argument("--state-file", type=Path)
     parser.add_argument(
@@ -686,6 +722,15 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    robot_config = None
+    if args.robot_config is not None:
+        try:
+            robot_config = RobotConfig.load(Path(args.robot_config))
+        except (OSError, ValueError) as exc:
+            parser.error(f"invalid robot configuration: {exc}")
+        if args.robot_id is not None and args.robot_id != robot_config.robot_id:
+            parser.error("robot ID does not match robot configuration")
+        args.robot_id = robot_config.robot_id
     if not args.server_url:
         parser.error("--server-url or REDBOT_SERVER_URL is required")
     if not args.robot_id:
@@ -744,12 +789,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         Path.home() / ".redbot-swarm" / f"{args.robot_id}.sqlite3"
     )
     try:
-        uart_context = (
-            PicoUartLink(args.serial_device, protocol=args.uart_protocol)
-            if args.serial_device
-            else nullcontext()
-        )
-        with uart_context as uart_link:
+        with ExitStack() as stack:
+            bus = None
+            if robot_config is not None:
+                try:
+                    from redbot_swarm.bus import AgentBus
+                    import zenoh
+                except ImportError as exc:
+                    raise AgentError("Zenoh requires the host [bus] extra") from exc
+                try:
+                    bus = stack.enter_context(AgentBus(robot_config))
+                except zenoh.ZError as exc:
+                    raise AgentError(f"could not open Zenoh bus: {exc}") from exc
+            uart_link = stack.enter_context(
+                PicoUartLink(args.serial_device, protocol=args.uart_protocol)
+                if args.serial_device else nullcontext()
+            )
             buzzer_context = (
                 GpioBuzzer(args.buzzer_gpio)
                 if args.serial_device and not args.disable_buzzer
@@ -766,6 +821,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     test_wheel_targets=test_wheel_targets,
                     uart_test_duration_seconds=args.duration_seconds or 5.0,
                     buzzer=buzzer,
+                    bus=bus,
                 )
                 agent.run()
     except KeyboardInterrupt:

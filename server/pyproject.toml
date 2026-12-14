@@ -15,6 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["httpx2>=2.0"]
+bus = ["redbot-swarm-host[bus]", "websockets>=14"]
 
 [project.scripts]
 redbot-server = "redbot_swarm_server.cli:main"

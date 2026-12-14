@@ -1,9 +1,13 @@
+import asyncio
+from contextlib import asynccontextmanager
 import hmac
+import json
 import os
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import HTMLResponse
 from redbot_swarm.remote.keys import velocity_command_key
 
@@ -57,6 +61,7 @@ def create_app(
     *,
     stale_after_seconds: float = DEFAULT_STALE_AFTER_SECONDS,
     auth_token: str | None = None,
+    zenoh_endpoint: str | None = None,
 ) -> FastAPI:
     if stale_after_seconds < 0:
         raise ValueError("stale_after_seconds must be zero or greater")
@@ -72,13 +77,30 @@ def create_app(
         "server/data/redbot_server.sqlite3",
     )
     store = ServerStore(selected_database_path)
+    endpoint = zenoh_endpoint or os.environ.get("REDBOT_ZENOH_ENDPOINT")
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.bus = None
+        if endpoint:
+            from redbot_swarm_server.bus import ServerBus
+
+            app.state.bus = await asyncio.to_thread(ServerBus, store, endpoint)
+        try:
+            yield
+        finally:
+            if app.state.bus is not None:
+                await asyncio.to_thread(app.state.bus.close)
+
     app = FastAPI(
         title="RedBot Swarm Server MVP",
         docs_url=None if configured_token else "/docs",
         redoc_url=None if configured_token else "/redoc",
         openapi_url=None if configured_token else "/openapi.json",
+        lifespan=lifespan,
     )
     app.state.store = store
+    app.state.bus = None
     require_auth = _auth_dependency(configured_token)
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
@@ -97,6 +119,49 @@ def create_app(
     def list_robots() -> list[dict[str, Any]]:
         return store.list_robots(stale_after_seconds)
 
+    @app.websocket("/api/robots/live")
+    async def live_robots(websocket: WebSocket) -> None:
+        origin = websocket.headers.get("origin")
+        if origin is not None and urlparse(origin).netloc != websocket.headers.get("host"):
+            await websocket.close(code=1008)
+            return
+        await websocket.accept()
+        try:
+            credentials = await asyncio.wait_for(websocket.receive_json(), timeout=5.0)
+            token = credentials.get("token") if isinstance(credentials, dict) else None
+            if configured_token and (
+                not isinstance(token, str)
+                or not hmac.compare_digest(token.encode(), configured_token.encode())
+            ):
+                await websocket.close(code=1008)
+                return
+            previous = None
+            while True:
+                robots = await asyncio.to_thread(store.list_robots, stale_after_seconds)
+                encoded = json.dumps(robots, allow_nan=False)
+                if encoded != previous:
+                    await websocket.send_text(encoded)
+                    previous = encoded
+                try:
+                    await asyncio.wait_for(websocket.receive_text(), timeout=1.0)
+                except TimeoutError:
+                    continue
+        except (WebSocketDisconnect, TimeoutError):
+            return
+        except (ValueError, json.JSONDecodeError):
+            await websocket.close(code=1008)
+
+    @app.get(
+        "/api/robots/{robot_id}/info",
+        dependencies=[Depends(require_auth)],
+    )
+    def robot_info(robot_id: str) -> dict[str, Any]:
+        _validate_robot_id(robot_id)
+        info = store.get_robot_info(robot_id)
+        if info is None:
+            raise HTTPException(status_code=404, detail="robot info not received")
+        return info
+
     @app.get(
         "/api/robots/{robot_id}/leds",
         response_model=LedLevelsResponse,
@@ -113,9 +178,18 @@ def create_app(
     )
     def set_led_levels(robot_id: str, levels: LedLevels) -> dict[str, Any]:
         _validate_robot_id(robot_id)
-        return {
-            "levels": store.set_led_levels(robot_id, levels.model_dump()),
-        }
+        saved = store.set_led_levels(robot_id, levels.model_dump())
+        if app.state.bus is not None:
+            import zenoh
+
+            try:
+                app.state.bus.set_led_levels(robot_id, saved)
+            except zenoh.ZError as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail="LED target saved but bus publication failed; agent will retry",
+                ) from exc
+        return {"levels": saved}
 
     @app.post(
         "/api/robots/{robot_id}/state",

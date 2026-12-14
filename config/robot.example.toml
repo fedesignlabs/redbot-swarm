@@ -1,0 +1,6 @@
+robot_id = "robot-01"
+capabilities = ["leds", "button", "bumpers", "front_range"]
+
+[zenoh]
+# Loopback router, or local end of an authenticated SSH tunnel.
+endpoint = "tcp/127.0.0.1:7447"

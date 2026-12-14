@@ -108,12 +108,41 @@ class ServerStore:
                     levels_json TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS robot_info (
+                    robot_id TEXT PRIMARY KEY,
+                    capabilities_json TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS tasks_by_robot_created
                     ON tasks(robot_id, created_at DESC);
                 CREATE INDEX IF NOT EXISTS queued_tasks_by_robot
                     ON tasks(robot_id, status, created_at);
                 """
             )
+
+    def set_robot_info(self, robot_id: str, capabilities: list[str]) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO robot_info (robot_id, capabilities_json) VALUES (?, ?)
+                ON CONFLICT(robot_id) DO UPDATE SET
+                    capabilities_json = excluded.capabilities_json
+                """,
+                (robot_id, _encode_json(capabilities)),
+            )
+
+    def get_robot_info(self, robot_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT capabilities_json FROM robot_info WHERE robot_id = ?",
+                (robot_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "robot_id": robot_id,
+            "capabilities": _decode_json(row["capabilities_json"]),
+        }
 
     def report_state(self, robot_id: str, report: dict[str, Any]) -> str:
         timestamp = utc_now().isoformat()
