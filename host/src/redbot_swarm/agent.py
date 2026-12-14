@@ -6,15 +6,16 @@ import os
 import sqlite3
 import sys
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from redbot_swarm.buzzer import BuzzerError, GpioBuzzer
+from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
 from redbot_swarm.models import LedLevels, TwistCommand, WheelTargets
 from redbot_swarm.motion.kinematics import differential_drive_targets
 from redbot_swarm.remote.keys import velocity_command_key
@@ -36,6 +37,7 @@ BUTTON_STATE_STALE_AFTER_SECONDS = 1.0
 BUMPER_STATE_STALE_AFTER_SECONDS = 1.0
 RANGE_STATE_STALE_AFTER_SECONDS = 1.0
 DEFAULT_BUZZER_GPIO = 17
+T = TypeVar("T")
 
 
 class AgentError(Exception):
@@ -266,9 +268,9 @@ class AgentStateStore:
 class ZeroAgent:
     def __init__(
         self,
-        server_url: str,
+        server_url: str | None,
         robot_id: str,
-        token: str,
+        token: str | None,
         state_store: AgentStateStore,
         interval_seconds: float,
         uart_link: PicoUartLink | None = None,
@@ -277,7 +279,9 @@ class ZeroAgent:
         buzzer: GpioBuzzer | None = None,
         bus: "AgentBus | None" = None,
     ) -> None:
-        self.server_url = server_url.rstrip("/")
+        if bus is None and (not server_url or token is None):
+            raise AgentStateError("HTTP mode requires a server URL and token")
+        self.server_url = server_url.rstrip("/") if server_url else None
         self.robot_id = robot_id
         self.token = token
         self.state_store = state_store
@@ -323,6 +327,8 @@ class ZeroAgent:
         method: str = "GET",
         body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if self.server_url is None or self.token is None:
+            raise AgentStateError("HTTP transport is not configured")
         return _request_json(
             self.server_url,
             path,
@@ -330,6 +336,14 @@ class ZeroAgent:
             method=method,
             body=body,
         )
+
+    def _bus_request(self, operation: Callable[[], T]) -> T:
+        try:
+            return operation()
+        except BusUnavailableError as exc:
+            raise AgentUnavailableError(str(exc)) from exc
+        except BusRejectedError as exc:
+            raise AgentServerError(str(exc)) from exc
 
     def _report_state(self) -> None:
         task_id = (
@@ -490,18 +504,25 @@ class ZeroAgent:
         if self.active_task is None:
             return
         task_id = self.active_task["task_id"]
-        response = self._call(
-            (
-                f"/api/robots/{self.robot_id}/tasks/"
-                f"{task_id}/status"
-            ),
-            method="POST",
-            body={
-                "status": "accepted",
-                "progress": 0.0,
-                "message": "accepted and retained locally; execution is not enabled",
-            },
-        )
+        message = "accepted and retained locally; execution is not enabled"
+        if self.bus is not None:
+            bus = self.bus
+            response = self._bus_request(
+                lambda: bus.update_task_status(task_id, "accepted", 0.0, message)
+            )
+        else:
+            response = self._call(
+                (
+                    f"/api/robots/{self.robot_id}/tasks/"
+                    f"{task_id}/status"
+                ),
+                method="POST",
+                body={
+                    "status": "accepted",
+                    "progress": 0.0,
+                    "message": message,
+                },
+            )
         if response.get("task_id") != task_id or response.get("status") != "accepted":
             raise AgentServerError("server did not confirm task acceptance")
         self.state_store.save_active_task(response)
@@ -534,10 +555,13 @@ class ZeroAgent:
         self.uart_link.send_led_levels(levels)
 
     def _poll_for_task(self) -> None:
-        response = self._call(f"/api/robots/{self.robot_id}/tasks/next")
-        if "task" not in response:
-            raise AgentServerError("task poll response is missing the task field")
-        task = response["task"]
+        if self.bus is not None:
+            task = self._bus_request(self.bus.next_task)
+        else:
+            response = self._call(f"/api/robots/{self.robot_id}/tasks/next")
+            if "task" not in response:
+                raise AgentServerError("task poll response is missing the task field")
+            task = response["task"]
         if task is None:
             return
         if not isinstance(task, dict):
@@ -584,18 +608,21 @@ class ZeroAgent:
             )
 
     def run(self) -> None:
-        print(
-            f"RedBot agent {self.robot_id} reporting to {self.server_url}; "
-            "task execution is disabled.",
-            flush=True,
-        )
-        if self.uart_link is not None:
-            print("Pico UART enabled; agent is the serial-port owner.", flush=True)
         if self.bus is not None:
             print(
-                "Zenoh state/info/LED transport enabled; tasks still use HTTP.",
+                f"RedBot agent {self.robot_id} using the Zenoh/Protobuf transport "
+                "for state, LEDs and tasks; HTTP is not used. "
+                "Task execution is disabled.",
                 flush=True,
             )
+        else:
+            print(
+                f"RedBot agent {self.robot_id} reporting to {self.server_url}; "
+                "task execution is disabled.",
+                flush=True,
+            )
+        if self.uart_link is not None:
+            print("Pico UART enabled; agent is the serial-port owner.", flush=True)
         if self.test_wheel_targets is not None:
             deadline = self._uart_test_deadline
             if deadline is None:
@@ -683,7 +710,10 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--robot-id", default=os.environ.get("REDBOT_ROBOT_ID"))
     parser.add_argument(
         "--robot-config", type=Path, default=os.environ.get("REDBOT_ROBOT_CONFIG"),
-        help="robot.toml enables Zenoh state/info/LED transport; tasks remain HTTP",
+        help=(
+            "robot.toml enables the Zenoh/Protobuf transport for state, LEDs and "
+            "tasks; no HTTP server URL or token is used"
+        ),
     )
     parser.add_argument("--interval", type=_positive_float, default=1.0)
     parser.add_argument("--state-file", type=Path)
@@ -731,13 +761,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.robot_id is not None and args.robot_id != robot_config.robot_id:
             parser.error("robot ID does not match robot configuration")
         args.robot_id = robot_config.robot_id
-    if not args.server_url:
-        parser.error("--server-url or REDBOT_SERVER_URL is required")
+    if robot_config is None:
+        if not args.server_url:
+            parser.error("--server-url or REDBOT_SERVER_URL is required")
+        parsed_url = urlparse(args.server_url)
+        if parsed_url.scheme not in ("http", "https") or parsed_url.hostname is None:
+            parser.error("--server-url must be an HTTP(S) URL with a hostname")
     if not args.robot_id:
         parser.error("--robot-id or REDBOT_ROBOT_ID is required")
-    parsed_url = urlparse(args.server_url)
-    if parsed_url.scheme not in ("http", "https") or parsed_url.hostname is None:
-        parser.error("--server-url must be an HTTP(S) URL with a hostname")
     try:
         velocity_command_key(args.robot_id)
     except ValueError as exc:
@@ -779,11 +810,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         except ValueError as exc:
             parser.error(str(exc))
 
-    token = os.environ.get("REDBOT_AGENT_TOKEN", "").strip()
-    if not _url_is_loopback(args.server_url) and len(token) < 32:
-        parser.error(
-            "REDBOT_AGENT_TOKEN must be at least 32 characters for a non-local server"
-        )
+    token = None
+    if robot_config is None:
+        token = os.environ.get("REDBOT_AGENT_TOKEN", "").strip()
+        if not _url_is_loopback(args.server_url) and len(token) < 32:
+            parser.error(
+                "REDBOT_AGENT_TOKEN must be at least 32 characters for a non-local server"
+            )
 
     state_file = args.state_file or (
         Path.home() / ".redbot-swarm" / f"{args.robot_id}.sqlite3"
@@ -812,7 +845,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             with buzzer_context as buzzer:
                 agent = ZeroAgent(
-                    args.server_url,
+                    args.server_url if robot_config is None else None,
                     args.robot_id,
                     token,
                     AgentStateStore(state_file, args.robot_id),

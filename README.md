@@ -45,9 +45,12 @@ rationale.
 
 ## Optional Zenoh / Protobuf bus
 
-The Stage 1B messaging foundation is opt-in: state, capabilities and LED targets
-use Zenoh with versioned Protobuf contracts, while tasks retain HTTP and local
-persistence. The dashboard supports authenticated WebSocket snapshots with HTTP
+The Stage 1B messaging foundation is opt-in: state, capabilities, LED targets and
+task claim/acknowledgement use Zenoh with versioned Protobuf contracts, while
+the server keeps the durable task database and the agent keeps its local task
+state. A bus-mode agent makes no HTTP calls and needs no `REDBOT_AGENT_TOKEN`;
+the server's bearer token still protects the dashboard and API. The dashboard
+supports authenticated WebSocket snapshots with HTTP
 polling fallback. Existing HTTP deployments remain supported.
 See [deployment, acceptance and rollback](docs/BUS.md) before enabling the bus.
 No Pico reflash or UART baud-rate change is required.

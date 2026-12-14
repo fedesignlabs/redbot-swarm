@@ -6,16 +6,23 @@ from google.protobuf.message import DecodeError
 from pydantic import ValidationError
 import zenoh
 
-from redbot.v1.robot_pb2 import RobotInfo, RobotState
+from redbot.v1.robot_pb2 import (
+    NextTaskReply, RobotInfo, RobotState, TaskStatusUpdate as TaskStatusMessage,
+)
 from redbot_swarm.bus import (
-    decode_message, led_message, open_bus, robot_key, state_report,
+    SCHEMA_VERSION, decode_message, led_message, open_bus, robot_key,
+    state_report, task_message,
 )
 from redbot_swarm.models import LedLevels
 from redbot_swarm.robot_config import validate_capabilities
-from redbot_swarm_server.models import RobotStateReport
-from redbot_swarm_server.store import ServerStore, UnknownActiveTaskError
+from redbot_swarm_server.models import RobotStateReport, TaskStatusUpdate
+from redbot_swarm_server.store import (
+    InvalidTaskTransitionError, ServerStore, TaskNotFoundError,
+    UnknownActiveTaskError,
+)
 
 LOGGER = logging.getLogger(__name__)
+MAX_ERROR_REPLY_CHARACTERS = 256
 
 
 class ServerBus:
@@ -33,6 +40,12 @@ class ServerBus:
             )
             self._leds = self._session.declare_queryable(
                 "swarm/robot/*/cmd/leds", self._reply_leds
+            )
+            self._next_tasks = self._session.declare_queryable(
+                "swarm/robot/*/task/next", self._reply_next_task
+            )
+            self._task_statuses = self._session.declare_queryable(
+                "swarm/robot/*/task/status", self._reply_task_status
             )
         except zenoh.ZError:
             self._session.close()
@@ -99,6 +112,89 @@ class ServerBus:
                 )
         except (ValueError, sqlite3.Error, zenoh.ZError):
             LOGGER.exception("Could not reply to LED bus query")
+
+    def _task_query_robot_id(self, query: zenoh.Query, suffix: str) -> str | None:
+        parts = str(query.key_expr).split("/")
+        if len(parts) != 5:
+            LOGGER.warning("Discarded task query without an exact robot key: %s", query.key_expr)
+            return None
+        try:
+            if str(query.key_expr) != robot_key(parts[2], suffix):
+                raise ValueError("task query must name one robot")
+        except ValueError as exc:
+            LOGGER.warning("Discarded invalid task query %s: %s", query.key_expr, exc)
+            return None
+        return parts[2]
+
+    def _reply_next_task(self, query: zenoh.Query) -> None:
+        with self._callback_lock:
+            if not self._closed:
+                self._send_next_task(query)
+
+    def _send_next_task(self, query: zenoh.Query) -> None:
+        robot_id = self._task_query_robot_id(query, "task/next")
+        if robot_id is None:
+            return
+        try:
+            task = self.store.next_task(robot_id)
+            reply = NextTaskReply(schema_version=SCHEMA_VERSION, robot_id=robot_id)
+            if task is not None:
+                reply.task.CopyFrom(task_message(robot_id, task))
+            query.reply(
+                query.key_expr, reply.SerializeToString(),
+                encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
+            )
+        except (ValueError, sqlite3.Error):
+            LOGGER.exception("Could not reply to task poll for robot %s", robot_id)
+            self._reply_error(query, "server could not retrieve the queued task")
+        except zenoh.ZError:
+            LOGGER.exception("Could not reply to task poll for robot %s", robot_id)
+
+    def _reply_task_status(self, query: zenoh.Query) -> None:
+        with self._callback_lock:
+            if not self._closed:
+                self._send_task_status(query)
+
+    def _send_task_status(self, query: zenoh.Query) -> None:
+        robot_id = self._task_query_robot_id(query, "task/status")
+        if robot_id is None:
+            return
+        try:
+            if query.payload is None:
+                raise ValueError("task status request requires a payload")
+            update = decode_message(
+                TaskStatusMessage, query.payload.to_bytes(), robot_id
+            )
+            validated = TaskStatusUpdate(
+                status=update.status,
+                progress=update.progress if update.HasField("progress") else None,
+                message=update.message if update.HasField("message") else None,
+            )
+            task = self.store.update_task_status(
+                robot_id, update.task_id, validated.status,
+                validated.progress, validated.message,
+            )
+            query.reply(
+                query.key_expr,
+                task_message(robot_id, task).SerializeToString(),
+                encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
+            )
+        except (
+            DecodeError, ValueError, TaskNotFoundError, InvalidTaskTransitionError,
+        ) as exc:
+            LOGGER.warning("Rejected task status from robot %s: %s", robot_id, exc)
+            self._reply_error(query, str(exc) or type(exc).__name__)
+        except sqlite3.Error:
+            LOGGER.exception("Could not persist task status for robot %s", robot_id)
+            self._reply_error(query, "server could not store the task status")
+        except zenoh.ZError:
+            LOGGER.exception("Could not reply to task status for robot %s", robot_id)
+
+    def _reply_error(self, query: zenoh.Query, detail: str) -> None:
+        try:
+            query.reply_err(" ".join(detail.split())[:MAX_ERROR_REPLY_CHARACTERS])
+        except zenoh.ZError:
+            LOGGER.exception("Could not send bus error reply")
 
     def set_led_levels(self, robot_id: str, levels: dict[str, int]) -> None:
         message = led_message(robot_id, LedLevels(**levels))

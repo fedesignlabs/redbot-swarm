@@ -1,17 +1,22 @@
 import io
+import os
 import sqlite3
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from redbot_swarm.agent import (
+    AgentServerError,
+    AgentStateError,
     AgentStateStore,
     AgentUnavailableError,
     ZeroAgent,
     main,
 )
+from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
 from redbot_swarm.models import LedLevels, WheelTargets
 
 
@@ -67,35 +72,96 @@ class ZeroAgentTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
 
-    def test_bus_mode_moves_state_and_leds_off_http_but_preserves_task_poll(self) -> None:
+    def test_bus_mode_uses_no_http_for_state_leds_or_task_poll(self) -> None:
         bus = Mock()
         bus.take_led_levels.return_value = None
         bus.poll_led_levels.return_value = LedLevels(1, 2, 3, 4)
+        bus.next_task.return_value = None
         uart = FakePicoUartLink()
         agent = ZeroAgent(
-            "http://localhost:8000", self.robot_id, "test-token",
+            None, self.robot_id, None,
             AgentStateStore(self.state_path, self.robot_id),
             interval_seconds=1.0, uart_link=uart, bus=bus,
         )
-        with patch.object(agent, "_call", return_value={"task": None}) as http:
+        with patch("redbot_swarm.agent._request_json") as http:
             agent.step()
-        http.assert_called_once_with("/api/robots/robot-01/tasks/next")
+        http.assert_not_called()
+        bus.next_task.assert_called_once_with()
         self.assertEqual(bus.report_state.call_args.args[0]["mode"], "idle")
         self.assertEqual(uart.sent_led_levels, [LedLevels(1, 2, 3, 4)])
 
-    def test_bus_reports_retained_task_even_when_http_acknowledgement_is_unavailable(self) -> None:
+    def test_bus_mode_persists_polled_task_before_acknowledging_it(self) -> None:
+        store = AgentStateStore(self.state_path, self.robot_id)
+        accepted = {**self.task, "status": "accepted"}
+        bus = Mock()
+        bus.next_task.return_value = self.task
+
+        def acknowledge(task_id, status, progress, message):
+            self.assertEqual(store.load_active_task()["task_id"], "task-1")
+            return accepted
+
+        bus.update_task_status.side_effect = acknowledge
+        agent = ZeroAgent(None, self.robot_id, None, store, interval_seconds=1.0, bus=bus)
+        agent.step()
+        self.assertEqual(bus.update_task_status.call_args.args[:3], ("task-1", "accepted", 0.0))
+        self.assertEqual(store.load_active_task(), accepted)
+        self.assertFalse(agent.needs_acknowledgement)
+
+    def test_bus_mode_retains_task_and_reannounces_it_when_server_is_silent(self) -> None:
         store = AgentStateStore(self.state_path, self.robot_id)
         store.save_active_task(self.task)
         bus = Mock()
-        agent = ZeroAgent(
-            "http://localhost:8000", self.robot_id, "test-token", store,
-            interval_seconds=1.0, bus=bus,
-        )
-        with patch.object(agent, "_call", side_effect=AgentUnavailableError("offline")):
-            with self.assertRaises(AgentUnavailableError):
-                agent.step()
+        bus.update_task_status.side_effect = BusUnavailableError("no server answered")
+        agent = ZeroAgent(None, self.robot_id, None, store, interval_seconds=1.0, bus=bus)
+        with self.assertRaises(AgentUnavailableError):
+            agent.step()
         self.assertEqual(bus.report_state.call_args.args[0]["active_task_id"], "task-1")
         self.assertEqual(store.load_active_task()["task_id"], "task-1")
+        self.assertTrue(agent.needs_acknowledgement)
+
+    def test_bus_mode_reports_a_rejected_task_request_as_a_server_error(self) -> None:
+        bus = Mock()
+        bus.next_task.side_effect = BusRejectedError("unknown task")
+        agent = ZeroAgent(
+            None, self.robot_id, None,
+            AgentStateStore(self.state_path, self.robot_id),
+            interval_seconds=1.0, bus=bus,
+        )
+        with self.assertRaises(AgentServerError):
+            agent.step()
+
+    def test_http_mode_requires_a_server_url(self) -> None:
+        with self.assertRaises(AgentStateError):
+            ZeroAgent(
+                None, self.robot_id, "test-token",
+                AgentStateStore(self.state_path, self.robot_id),
+                interval_seconds=1.0,
+            )
+
+    def test_bus_mode_needs_neither_server_url_nor_agent_token(self) -> None:
+        config_path = Path(self.temp_dir.name) / "robot.toml"
+        config_path.write_text(
+            'robot_id = "robot-01"\ncapabilities = ["leds"]\n'
+            '[zenoh]\nendpoint = "tcp/127.0.0.1:7447"\n',
+            encoding="utf-8",
+        )
+        fake_bus = MagicMock()
+        fake_bus.AgentBus.return_value.__enter__.return_value = Mock()
+        fake_bus.AgentBus.return_value.__exit__.return_value = False
+        environment = {"REDBOT_SERVER_URL": "", "REDBOT_AGENT_TOKEN": ""}
+        with (
+            patch.dict(os.environ, environment),
+            patch.dict(sys.modules, {"redbot_swarm.bus": fake_bus, "zenoh": Mock()}),
+            patch("redbot_swarm.agent.ZeroAgent") as agent_class,
+        ):
+            exit_code = main([
+                "--robot-config", str(config_path),
+                "--state-file", str(Path(self.temp_dir.name) / "state.sqlite3"),
+            ])
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(agent_class.call_args.args[0], None)
+        self.assertEqual(agent_class.call_args.args[2], None)
+        agent_class.return_value.run.assert_called_once_with()
 
     def test_existing_state_database_migrates_button_fields(self) -> None:
         with sqlite3.connect(self.state_path) as connection:

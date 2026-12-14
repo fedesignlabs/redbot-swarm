@@ -68,8 +68,9 @@ robot's latest reported state.
 
 An optional [Zenoh / Protobuf bridge](BUS.md) carries state, capability
 announcements and desired LED targets through a loopback-only router and an
-authenticated SSH tunnel. The HTTP path above remains the default, and task
-APIs remain HTTP in either mode. The dashboard supports authenticated WebSocket
+authenticated SSH tunnel. The HTTP path above remains the default; in bus mode
+the Zero also claims and acknowledges tasks over Zenoh and makes no HTTP calls,
+so it needs no bearer token. The dashboard supports authenticated WebSocket
 snapshots with HTTP polling fallback. This does not change Pico firmware or
 UART framing.
 
@@ -251,17 +252,19 @@ than one second. The server stores the latest state, not an event history.
 | Browser | `POST /api/robots/{id}/tasks` | Queue a task | Implemented with a generic task type and parameters |
 | Browser | `PUT /api/robots/{id}/leds` | Set desired brightness for four Pico LEDs | Implemented; agent applies it when polling with UART enabled |
 | Zero agent | `POST /api/robots/{id}/state` | Heartbeat/state report | Implemented; button, bumper, and front-range telemetry included when UART is configured; motion and health remain `unknown` |
-| Zero agent | `GET /api/robots/{id}/tasks/next` | Poll for work | Implemented over outbound HTTP |
+| Zero agent | `GET /api/robots/{id}/tasks/next` | Poll for work | Implemented over outbound HTTP; in bus mode uses Zenoh `swarm/robot/{id}/task/next` |
 | Zero agent | `GET /api/robots/{id}/leds` | Poll desired LED levels | Implemented; sends `L` frames over UART when configured |
-| Zero agent | `POST /api/robots/{id}/tasks/{task_id}/status` | Acknowledge task | Implemented; the agent reports `accepted` only |
+| Zero agent | `POST /api/robots/{id}/tasks/{task_id}/status` | Acknowledge task | Implemented; the agent reports `accepted` only; in bus mode uses Zenoh `swarm/robot/{id}/task/status` |
 | Admin/agent | `GET /healthz` | Liveness check | Bearer-protected when a token is configured |
 | Zero ↔ Pico | Zero GPIO14/TXD pin 8 ↔ Pico GP9/RX pin 12; Pico GP8/TX pin 11 ↔ Zero GPIO15/RXD pin 10 | Open-loop motor targets, independent LED levels, button, bumper, and range telemetry | 3.3 V UART1, 115200 8N1, common ground; motor outputs stop after 800 ms without a valid W frame |
 
 LAN requests use `Authorization: Bearer <token>`. The Zero and PC share the
-MVP token. The API does not yet enforce per-robot roles.
+MVP token in HTTP mode; a bus-mode Zero does not use it. The API does not yet
+enforce per-robot roles.
 
 The Pi's `redbot-agent.service` uses the URL, robot ID, and token from
-`/etc/redbot-swarm/agent.env`. Protect this file from other users. The service
+`/etc/redbot-swarm/agent.env` in HTTP mode; bus mode needs only the robot ID and
+robot TOML. Protect this file from other users. The service
 stores its local task state in `$HOME/.redbot-swarm/<robot-id>.sqlite3`.
 
 ### Task acceptance and reconnect sequence

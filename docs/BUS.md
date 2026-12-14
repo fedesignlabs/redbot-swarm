@@ -1,10 +1,13 @@
 # Optional Zenoh / Protobuf transport
 
 The HTTP agent remains the default. Opting into the bus moves robot state,
-capability announcements and LED targets to versioned Protobuf messages over
-Zenoh. Task claim, acknowledgement and status still use HTTP and the existing
-local task database. The browser receives robot snapshots over an authenticated
-WebSocket, with HTTP polling as a fallback.
+capability announcements, LED targets and task claim/acknowledgement/status to
+versioned Protobuf messages over Zenoh. A bus-mode agent makes **no HTTP calls**
+and needs neither `REDBOT_SERVER_URL` nor `REDBOT_AGENT_TOKEN`; the task
+database stays on the server and the accepted task stays in the agent's local
+database. The browser still creates tasks and receives robot snapshots through
+the server's bearer-protected HTTP API and authenticated WebSocket, with HTTP
+polling as a fallback.
 
 This is the Stage 1B messaging foundation, not completion of Stage 1B hardware
 acceptance. Telemetry still follows the agent's reporting interval; the dashboard
@@ -55,6 +58,14 @@ bearer token does not authenticate Zenoh clients. This setup trusts local users
 on both machines; production deployments with untrusted local users need a
 separately authenticated/authorized Zenoh configuration.
 
+Because a bus-mode agent holds no HTTP token, the dedicated SSH tunnel key is the
+Zero's only credential to the server. Anything that can reach the router can
+read or change any robot's state, LED targets and task status; the key-scoped
+loopback forward limits that to the tunnel's holder, but the key is not
+per-robot. Treat the key like the old shared token, and add Zenoh access control
+with per-robot key expressions before running untrusted code on a robot or
+exposing the router more widely.
+
 ## Zero
 
 Update the checkout and install the extra with the same Python environment that
@@ -92,20 +103,27 @@ Add the **absolute** TOML path to `/etc/redbot-swarm/agent.env`:
 REDBOT_ROBOT_CONFIG=/home/your-user/robot.toml
 ```
 
-Keep `REDBOT_SERVER_URL`, `REDBOT_AGENT_TOKEN`, `REDBOT_UART_PROTOCOL=binary` and
-all existing UART/device settings. HTTP is still needed for tasks, including when
-task execution is disabled. Start the router and tunnel before restarting:
+Keep `REDBOT_UART_PROTOCOL=binary` and all existing UART/device settings. In bus
+mode the agent ignores `REDBOT_SERVER_URL` and `REDBOT_AGENT_TOKEN`, so remove
+`REDBOT_AGENT_TOKEN` from `/etc/redbot-swarm/agent.env` (and rotate the shared
+server token if the Zero's copy should be considered exposed). The
+server keeps `REDBOT_SERVER_TOKEN` for the dashboard and API. Start the router
+and tunnel before restarting:
 
 ```bash
 sudo systemctl restart redbot-agent.service
 sudo journalctl -u redbot-agent.service -n 40 --no-pager
 ```
 
-The agent reports that the Zenoh/Protobuf bus is enabled. Missing dependencies,
+The agent reports that the Zenoh/Protobuf bus is enabled for state, LEDs and
+tasks. Missing dependencies,
 invalid TOML or an unavailable router at startup fail explicitly; there is no
-silent fallback to HTTP state/LED control. After a successful connection, Zenoh
+silent fallback to HTTP state/LED/task control. After a successful connection, Zenoh
 reconnects automatically. Repeated state/capability publication and desired-LED
-queries restore state after router, server or agent restarts. The manual tunnel
+queries restore state after router, server or agent restarts. A task poll or
+acknowledgement that no server answers is reported as "server unavailable" and
+retried each interval; an accepted task is retained locally and re-acknowledged
+after reconnecting. The manual tunnel
 does not restart itself. For unattended operation, use the opt-in service below.
 
 ## Supervised tunnel on the Zero
@@ -223,7 +241,7 @@ is ready. Existing agents running through a later outage use Zenoh reconnection.
 Reboot the Zero without opening an SSH tunnel manually. Both services should
 be active and telemetry/LED targets should recover. Restart the tunnel service,
 temporarily disconnect the network, and restart the server/router independently.
-Check recovery, saved LED targets and existing HTTP tasks each time. A wrong
+Check recovery, saved LED targets and task acknowledgement each time. A wrong
 host key or unavailable private key must prevent connection and produce a clear
 journal error.
 
@@ -259,8 +277,10 @@ entry on the server if retiring this access, never the entire `authorized_keys`.
    desired LED target should remain. Restart the SSH tunnel after testing a
    tunnel loss. Temporary stale/offline dashboard status during an outage is
    expected; no unavailable telemetry is fabricated.
-6. Test an existing task through completion, including an HTTP interruption:
-   accepted work remains in the agent's local database.
+6. Queue a task from the dashboard and verify the agent accepts it with no
+   `REDBOT_AGENT_TOKEN` or `REDBOT_SERVER_URL` in its environment. Interrupt the
+   router/tunnel while a task is accepted: it remains in the agent's local
+   database and is re-acknowledged after recovery.
 7. Leave the system running for hardware soak/reconnect testing. Keep motor
    testing under the existing safety procedures.
 
@@ -273,14 +293,23 @@ When the router is offline, delivery waits for recovery.
 
 Remove `REDBOT_ROBOT_CONFIG` from the agent environment and
 `REDBOT_ZENOH_ENDPOINT` from the server environment, then restart both services.
-The existing HTTP state and LED paths resume; tasks and saved LED targets remain
+Restore `REDBOT_SERVER_URL` and `REDBOT_AGENT_TOKEN` in the agent environment
+first, because the HTTP agent requires them. The existing HTTP state, LED and
+task paths resume; tasks and saved LED targets remain
 in the same databases. Stop the optional tunnel/router when no bus clients use
 them. Do not change Pico firmware, UART mode or baud rate.
 
 ## Contracts and development
 
 The canonical schema is [robot.proto](../proto/redbot/v1/robot.proto).
-Keys are `swarm/robot/{robot_id}/state`, `/info` and `/cmd/leds`.
+Keys are `swarm/robot/{robot_id}/state`, `/info`, `/cmd/leds`, `/task/next` and
+`/task/status`. The server serves `/task/next` and `/task/status` as queryables:
+the agent asks for the oldest queued task (the server always replies, with an
+absent task when none is queued, so silence means the server is unreachable) and
+sends a `TaskStatusUpdate` payload that the server validates against the same
+task state machine as the HTTP API, replying with the stored task or an error.
+Task parameters travel as JSON text (`parameters_json`) so integers survive
+unchanged.
 Receivers check schema version, key/payload identity and a 64 KiB payload bound.
 Capabilities and desired LED state persist on the server. Info announcements
 alone do not mark a robot online; state reports determine freshness.

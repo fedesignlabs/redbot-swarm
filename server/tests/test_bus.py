@@ -1,20 +1,24 @@
 import importlib.util
 import json
 from pathlib import Path
+import sqlite3
 import socket
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 BUS_INSTALLED = importlib.util.find_spec("zenoh") is not None
 if BUS_INSTALLED:
     import zenoh
     from google.protobuf.message import DecodeError
-    from redbot.v1.robot_pb2 import RobotState
+    from redbot.v1.robot_pb2 import RobotState, TaskStatusUpdate
+    from redbot_swarm.agent import AgentStateStore, AgentUnavailableError, ZeroAgent
     from redbot_swarm.bus import (
         AgentBus, MAX_MESSAGE_BYTES, SCHEMA_VERSION, decode_message,
         robot_key, state_report,
     )
+    from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
     from redbot_swarm.models import LedLevels
     from redbot_swarm.robot_config import RobotConfig
     from redbot_swarm_server.bus import ServerBus
@@ -142,6 +146,102 @@ class ZenohIntegrationTests(unittest.TestCase):
                 lambda: None,
                 lambda: self.agent.take_led_levels() == LedLevels(**target),
             )
+
+    def poll_task_when_server_answers(self):
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            try:
+                return self.agent.next_task()
+            except BusUnavailableError:
+                time.sleep(0.05)
+        self.fail("server never answered the task poll")
+
+    def test_task_is_claimed_and_progressed_over_the_bus_without_http(self) -> None:
+        self.assertIsNone(self.poll_task_when_server_answers())
+        parameters = {"zone": "north", "laps": 3, "nested": {"speed": 0.5}}
+        created = self.store.create_task("robot-01", "patrol", parameters)
+
+        task = self.agent.next_task()
+        self.assertEqual(task, created)
+        self.assertIsInstance(task["parameters"]["laps"], int)
+
+        accepted = self.agent.update_task_status(
+            created["task_id"], "accepted", 0.0, "accepted by agent"
+        )
+        self.assertEqual(accepted["status"], "accepted")
+        self.assertEqual(accepted["message"], "accepted by agent")
+        self.assertEqual(self.store.list_tasks("robot-01")[0]["status"], "accepted")
+        self.assertIsNone(self.agent.next_task())
+
+        self.report["active_task_id"] = created["task_id"]
+        self.eventually(
+            lambda: self.agent.report_state(self.report),
+            lambda: self.store.list_robots(5)[0]["active_task_id"] == created["task_id"],
+        )
+        running = self.agent.update_task_status(created["task_id"], "running", 0.5, None)
+        self.assertEqual((running["status"], running["progress"]), ("running", 0.5))
+        completed = self.agent.update_task_status(created["task_id"], "completed", None, None)
+        self.assertEqual(completed["status"], "completed")
+        self.assertEqual(completed["progress"], 0.5)
+        self.assertEqual(completed["message"], "accepted by agent")
+        self.assertIsNone(self.store.list_robots(5)[0]["active_task_id"])
+
+    def test_task_status_requests_are_rejected_without_changing_state(self) -> None:
+        self.assertIsNone(self.poll_task_when_server_answers())
+        created = self.store.create_task("robot-01", "patrol", {})
+        for task_id, status, progress in (
+            (created["task_id"], "completed", None),
+            ("missing-task", "accepted", None),
+            (created["task_id"], "accepted", 2.0),
+            (created["task_id"], "queued", None),
+        ):
+            with self.subTest(task_id=task_id, status=status, progress=progress):
+                with self.assertRaises(BusRejectedError):
+                    self.agent.update_task_status(task_id, status, progress, None)
+        self.assertEqual(self.store.list_tasks("robot-01")[0]["status"], "queued")
+
+        spoofed = TaskStatusUpdate(
+            schema_version=SCHEMA_VERSION, robot_id="other-robot",
+            task_id=created["task_id"], status="accepted",
+        )
+        replies = list(self.agent._session.get(
+            robot_key("robot-01", "task/status"),
+            payload=spoofed.SerializeToString(), timeout=3.0,
+        ))
+        self.assertEqual(len(replies), 1)
+        self.assertIsNone(replies[0].ok)
+        self.assertEqual(self.store.list_tasks("robot-01")[0]["status"], "queued")
+
+    def test_task_poll_without_a_server_is_unavailable(self) -> None:
+        self.assertIsNone(self.poll_task_when_server_answers())
+        self.bridge.close()
+        with self.assertRaises(BusUnavailableError):
+            self.agent.next_task()
+
+    def test_task_poll_reports_a_server_store_failure(self) -> None:
+        with patch.object(
+            self.store, "next_task", side_effect=sqlite3.OperationalError("locked")
+        ):
+            with self.assertRaisesRegex(BusRejectedError, "retrieve the queued task"):
+                self.agent.next_task()
+
+    def test_zero_agent_accepts_a_task_over_the_bus_without_url_or_token(self) -> None:
+        created = self.store.create_task("robot-01", "patrol", {"zone": "north"})
+        agent_store = AgentStateStore(Path(self.temp.name) / "agent.sqlite3", "robot-01")
+        zero_agent = ZeroAgent(None, "robot-01", None, agent_store, 1.0, bus=self.agent)
+
+        def step_when_server_answers() -> None:
+            try:
+                zero_agent.step()
+            except AgentUnavailableError:
+                pass
+
+        self.eventually(
+            step_when_server_answers,
+            lambda: self.store.list_tasks("robot-01")[0]["status"] == "accepted",
+        )
+        self.assertEqual(agent_store.load_active_task()["task_id"], created["task_id"])
+        self.assertFalse(zero_agent.needs_acknowledgement)
 
     def test_state_decoder_preserves_absent_task_and_rejects_wrong_identity(self) -> None:
         message = RobotState(schema_version=SCHEMA_VERSION, robot_id="robot-01", mode="idle")

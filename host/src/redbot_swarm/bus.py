@@ -7,14 +7,21 @@ from google.protobuf.json_format import MessageToDict
 from google.protobuf.message import DecodeError
 import zenoh
 
-from redbot.v1.robot_pb2 import LedCommand, RobotInfo, RobotState
+from redbot.v1.robot_pb2 import (
+    LedCommand, NextTaskReply, RobotInfo, RobotState, Task, TaskStatusUpdate,
+)
+from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
 from redbot_swarm.models import LedLevels
 from redbot_swarm.robot_config import RobotConfig, validate_bus_endpoint
 
 LOGGER = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 MAX_MESSAGE_BYTES = 65536
-BusMessage = TypeVar("BusMessage", RobotInfo, RobotState, LedCommand)
+TASK_REQUEST_TIMEOUT_SECONDS = 3.0
+BusMessage = TypeVar(
+    "BusMessage",
+    RobotInfo, RobotState, LedCommand, Task, NextTaskReply, TaskStatusUpdate,
+)
 
 
 def open_bus(endpoint: str) -> zenoh.Session:
@@ -38,11 +45,11 @@ def robot_key(robot_id: str, suffix: str) -> str:
     return f"swarm/robot/{robot_id}/{suffix}"
 
 
-def validate_message(
-    message: RobotInfo | RobotState | LedCommand, robot_id: str
-) -> None:
+def validate_message(message: BusMessage, robot_id: str) -> None:
     if message.schema_version != SCHEMA_VERSION or message.robot_id != robot_id:
         raise ValueError("bus schema version or robot identity mismatch")
+    if isinstance(message, NextTaskReply) and message.HasField("task"):
+        validate_message(message.task, robot_id)
     robot_key(robot_id, "info")
 
 
@@ -91,6 +98,43 @@ def led_message(robot_id: str, levels: LedLevels) -> LedCommand:
         right_a=levels.right_a,
         right_b=levels.right_b,
     )
+
+
+def task_message(robot_id: str, task: dict) -> Task:
+    message = Task(
+        schema_version=SCHEMA_VERSION,
+        robot_id=robot_id,
+        task_id=task["task_id"],
+        task_type=task["task_type"],
+        parameters_json=json.dumps(
+            task["parameters"], separators=(",", ":"), allow_nan=False
+        ),
+        status=task["status"],
+        created_at=str(task["created_at"]),
+        updated_at=str(task["updated_at"]),
+    )
+    if task["progress"] is not None:
+        message.progress = task["progress"]
+    if task["message"] is not None:
+        message.message = task["message"]
+    return message
+
+
+def task_report(message: Task) -> dict:
+    parameters = json.loads(message.parameters_json)
+    if not isinstance(parameters, dict):
+        raise ValueError("task parameters must be a JSON object")
+    return {
+        "task_id": message.task_id,
+        "robot_id": message.robot_id,
+        "task_type": message.task_type,
+        "parameters": parameters,
+        "status": message.status,
+        "progress": message.progress if message.HasField("progress") else None,
+        "message": message.message if message.HasField("message") else None,
+        "created_at": message.created_at,
+        "updated_at": message.updated_at,
+    }
 
 
 class AgentBus:
@@ -181,3 +225,59 @@ class AgentBus:
             return self._levels.get_nowait()
         except Empty:
             return None
+
+    def _request(self, suffix: str, payload: bytes | None = None) -> bytes:
+        try:
+            replies = list(self._session.get(
+                robot_key(self.config.robot_id, suffix),
+                payload=payload,
+                encoding=(
+                    zenoh.Encoding.APPLICATION_PROTOBUF
+                    if payload is not None else None
+                ),
+                timeout=TASK_REQUEST_TIMEOUT_SECONDS,
+            ))
+        except zenoh.ZError as exc:
+            raise BusUnavailableError(f"bus request {suffix} failed: {exc}") from exc
+        if not replies:
+            raise BusUnavailableError(f"no server answered the {suffix} request")
+        reply = replies[0]
+        if reply.ok is None:
+            raise BusRejectedError(
+                f"server rejected the {suffix} request: "
+                f"{reply.err.payload.to_string()}"
+            )
+        return reply.ok.payload.to_bytes()
+
+    def next_task(self) -> dict | None:
+        payload = self._request("task/next")
+        try:
+            reply = decode_message(NextTaskReply, payload, self.config.robot_id)
+            return task_report(reply.task) if reply.HasField("task") else None
+        except (DecodeError, ValueError) as exc:
+            raise BusRejectedError(f"invalid task poll reply: {exc}") from exc
+
+    def update_task_status(
+        self,
+        task_id: str,
+        status: str,
+        progress: float | None,
+        message: str | None,
+    ) -> dict:
+        update = TaskStatusUpdate(
+            schema_version=SCHEMA_VERSION,
+            robot_id=self.config.robot_id,
+            task_id=task_id,
+            status=status,
+        )
+        if progress is not None:
+            update.progress = progress
+        if message is not None:
+            update.message = message
+        payload = self._request("task/status", update.SerializeToString())
+        try:
+            return task_report(
+                decode_message(Task, payload, self.config.robot_id)
+            )
+        except (DecodeError, ValueError) as exc:
+            raise BusRejectedError(f"invalid task status reply: {exc}") from exc
