@@ -29,6 +29,37 @@ message LedCommand {
   uint32 right_b = 6;
 }
 
+// parameters_json carries the task parameters as JSON text so integers and
+// large numbers survive unchanged; google.protobuf.Struct stores doubles only.
+message Task {
+  uint32 schema_version = 1;
+  string robot_id = 2;
+  string task_id = 3;
+  string task_type = 4;
+  string parameters_json = 5;
+  string status = 6;
+  optional double progress = 7;
+  optional string message = 8;
+  string created_at = 9;
+  string updated_at = 10;
+}
+
+// The server always answers a task poll; an absent task means none is queued.
+message NextTaskReply {
+  uint32 schema_version = 1;
+  string robot_id = 2;
+  optional Task task = 3;
+}
+
+message TaskStatusUpdate {
+  uint32 schema_version = 1;
+  string robot_id = 2;
+  string task_id = 3;
+  string status = 4;
+  optional double progress = 5;
+  optional string message = 6;
+}
+
 message BenchSnapshot {
   uint32 schema_version = 1;
   string robot_id = 2;

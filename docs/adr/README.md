@@ -32,6 +32,7 @@ historical record of why that design was chosen.
 - [ADR-0011: Add L298N motor outputs and independent LED commands](0011-l298n-motors-and-independent-leds.md)
 - [ADR-0012: Add HC-SR04 front-range telemetry](0012-add-hcsr04-range-telemetry.md)
 - [ADR-0013: Report bumpers and drive a Zero-side button buzzer](0013-report-bumpers-and-drive-zero-buzzer.md)
+- [ADR-0014: Carry Zero task traffic over Zenoh and drop its HTTP token](0014-carry-zero-tasks-over-zenoh.md)
 
 ## Template
 
