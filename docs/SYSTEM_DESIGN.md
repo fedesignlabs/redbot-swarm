@@ -195,10 +195,10 @@ experiment with **Zephyr** in the future, firmware is split into two layers:
 | `0x84` | `TEL_SAFETY_IO` | Pico → Zero | 10 Hz + edge | `bumper_mask (u8)`, `button_pressed (u8)`, `button_count (u16)`, `motor_paused (u8)`, `fault_mask (u16)` |
 | `0x85` | `TEL_RANGE` | Pico → Zero | 10 Hz | `front_status (u8)`, `front_mm (u16)`, `aux_tof_mm (u16)` |
 | `0x86` | `TEL_POWER_DIAG` | Pico → Zero | 5 Hz | `bus_mv (u16)`, `current_ma (i16)`, `rx_crc_errors (u16)`, `rx_seq_drops (u16)` |
-| `0x87` | `TEL_SNAPSHOT` | Pico → Zero | 50 Hz opt-in | `uptime_ms (u32)`, `input_mask (u8)`, `front_status (u8)`, `front_mm (u16)`, `range_age_ms (u32)`, `boot_id (u64)`, `snapshot_index (u32)`, `button_count (u16)` |
+| `0x87` | `TEL_SNAPSHOT` | Pico → Zero | 50 Hz (required by the current bench firmware) | `uptime_ms (u32)`, `input_mask (u8)`, `front_status (u8)`, `front_mm (u16)`, `range_age_ms (u32)`, `boot_id (u64)`, `snapshot_index (u32)`, `button_count (u16)` |
 
-`TEL_SNAPSHOT` is enabled only in the opt-in bench firmware build. Its input
-mask uses bits 0, 1, and 2 for the front bumper, rear bumper, and button.
+`TEL_SNAPSHOT` is emitted by every static bench firmware build. Its input mask
+uses bits 0, 1, and 2 for the front bumper, rear bumper, and button.
 `range_age_ms` is elapsed time since the range result was recorded;
 `0xffffffff` means no range result is available yet. Range status uses the
 `TEL_RANGE` values. The wrapping `uptime_ms` and `range_age_ms` let a consumer
@@ -208,17 +208,19 @@ random per-boot identifier. The snapshot index advances for every scheduled
 packet sequence; this sequence is independent of the existing safety/range
 packet sequence. The button count wraps at 16 bits.
 
-The static bench controller implements `CMD_LEDS`, `TEL_SAFETY_IO`, and
-`TEL_RANGE` by default, plus `TEL_SNAPSHOT` when enabled. For `TEL_SAFETY_IO`, bits 0 and 1 of
+The static bench controller implements `CMD_LEDS`, `TEL_SAFETY_IO`,
+`TEL_RANGE`, and `TEL_SNAPSHOT`. For `TEL_SAFETY_IO`, bits 0 and 1 of
 `bumper_mask` indicate front and rear, `button_pressed` is 0 or 1,
 `button_count` is little-endian, `motor_paused` is always 1, and `fault_mask`
 is currently 0 because fault reporting is not implemented; it must not be
 interpreted as a health check. For `TEL_RANGE`, status 0 means valid
 millimetres, 1 means timeout, and 2 means out of range; the unavailable
 auxiliary ToF field is `0xFFFF`. Safety and range packets are emitted at 10 Hz
-and on debounced button or bumper changes. The Zero's binary
-bench mode accepts these telemetry messages and LED commands; it does not
-support motor commands. Other catalogue entries describe future work.
+and on debounced button or bumper changes. The Zero agent uses this binary
+protocol to send LED commands and derives reported sensor state only from
+snapshots; it validates the redundant safety and range packets without
+applying them and does not support motor commands. Other catalogue entries
+describe future work.
 
 ---
 

@@ -10,12 +10,13 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
     "pydantic>=2.9",
+    "redbot-swarm-host",
     "uvicorn>=0.30",
+    "websockets>=14",
 ]
 
 [project.optional-dependencies]
 test = ["httpx2>=2.0"]
-bus = ["redbot-swarm-host[bus]", "websockets>=14"]
 
 [project.scripts]
 redbot-server = "redbot_swarm_server.cli:main"

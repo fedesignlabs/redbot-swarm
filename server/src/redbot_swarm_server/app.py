@@ -11,21 +11,16 @@ from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocke
 from fastapi.responses import HTMLResponse
 from redbot_swarm.remote.keys import velocity_command_key
 
+from redbot_swarm_server.bus import ServerBus
 from redbot_swarm_server.models import (
     LedLevels,
     LedLevelsResponse,
-    NextTaskResponse,
-    RobotStateReport,
     RobotView,
     TaskCreate,
-    TaskStatusUpdate,
     TaskView,
 )
 from redbot_swarm_server.store import (
-    InvalidTaskTransitionError,
     ServerStore,
-    TaskNotFoundError,
-    UnknownActiveTaskError,
 )
 
 DEFAULT_STALE_AFTER_SECONDS = 5.0
@@ -77,15 +72,15 @@ def create_app(
         "server/data/redbot_server.sqlite3",
     )
     store = ServerStore(selected_database_path)
-    endpoint = zenoh_endpoint or os.environ.get("REDBOT_ZENOH_ENDPOINT")
+    endpoint = (
+        zenoh_endpoint
+        or os.environ.get("REDBOT_ZENOH_ENDPOINT")
+        or "tcp/127.0.0.1:7447"
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        app.state.bus = None
-        if endpoint:
-            from redbot_swarm_server.bus import ServerBus
-
-            app.state.bus = await asyncio.to_thread(ServerBus, store, endpoint)
+        app.state.bus = await asyncio.to_thread(ServerBus, store, endpoint)
         try:
             yield
         finally:
@@ -179,35 +174,16 @@ def create_app(
     def set_led_levels(robot_id: str, levels: LedLevels) -> dict[str, Any]:
         _validate_robot_id(robot_id)
         saved = store.set_led_levels(robot_id, levels.model_dump())
-        if app.state.bus is not None:
-            import zenoh
+        import zenoh
 
-            try:
-                app.state.bus.set_led_levels(robot_id, saved)
-            except zenoh.ZError as exc:
-                raise HTTPException(
-                    status_code=503,
-                    detail="LED target saved but bus publication failed; agent will retry",
-                ) from exc
-        return {"levels": saved}
-
-    @app.post(
-        "/api/robots/{robot_id}/state",
-        status_code=status.HTTP_202_ACCEPTED,
-        dependencies=[Depends(require_auth)],
-    )
-    def report_state(robot_id: str, report: RobotStateReport) -> dict[str, str]:
-        _validate_robot_id(robot_id)
         try:
-            last_seen = store.report_state(robot_id, report.model_dump())
-        except UnknownActiveTaskError as exc:
+            app.state.bus.set_led_levels(robot_id, saved)
+        except zenoh.ZError as exc:
             raise HTTPException(
-                status_code=409,
-                detail=f"active_task_id is not a task for robot {robot_id}",
+                status_code=503,
+                detail="LED target saved but bus publication failed; agent will retry",
             ) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {"last_seen": last_seen}
+        return {"levels": saved}
 
     @app.post(
         "/api/robots/{robot_id}/tasks",
@@ -233,15 +209,6 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.get(
-        "/api/robots/{robot_id}/tasks/next",
-        response_model=NextTaskResponse,
-        dependencies=[Depends(require_auth)],
-    )
-    def next_task(robot_id: str) -> dict[str, Any]:
-        _validate_robot_id(robot_id)
-        return {"task": store.next_task(robot_id)}
-
-    @app.get(
         "/api/robots/{robot_id}/tasks",
         response_model=list[TaskView],
         dependencies=[Depends(require_auth)],
@@ -249,30 +216,6 @@ def create_app(
     def list_tasks(robot_id: str) -> list[dict[str, Any]]:
         _validate_robot_id(robot_id)
         return store.list_tasks(robot_id)
-
-    @app.post(
-        "/api/robots/{robot_id}/tasks/{task_id}/status",
-        response_model=TaskView,
-        dependencies=[Depends(require_auth)],
-    )
-    def update_task_status(
-        robot_id: str,
-        task_id: str,
-        update: TaskStatusUpdate,
-    ) -> dict[str, Any]:
-        _validate_robot_id(robot_id)
-        try:
-            return store.update_task_status(
-                robot_id,
-                task_id,
-                update.status,
-                update.progress,
-                update.message,
-            )
-        except TaskNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="task not found") from exc
-        except InvalidTaskTransitionError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return app
 

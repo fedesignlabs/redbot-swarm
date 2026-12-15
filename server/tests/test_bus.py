@@ -1,4 +1,3 @@
-import importlib.util
 import json
 from pathlib import Path
 import sqlite3
@@ -10,29 +9,26 @@ import threading
 import time
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-BUS_INSTALLED = importlib.util.find_spec("zenoh") is not None
-if BUS_INSTALLED:
-    import zenoh
-    from google.protobuf.message import DecodeError
-    from redbot.v1.robot_pb2 import BenchSnapshot, RobotState, TaskStatusUpdate
-    from redbot_swarm.agent import AgentStateStore, AgentUnavailableError, ZeroAgent
-    from redbot_swarm.bus import (
-        AgentBus, MAX_MESSAGE_BYTES, SCHEMA_VERSION, decode_message,
-        open_bus, robot_key, state_report,
-    )
-    from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
-    from redbot_swarm.models import LedLevels
-    from redbot_swarm.protocol import UartPacket, encode_packet
-    from redbot_swarm.robot_config import RobotConfig
-    from redbot_swarm.telemetry_monitor import SnapshotMonitor
-    from redbot_swarm.uart import PicoUartLink
-    from redbot_swarm_server.bus import ServerBus
-    from redbot_swarm_server.store import ServerStore
+import zenoh
+from google.protobuf.message import DecodeError
+from redbot.v1.robot_pb2 import BenchSnapshot, RobotState, TaskStatusUpdate
+from redbot_swarm.agent import AgentStateStore, AgentUnavailableError, ZeroAgent
+from redbot_swarm.bus import (
+    AgentBus, MAX_MESSAGE_BYTES, SCHEMA_VERSION, decode_message,
+    open_bus, robot_key, state_report,
+)
+from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
+from redbot_swarm.models import LedLevels
+from redbot_swarm.protocol import UartPacket, encode_packet
+from redbot_swarm.robot_config import RobotConfig
+from redbot_swarm.telemetry_monitor import SnapshotMonitor
+from redbot_swarm.uart import PicoUartLink
+from redbot_swarm_server.bus import ServerBus
+from redbot_swarm_server.store import ServerStore
 
 
-@unittest.skipUnless(BUS_INSTALLED, "requires host[bus]")
 class BusContractTests(unittest.TestCase):
     def test_rejects_wrong_version_malformed_and_oversized_messages(self) -> None:
         message = RobotState(schema_version=2, robot_id="robot-01", mode="idle")
@@ -72,8 +68,29 @@ class BusContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             observe(2, 2, 40, 0, "unknown")
 
+    def test_snapshot_publish_failure_is_logged_and_retried(self) -> None:
+        agent = AgentBus.__new__(AgentBus)
+        agent.config = RobotConfig("robot-01", (), "tcp/127.0.0.1:7447")
+        agent._session = Mock()
+        agent._snapshot_publish_failed = False
+        agent._session.put.side_effect = zenoh.ZError("router unavailable")
+        snapshot = BenchSnapshot(boot_id=1, snapshot_index=1)
 
-@unittest.skipUnless(BUS_INSTALLED, "requires host[bus]")
+        with self.assertLogs("redbot_swarm.bus", level="WARNING") as captured:
+            agent.publish_snapshot(snapshot)
+        self.assertIn("Could not publish bench telemetry; will retry", captured.output[0])
+        self.assertTrue(agent._snapshot_publish_failed)
+
+        agent._session.put.side_effect = None
+        with self.assertLogs("redbot_swarm.bus", level="INFO") as captured:
+            agent.publish_snapshot(snapshot)
+        self.assertTrue(any(
+            "Bench telemetry publication recovered" in line
+            for line in captured.output
+        ))
+        self.assertFalse(agent._snapshot_publish_failed)
+
+
 class ZenohIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -334,7 +351,9 @@ class ZenohIntegrationTests(unittest.TestCase):
     def test_zero_agent_accepts_a_task_over_the_bus_without_url_or_token(self) -> None:
         created = self.store.create_task("robot-01", "patrol", {"zone": "north"})
         agent_store = AgentStateStore(Path(self.temp.name) / "agent.sqlite3", "robot-01")
-        zero_agent = ZeroAgent(None, "robot-01", None, agent_store, 1.0, bus=self.agent)
+        uart = Mock()
+        uart.read_frames.return_value = []
+        zero_agent = ZeroAgent("robot-01", agent_store, 1.0, uart, self.agent)
 
         def step_when_server_answers() -> None:
             try:

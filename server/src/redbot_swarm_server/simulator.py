@@ -1,15 +1,14 @@
 import argparse
-import ipaddress
-import json
 import os
 import sys
 import time
 from collections.abc import Sequence
 from typing import Any
-from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
-from urllib.request import Request, urlopen
 
+import zenoh
+
+from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
+from redbot_swarm.robot_config import RobotConfig, validate_bus_endpoint
 from redbot_swarm.remote.keys import velocity_command_key
 
 
@@ -21,57 +20,18 @@ class ServerRejectedRequestError(Exception):
     pass
 
 
-def _request_json(
-    base_url: str,
-    path: str,
-    *,
-    method: str = "GET",
-    body: dict[str, Any] | None = None,
-    token: str | None = None,
-) -> dict[str, Any]:
-    encoded_body = None if body is None else json.dumps(body).encode("utf-8")
-    headers = {"Accept": "application/json"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    if encoded_body is not None:
-        headers["Content-Type"] = "application/json"
-    request = Request(
-        f"{base_url.rstrip('/')}{path}",
-        data=encoded_body,
-        headers=headers,
-        method=method,
-    )
-
-    try:
-        with urlopen(request, timeout=2.0) as response:
-            response_body = response.read()
-    except HTTPError as exc:
-        response_body = exc.read().decode("utf-8", errors="replace")
-        raise ServerRejectedRequestError(
-            f"server returned HTTP {exc.code}: {response_body}"
-        ) from exc
-    except (URLError, TimeoutError) as exc:
-        raise ServerUnavailableError(str(exc)) from exc
-
-    if not response_body:
-        return {}
-    return json.loads(response_body)
-
-
 class SimulatedRobot:
     def __init__(
         self,
-        base_url: str,
+        bus: Any,
         robot_id: str,
         interval_seconds: float,
         task_duration_seconds: float,
-        token: str | None = None,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        self.bus = bus
         self.robot_id = robot_id
         self.interval_seconds = interval_seconds
         self.task_duration_seconds = task_duration_seconds
-        self.token = token
         self.active_task: dict[str, Any] | None = None
         self.task_started_at: float | None = None
         self.progress = 0.0
@@ -108,15 +68,17 @@ class SimulatedRobot:
                 if self.active_task is not None
                 else self._last_task_id
             )
-            _request_json(
-                self.base_url,
-                (
-                    f"/api/robots/{self.robot_id}/tasks/{task_id}/status"
-                ),
-                method="POST",
-                body=update,
-                token=self.token,
-            )
+            try:
+                self.bus.update_task_status(
+                    task_id,
+                    update["status"],
+                    update["progress"],
+                    update["message"],
+                )
+            except BusUnavailableError as exc:
+                raise ServerUnavailableError(str(exc)) from exc
+            except BusRejectedError as exc:
+                raise ServerRejectedRequestError(str(exc)) from exc
             self.pending_status_updates.pop(0)
 
     def _advance_task(self) -> None:
@@ -144,12 +106,8 @@ class SimulatedRobot:
             self.last_queued_progress = self.progress
 
     def _report_state(self) -> None:
-        _request_json(
-            self.base_url,
-            f"/api/robots/{self.robot_id}/state",
-            method="POST",
-            token=self.token,
-            body={
+        try:
+            self.bus.report_state({
                 "mode": "running" if self.active_task is not None else "idle",
                 "motion": {
                     "task_progress": self.progress,
@@ -166,16 +124,17 @@ class SimulatedRobot:
                     if self.active_task is not None
                     else None
                 ),
-            },
-        )
+            })
+        except BusUnavailableError as exc:
+            raise ServerUnavailableError(str(exc)) from exc
 
     def _poll_for_task(self) -> None:
-        result = _request_json(
-            self.base_url,
-            f"/api/robots/{self.robot_id}/tasks/next",
-            token=self.token,
-        )
-        task = result["task"]
+        try:
+            task = self.bus.next_task()
+        except BusUnavailableError as exc:
+            raise ServerUnavailableError(str(exc)) from exc
+        except BusRejectedError as exc:
+            raise ServerRejectedRequestError(str(exc)) from exc
         if task is None:
             return
 
@@ -217,8 +176,7 @@ class SimulatedRobot:
 
     def run(self) -> None:
         print(
-            f"Simulating {self.robot_id} against {self.base_url}; "
-            "press Ctrl+C to stop.",
+            f"Simulating {self.robot_id} over Zenoh; press Ctrl+C to stop.",
             flush=True,
         )
         while True:
@@ -233,21 +191,12 @@ def _positive_float(value: str) -> float:
     return parsed
 
 
-def _url_is_loopback(url: str) -> bool:
-    hostname = urlparse(url).hostname
-    if hostname is None:
-        return False
-    if hostname.casefold() == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(hostname).is_loopback
-    except ValueError:
-        return False
-
-
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run a simulated RedBot robot.")
-    parser.add_argument("--url", default="http://127.0.0.1:8000")
+    parser.add_argument(
+        "--endpoint",
+        default=os.environ.get("REDBOT_ZENOH_ENDPOINT", "tcp/127.0.0.1:7447"),
+    )
     parser.add_argument("--robot-id", default="sim-01")
     parser.add_argument("--interval", type=_positive_float, default=1.0)
     parser.add_argument("--task-duration", type=_positive_float, default=8.0)
@@ -259,28 +208,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         velocity_command_key(args.robot_id)
+        endpoint = validate_bus_endpoint(args.endpoint)
     except ValueError as exc:
         parser.error(str(exc))
 
-    token = (
-        os.environ.get("REDBOT_AGENT_TOKEN")
-        or os.environ.get("REDBOT_SERVER_TOKEN")
-        or None
-    )
-    if not _url_is_loopback(args.url) and not token:
-        parser.error("REDBOT_AGENT_TOKEN is required for a non-local server URL")
-
-    simulator = SimulatedRobot(
-        args.url,
-        args.robot_id,
-        args.interval,
-        args.task_duration,
-        token=token,
-    )
+    config = RobotConfig(args.robot_id, ("simulated",), endpoint)
     try:
-        simulator.run()
+        from redbot_swarm.bus import AgentBus
+
+        with AgentBus(config) as bus:
+            SimulatedRobot(
+                bus,
+                args.robot_id,
+                args.interval,
+                args.task_duration,
+            ).run()
     except KeyboardInterrupt:
         print(f"{args.robot_id}: simulator stopped", flush=True)
+    except zenoh.ZError as exc:
+        print(f"{args.robot_id}: could not connect to Zenoh: {exc}", file=sys.stderr)
+        return 1
     except ServerRejectedRequestError as exc:
         print(f"{args.robot_id}: {exc}", file=sys.stderr)
         return 1

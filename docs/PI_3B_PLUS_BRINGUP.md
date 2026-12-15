@@ -64,10 +64,9 @@ sudo reboot
 ls -l /dev/serial0
 ```
 
-The agent should use `/dev/serial0`; it owns that port while running. Confirm
-that the selected Pico firmware and agent configuration agree on the UART
-protocol and baud rate. The legacy ASCII controller uses 115200 baud; the
-FreeRTOS binary bench controller uses 460800 baud. Do not change only one end.
+The agent should use `/dev/serial0`; it owns that port while running. The host agent requires the FreeRTOS binary bench controller at 460800 baud,
+8N1. This is not a selectable mode; do not connect the agent to the legacy
+ASCII controller.
 
 ## 3. Install the same RedBot Swarm revision
 
@@ -95,13 +94,13 @@ cd ~/redbot-swarm
 git checkout "$DEPLOYED_COMMIT"
 python3 -m venv .venv
 .venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install -e "./host[uart,pi]"
+.venv/bin/python -m pip install -e "./host[pi]"
 .venv/bin/python -c "import lgpio; print('lgpio OK')"
 .venv/bin/python -m unittest discover -s host/tests -v
 ```
 
-The `uart` extra provides serial support; the `pi` extra enables the optional
-GPIO17 buzzer. An error that `swig` cannot be found indicates that the SWIG
+Zenoh, Protobuf, and PySerial are required host dependencies; the `pi` extra
+enables the optional GPIO17 buzzer. An error that `swig` cannot be found indicates that the SWIG
 prerequisite is missing. If the linker still reports `cannot find -llgpio`
 after installing `liblgpio-dev`, collect the following diagnostics rather than
 assuming the library is correctly installed or visible to the linker:
@@ -117,24 +116,17 @@ gcc -print-search-dirs
 Share these results and the full pip build error when troubleshooting. Do not
 include tokens or other secrets in logs shared with others.
 
-If the existing Zero uses the Zenoh bus, install the same
-revision with the bus extra as well:
-
-```bash
-.venv/bin/python -m pip install -e "./host[uart,pi,bus]"
-```
-
-Verify that the optional Zenoh dependency installs on the selected OS and
-architecture. If the Zero uses `robot.toml`, retain its settings and use the
-same robot ID and fitted capabilities. Copy configuration files, but do not
-copy the Zero's SSH private keys; for the optional tunnel, create a dedicated
-key for the 3B+ and follow the [supervised-tunnel instructions](BUS.md#supervised-tunnel-on-the-zero).
+Verify that the required Zenoh dependency installs on the selected OS and
+architecture. Retain the same `robot.toml` robot ID and fitted capabilities.
+Do not copy the Zero's SSH private keys; provision a dedicated tunnel key for
+the 3B+ using the
+[supervised tunnel instructions](BUS.md#supervised-ssh-tunnel-on-the-zero).
 
 ## 4. Configure the agent
 
-Use the same PC server URL, robot ID, and agent token as the Zero. Keep the
-token out of source control and shell history. Create the protected
-environment file:
+Configure the required `robot.toml` and Pico serial device. The Zero uses
+Zenoh through a supervised SSH tunnel; there is no server URL or bearer-token
+setting in the agent. Create the protected environment file:
 
 ```bash
 PI_USER="$(id -un)"
@@ -143,22 +135,18 @@ sudo install -o root -g "$(id -gn)" -m 0640 /dev/null /etc/redbot-swarm/agent.en
 sudoedit /etc/redbot-swarm/agent.env
 ```
 
-Add the values used by the current deployment, for example:
+Add:
 
 ```ini
-REDBOT_SERVER_URL=http://<PC-LAN-IP>:8000
-REDBOT_ROBOT_ID=robot-01
-REDBOT_AGENT_TOKEN=<same-secret-as-the-current-agent>
+REDBOT_ROBOT_CONFIG=/home/<user>/robot.toml
 REDBOT_SERIAL_DEVICE=/dev/serial0
 REDBOT_BUZZER_GPIO=17
 ```
 
-Do not use `localhost` for the PC server URL. Keep any additional settings
-required by the existing setup, such as `REDBOT_UART_PROTOCOL` and
-`REDBOT_ROBOT_CONFIG`; preserve any other active feature settings too. Use the
-values from the Zero, not guessed defaults.
-When using Zenoh, keep the robot configuration endpoint loopback-only and
-configure the authenticated SSH tunnel as described in [BUS.md](BUS.md).
+The `robot.toml` endpoint must remain loopback-only
+(`tcp/127.0.0.1:7447`); it connects through the local end of the SSH tunnel.
+Use a unique tunnel key for this Pi and follow the complete setup in
+[BUS.md](BUS.md).
 
 Ensure the service user can access the UART and GPIO devices. On Raspberry Pi
 OS, add it to the relevant groups if it is not already a member, then reboot:
@@ -177,7 +165,7 @@ virtual environment:
 PI_USER="$(id -un)"
 PI_HOME="$HOME"
 ROBOT_ID="robot-01"
-# Set ROBOT_ID to the same value as REDBOT_ROBOT_ID in agent.env.
+# Set ROBOT_ID to the robot_id in robot.toml.
 
 sudo tee /etc/systemd/system/redbot-agent.service >/dev/null <<EOF
 [Unit]
@@ -202,6 +190,11 @@ EOF
 
 sudo systemctl daemon-reload
 ```
+
+Before enabling the agent, install and start the required supervised SSH
+tunnel and its `redbot-agent.service` drop-in by following
+[BUS.md](BUS.md#supervised-ssh-tunnel-on-the-zero). The robot TOML must contain
+the same robot ID as `ROBOT_ID`.
 
 If the Zero's local SQLite task database contains an accepted task that must
 survive the move, stop the old agent and copy that database to the matching
@@ -244,13 +237,13 @@ task database.
    online under the existing robot ID.
 4. Verify button, bumper, and range telemetry in the dashboard. If fitted,
    verify buzzer operation and each LED target.
-5. If using Zenoh, confirm the tunnel and agent are active and that state and
+5. Confirm both the supervised tunnel and agent are active, and that state and
    LED targets recover after restarting the agent or tunnel.
 6. Keep the wheels raised and follow the existing motor safety procedure for
    any drive test. Do not run `redbot-agent`, `redbot-uart-test`, or
    `redbot-led-test` concurrently against `/dev/serial0`.
 
-The HTTP MVP sends its bearer token over plain HTTP. Use it only on a trusted
-private LAN; do not port-forward the server. The optional bus and tunnel do not
-change the Pico wiring, but must use the matching configuration and firmware
-from the current deployment.
+The server bearer token protects the dashboard/admin API only and is not
+installed on this Pi. Keep the Zenoh router loopback-only and do not
+port-forward it. The tunnel does not change Pico wiring; the Pi agent and Pico
+must use the required matching binary UART firmware.

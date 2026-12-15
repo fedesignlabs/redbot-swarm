@@ -1,18 +1,20 @@
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from redbot_swarm.bus_errors import BusUnavailableError
 from redbot_swarm_server.simulator import (
-    ServerUnavailableError,
     SimulatedRobot,
 )
 
 
 class SimulatedRobotTests(unittest.TestCase):
     def test_active_task_continues_offline_and_reports_after_reconnect(self) -> None:
+        bus = Mock()
+        bus.update_task_status.side_effect = BusUnavailableError("offline")
         robot = SimulatedRobot(
-            "http://localhost:8000",
+            bus,
             "sim-01",
             interval_seconds=0.1,
             task_duration_seconds=1.0,
@@ -20,22 +22,16 @@ class SimulatedRobotTests(unittest.TestCase):
         robot.active_task = {"task_id": "task-1"}
         robot._last_task_id = "task-1"
         robot.task_started_at = 0.0
-        robot.pending_status_updates.append(
-            {
-                "status": "accepted",
-                "progress": 0.0,
-                "message": "accepted",
-            }
-        )
+        robot.pending_status_updates.append({
+            "status": "accepted",
+            "progress": 0.0,
+            "message": "accepted",
+        })
 
         with (
             patch(
                 "redbot_swarm_server.simulator.time.monotonic",
                 return_value=0.5,
-            ),
-            patch(
-                "redbot_swarm_server.simulator._request_json",
-                side_effect=ServerUnavailableError("offline"),
             ),
             redirect_stderr(StringIO()),
             redirect_stdout(StringIO()),
@@ -46,29 +42,13 @@ class SimulatedRobotTests(unittest.TestCase):
         self.assertEqual(robot.progress, 0.5)
         self.assertFalse(robot.connected)
 
-        requests = []
-
-        def online_request(
-            base_url: str,
-            path: str,
-            *,
-            method: str = "GET",
-            body: dict[str, object] | None = None,
-            token: str | None = None,
-        ) -> dict[str, object]:
-            requests.append((path, method, body))
-            if path.endswith("/tasks/next"):
-                return {"task": None}
-            return {}
-
+        bus.update_task_status.side_effect = None
+        bus.update_task_status.return_value = {}
+        bus.next_task.return_value = None
         with (
             patch(
                 "redbot_swarm_server.simulator.time.monotonic",
                 return_value=1.5,
-            ),
-            patch(
-                "redbot_swarm_server.simulator._request_json",
-                side_effect=online_request,
             ),
             redirect_stderr(StringIO()),
             redirect_stdout(StringIO()),
@@ -76,14 +56,40 @@ class SimulatedRobotTests(unittest.TestCase):
             robot.step()
 
         statuses = [
-            body["status"]
-            for path, method, body in requests
-            if path.endswith("/status") and body is not None
+            call.args[1] for call in bus.update_task_status.call_args_list[1:]
         ]
         self.assertEqual(statuses, ["accepted", "running", "completed"])
         self.assertIsNone(robot.active_task)
         self.assertEqual(robot.pending_status_updates, [])
         self.assertTrue(robot.connected)
+
+    def test_unavailable_task_poll_is_reported_as_disconnected(self) -> None:
+        bus = Mock()
+        bus.next_task.side_effect = BusUnavailableError("no server answered")
+        robot = SimulatedRobot(
+            bus,
+            "sim-01",
+            interval_seconds=0.1,
+            task_duration_seconds=1.0,
+        )
+        with redirect_stderr(StringIO()), redirect_stdout(StringIO()):
+            robot.step()
+        self.assertFalse(robot.connected)
+        bus.report_state.assert_called_once()
+
+    def test_unavailable_state_publication_is_reported_as_disconnected(self) -> None:
+        bus = Mock()
+        bus.report_state.side_effect = BusUnavailableError("router disconnected")
+        robot = SimulatedRobot(
+            bus,
+            "sim-01",
+            interval_seconds=0.1,
+            task_duration_seconds=1.0,
+        )
+        with redirect_stderr(StringIO()), redirect_stdout(StringIO()):
+            robot.step()
+        self.assertFalse(robot.connected)
+        bus.next_task.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -154,8 +154,8 @@ class PicoUartLink:
             import serial
         except ImportError as exc:
             raise UARTError(
-                "Pico UART requires PySerial; install the host package with "
-                "the [uart] extra."
+                "Pico UART requires PySerial; install the host package "
+                "dependencies."
             ) from exc
 
         self._serial_module = serial

@@ -12,10 +12,11 @@ the assignments below are specific to this project.
 ## Selected Zero W–Pico 2 W UART link
 
 Use UART1 on the Pico for the host link and keep UART0 on GP16/GP17 for the
-Debug Probe. Connect the signals crossed and share ground. The existing ASCII
-controller uses 115200 baud; the separate static FreeRTOS bench controller uses
-460800 baud. Both use 8 data bits, no parity, 1 stop bit (8N1), with no
-hardware flow control. Select the matching protocol on the Zero.
+Debug Probe. Connect the signals crossed and share ground. The Zero agent
+requires the static FreeRTOS bench controller using binary UART at 460800 baud,
+8 data bits, no parity, 1 stop bit (8N1), with no hardware flow control. The
+legacy ASCII controller uses 115200 baud for standalone experiments only; it
+is not an agent mode.
 
 | From | To |
 | --- | --- |
@@ -23,8 +24,7 @@ hardware flow control. Select the matching protocol on the Zero.
 | Pico 2 W GP8 / UART1 TX, physical pin 11 | Zero W GPIO15 / RXD, physical pin 10 |
 | Zero W GND, physical pin 6 | Pico 2 W GND, physical pin 13 |
 
-The diagram labels the legacy ASCII link; the binary bench image uses the
-same connections at 460800 baud.
+The diagram labels the current agent link.
 
 ```mermaid
 flowchart LR
@@ -45,8 +45,8 @@ flowchart LR
     zero_supply -->|"Micro-USB to PWR IN"| zero
     zero -->|"BCM GPIO17, physical pin 11"| buzzer
     zero_supply -->|"Rated buzzer supply"| buzzer
-    zero -->|"Pin 8 GPIO14 TXD -> Pico pin 12 GP9 UART1 RX<br/>115200 8N1"| pico
-    pico -->|"Pin 11 GP8 UART1 TX -> Zero pin 10 GPIO15 RXD<br/>115200 8N1"| zero
+    zero -->|"Pin 8 GPIO14 TXD -> Pico pin 12 GP9 UART1 RX<br/>460800 8N1"| pico
+    pico -->|"Pin 11 GP8 UART1 TX -> Zero pin 10 GPIO15 RXD<br/>460800 8N1"| zero
     zero ---|"Zero pin 6 GND -> Pico pin 13 GND"| pico
     pico_supply -.->|"Pico USB power input; verify"| pico
     pico -->|"GP10 ENA PWM; GP12/13 IN1/IN2"| motor_driver
@@ -224,7 +224,7 @@ independent disable path have been verified.
 | Motors | Rated voltage and safe stall/current limits |
 | Encoders | Supply voltage, output type, channel count, and counts per wheel revolution |
 | Power | Battery chemistry/voltage, fuse, switch, regulator output/current, and common-ground plan |
-| Host link | 3.3 V UART, 115200 8N1; Zero W `/dev/serial0` to Pico UART1 on GP8/GP9 |
+| Host link | 3.3 V binary UART, 460800 8N1; Zero W `/dev/serial0` to Pico UART1 on GP8/GP9 |
 
 ## Safety checks
 
@@ -234,12 +234,11 @@ independent disable path have been verified.
   shifter before GP21.
 - Cross UART TX/RX and connect the Zero and Pico grounds; do not connect their
   power rails through the UART wiring.
-- The Pico currently maps 5 rad/s to full L298N PWM duty as an open-loop
-  bench scale. It is not a calibrated wheel speed and has no encoder feedback.
-- W frames control motors only. L frames control LEDs only; motor watchdog
-  expiry does not turn off LEDs.
-- The agent owns `/dev/serial0` for both target transmission and button
-  reception; do not run two serial clients at once.
+- The current agent-compatible bench firmware leaves motor outputs disabled.
+  Keep motors disconnected or unpowered when using it.
+- The older ASCII controller and standalone motor test are separate
+  diagnostics, not the agent's UART protocol.
+- The agent owns `/dev/serial0`; do not run two serial clients at once.
 - Confirm the L298N motor-supply and logic-supply pins from its datasheet.
 - Never power a motor from a Pico GPIO or the Pico 3.3 V rail.
 - Tie grounds together only as required by the verified power and signal design.
