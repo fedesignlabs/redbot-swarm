@@ -3,8 +3,12 @@ import json
 from pathlib import Path
 import sqlite3
 import socket
+import struct
+import sys
 import tempfile
+import threading
 import time
+import types
 import unittest
 from unittest.mock import patch
 
@@ -12,15 +16,18 @@ BUS_INSTALLED = importlib.util.find_spec("zenoh") is not None
 if BUS_INSTALLED:
     import zenoh
     from google.protobuf.message import DecodeError
-    from redbot.v1.robot_pb2 import RobotState, TaskStatusUpdate
+    from redbot.v1.robot_pb2 import BenchSnapshot, RobotState, TaskStatusUpdate
     from redbot_swarm.agent import AgentStateStore, AgentUnavailableError, ZeroAgent
     from redbot_swarm.bus import (
         AgentBus, MAX_MESSAGE_BYTES, SCHEMA_VERSION, decode_message,
-        robot_key, state_report,
+        open_bus, robot_key, state_report,
     )
     from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
     from redbot_swarm.models import LedLevels
+    from redbot_swarm.protocol import UartPacket, encode_packet
     from redbot_swarm.robot_config import RobotConfig
+    from redbot_swarm.telemetry_monitor import SnapshotMonitor
+    from redbot_swarm.uart import PicoUartLink
     from redbot_swarm_server.bus import ServerBus
     from redbot_swarm_server.store import ServerStore
 
@@ -36,6 +43,34 @@ class BusContractTests(unittest.TestCase):
         ):
             with self.subTest(error=error), self.assertRaises(error):
                 decode_message(RobotState, payload, "robot-01")
+
+    def test_monitor_counts_repeats_gaps_wrap_and_reboots(self) -> None:
+        monitor = SnapshotMonitor()
+
+        def observe(boot, index, uptime, age=None, status="unknown"):
+            message = BenchSnapshot(
+                schema_version=SCHEMA_VERSION, robot_id="robot-01",
+                boot_id=boot, snapshot_index=index, uptime_ms=uptime,
+                range_status=status,
+            )
+            if age is not None:
+                message.range_age_ms = age
+            monitor.observe(message, 1.0)
+
+        observe(1, 0xFFFFFFFE, 100)
+        observe(1, 0xFFFFFFFF, 120, 0, "timeout")
+        observe(1, 1, 160, 40, "timeout")
+        observe(1, 1, 160, 40, "timeout")
+        observe(1, 0, 140, 20, "timeout")
+        observe(1, 2, 220, 0, "timeout")
+        observe(2, 1, 20)
+        counts, _, reading = monitor.read()
+        self.assertEqual((counts.received, counts.gaps, counts.duplicates), (7, 1, 1))
+        self.assertEqual((counts.out_of_order, counts.restarts, counts.range_results),
+                         (1, 1, 2))
+        self.assertEqual(reading.status, "unknown")
+        with self.assertRaises(ValueError):
+            observe(2, 2, 40, 0, "unknown")
 
 
 @unittest.skipUnless(BUS_INSTALLED, "requires host[bus]")
@@ -79,6 +114,77 @@ class ZenohIntegrationTests(unittest.TestCase):
                 return
             time.sleep(0.05)
         self.fail("Zenoh condition did not converge before timeout")
+
+    def test_uart_snapshot_reaches_zenoh_without_state_database_writes(self) -> None:
+        class FakeSerialPort:
+            def __init__(self, **kwargs):
+                self.incoming = b""
+
+            def read(self, size):
+                result, self.incoming = self.incoming[:size], self.incoming[size:]
+                return result
+
+            def close(self):
+                pass
+
+        serial_module = types.SimpleNamespace(
+            Serial=FakeSerialPort, SerialException=OSError,
+            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+        )
+        received = []
+        arrived = threading.Event()
+        listener = open_bus(self.endpoint)
+        self.addCleanup(listener.close)
+
+        def receive(sample):
+            message = decode_message(
+                BenchSnapshot, sample.payload.to_bytes(), "robot-01"
+            )
+            if message.boot_id == 42:
+                received.append(message)
+            else:
+                arrived.set()
+
+        subscriber = listener.declare_subscriber(
+            robot_key("robot-01", "telemetry/bench"), receive
+        )
+        with patch.dict(sys.modules, {"serial": serial_module}):
+            link = PicoUartLink("/dev/ttyTEST", protocol="binary")
+            self.addCleanup(link.close)
+            link.set_snapshot_handler(self.agent.publish_snapshot)
+
+            def send(boot_id, index, age):
+                link._port.incoming += encode_packet(UartPacket(
+                    0x87, index & 0xFF,
+                    struct.pack("<IBBHIQIH", index * 20, 5, 0, 234, age,
+                                boot_id, index, 8),
+                ))
+                link.read_frames()
+
+            self.eventually(lambda: send(1, 0, 0), arrived.is_set)
+            start = time.monotonic()
+            for index in range(1, 51):
+                time.sleep(max(0.0, start + (index - 1) * 0.02 - time.monotonic()))
+                send(42, index, ((index - 1) % 5) * 20)
+            send_rate = 49 / (time.monotonic() - start)
+            self.assertGreaterEqual(send_rate, 47.5)
+            self.assertLessEqual(send_rate, 52.5)
+            self.eventually(lambda: None, lambda: len(received) == 50)
+        self.assertEqual([message.snapshot_index for message in received], list(range(1, 51)))
+        monitor = SnapshotMonitor()
+        for message in received:
+            monitor.observe(message, time.monotonic())
+        counts, _, _ = monitor.read()
+        self.assertEqual((counts.received, counts.gaps, counts.range_results), (50, 0, 10))
+        message = received[0]
+        self.assertEqual((message.boot_id, message.snapshot_index, message.uptime_ms),
+                         (42, 1, 20))
+        self.assertEqual((message.range_status, message.range_mm, message.range_age_ms),
+                         ("ok", 234, 0))
+        self.assertTrue(message.front_bumper_pressed)
+        self.assertTrue(message.button_pressed)
+        self.assertEqual(message.button_count, 8)
+        self.assertEqual(self.store.list_robots(5), [])
 
     def test_state_capabilities_and_led_targets_survive_restart(self) -> None:
         self.eventually(

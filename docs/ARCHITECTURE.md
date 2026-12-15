@@ -127,6 +127,11 @@ unimplemented.
 Supported task types and fields depend on the robot's eventual sensors and
 localization support.
 
+The optional binary bench controller keeps motors disabled. Its separately
+enabled 50 Hz Zenoh snapshot stream leaves normal dashboard persistence
+unchanged and repeats the latest 10 Hz range result with its age. See
+[BUS.md](BUS.md#opt-in-50-hz-bench-snapshots) for deployment and acceptance.
+
 ### Software layers and processes
 
 ```mermaid

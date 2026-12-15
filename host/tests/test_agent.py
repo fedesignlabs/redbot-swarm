@@ -3,6 +3,8 @@ import os
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -18,6 +20,7 @@ from redbot_swarm.agent import (
 )
 from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
 from redbot_swarm.models import LedLevels, WheelTargets
+from redbot_swarm.uart import BenchSnapshot
 
 
 class FakePicoUartLink:
@@ -71,6 +74,142 @@ class ZeroAgentTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
+
+    def test_high_rate_uart_continues_while_http_is_blocked(self) -> None:
+        class StreamingUart(FakePicoUartLink):
+            def __init__(self) -> None:
+                super().__init__()
+                self.next_frame = time.monotonic()
+                self.index = 0
+
+            def set_snapshot_handler(self, handler) -> None:
+                self.handler = handler
+
+            def read_frames(self) -> list[str]:
+                now = time.monotonic()
+                if now >= self.next_frame:
+                    self.index += 1
+                    self.next_frame += 0.02
+                    self.handler(BenchSnapshot(
+                        1, self.index, self.index * 20,
+                        False, False, False, 0, 0, "timeout", None,
+                    ))
+                return []
+
+        uart = StreamingUart()
+        bus = Mock()
+        bus.take_led_levels.return_value = None
+        entered = threading.Event()
+        release = threading.Event()
+        recovered = threading.Event()
+        stop = threading.Event()
+        errors: list[BaseException] = []
+        store = AgentStateStore(self.state_path, self.robot_id)
+        store.save_active_task(self.task)
+        agent = ZeroAgent(
+            "http://localhost:8000", self.robot_id, "test-token",
+            store,
+            interval_seconds=1.0, uart_link=uart, bus=bus, high_rate_telemetry=True,
+        )
+
+        attempts = 0
+
+        def blocked_request(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            entered.set()
+            if attempts == 1:
+                if not release.wait(5):
+                    raise TimeoutError("test did not release HTTP request")
+                raise AgentUnavailableError("offline")
+            recovered.set()
+            return {**self.task, "status": "accepted"}
+
+        def run() -> None:
+            try:
+                agent._run_high_rate(stop)
+            except BaseException as exc:
+                errors.append(exc)
+
+        bus.update_task_status.side_effect = blocked_request
+        with patch.object(agent, "_call") as http:
+            thread = threading.Thread(target=run)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                before = bus.publish_snapshot.call_count
+                time.sleep(1.0)
+                self.assertGreaterEqual(bus.publish_snapshot.call_count - before, 45)
+                self.assertEqual(store.load_active_task(), self.task)
+                release.set()
+                self.assertTrue(recovered.wait(3))
+            finally:
+                stop.set()
+                release.set()
+                thread.join(6)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        http.assert_not_called()
+        self.assertEqual(store.load_active_task()["status"], "accepted")
+        self.assertGreaterEqual(bus.request_led_levels.call_count, 1)
+
+    def test_missing_snapshots_warn_and_recovery_is_reported(self) -> None:
+        class SnapshotUart(FakePicoUartLink):
+            def set_snapshot_handler(self, handler) -> None:
+                self.handler = handler
+
+        uart = SnapshotUart()
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
+            agent = ZeroAgent(
+                "http://localhost:8000", self.robot_id, "test-token",
+                AgentStateStore(self.state_path, self.robot_id),
+                interval_seconds=1.0, uart_link=uart, bus=Mock(),
+                high_rate_telemetry=True,
+            )
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            agent._check_snapshot_health(102.1)
+            agent._check_snapshot_health(103.0)
+        self.assertEqual(stderr.getvalue().count("snapshots missing"), 1)
+        with patch("redbot_swarm.agent.time.monotonic", return_value=103.1):
+            uart.handler(BenchSnapshot(
+                1, 1, 20, False, False, False, 0, None, "unknown", None
+            ))
+        self.assertFalse(agent._snapshot_warning)
+
+    def test_high_rate_state_records_button_changes_and_reports_sensors(self) -> None:
+        class SnapshotUart(FakePicoUartLink):
+            def set_snapshot_handler(self, handler) -> None:
+                self.handler = handler
+
+        uart = SnapshotUart([True, True, False], ["R,234"], ["C,1,0"])
+        store = AgentStateStore(self.state_path, self.robot_id)
+        bus = Mock()
+        bus.take_led_levels.return_value = None
+        agent = ZeroAgent(
+            "http://localhost:8000", self.robot_id, "test-token", store,
+            interval_seconds=1.0, uart_link=uart, bus=bus, high_rate_telemetry=True,
+        )
+        with patch.object(store, "record_button_state", wraps=store.record_button_state) as record:
+            agent._service_uart(100.0)
+        self.assertEqual(record.call_count, 2)
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.1):
+            agent._report_state(service_buzzer=False)
+        sensors = bus.report_state.call_args.args[0]["sensors"]
+        self.assertEqual(sensors["button"], {"pressed": False, "press_count": 1})
+        self.assertEqual(sensors["bumpers"], {"front_pressed": True, "rear_pressed": False})
+        self.assertEqual((sensors["front_range_status"], sensors["front_range_m"]),
+                         ("ok", 0.234))
+
+    def test_high_rate_cli_requires_binary_uart_and_robot_config(self) -> None:
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), self.assertRaises(SystemExit) as result:
+            main([
+                "--server-url", "http://localhost:8000",
+                "--robot-id", "robot-01", "--high-rate-telemetry",
+            ])
+        self.assertEqual(result.exception.code, 2)
+        self.assertIn("requires robot config and binary Pico UART", stderr.getvalue())
 
     def test_bus_mode_uses_no_http_for_state_leds_or_task_poll(self) -> None:
         bus = Mock()

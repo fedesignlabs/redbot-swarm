@@ -16,6 +16,7 @@ endif()
 # ====================================================================================
 
 option(PICO_NO_PICOTOOL "Skip the SDK's host-side picotool build" ON)
+option(REDBOT_HIGH_RATE_TELEMETRY "Enable 50 Hz bench snapshots" OFF)
 set(PICO_BOARD pico2_w CACHE STRING "Pico board")
 if(NOT PICO_BOARD STREQUAL "pico2" AND NOT PICO_BOARD STREQUAL "pico2_w")
     message(FATAL_ERROR "The bench controller supports pico2 and pico2_w only")
@@ -48,6 +49,10 @@ add_executable(redbot_pico2_bench_controller
     ../src/packet_protocol.c
 )
 target_include_directories(redbot_pico2_bench_controller PRIVATE ../include)
+if(REDBOT_HIGH_RATE_TELEMETRY)
+    target_compile_definitions(redbot_pico2_bench_controller PRIVATE REDBOT_HIGH_RATE_TELEMETRY=1)
+    target_link_libraries(redbot_pico2_bench_controller PRIVATE pico_rand)
+endif()
 target_link_libraries(redbot_pico2_bench_controller PRIVATE
     pico_stdlib hardware_irq hardware_pwm hardware_uart FreeRTOS-Kernel-Heap4
 )

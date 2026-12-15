@@ -10,10 +10,11 @@ the server's bearer-protected HTTP API and authenticated WebSocket, with HTTP
 polling as a fallback.
 
 This is the Stage 1B messaging foundation, not completion of Stage 1B hardware
-acceptance. Telemetry still follows the agent's reporting interval; the dashboard
-checks for changes once a second. This change does not enable high-rate telemetry,
-new sensor drivers or motor commands. It requires no Pico changes or flashing.
-Keep the existing binary UART configuration and baud rate.
+acceptance. The normal persisted state follows the agent's reporting interval;
+the dashboard checks for changes once a second. The separate opt-in 50 Hz
+bench stream below requires updated Pico firmware. It does not add sensor
+drivers or motor commands. The base bus requires no Pico changes or flashing;
+keep the existing binary UART configuration and baud rate.
 
 ## Prerequisites
 
@@ -260,6 +261,105 @@ Start the original manual tunnel in another terminal, then restart the agent.
 Keep the robot TOML and bus setting unless also rolling back the bus itself.
 The disabled unit/config/key may remain; remove only the dedicated public-key
 entry on the server if retiring this access, never the entire `authorized_keys`.
+
+## Opt-in 50 Hz bench snapshots
+
+The Pico sends a separate snapshot every 20 ms while continuing the existing
+10 Hz/edge safety and range telemetry. The Zero forwards snapshots on
+`swarm/robot/{robot_id}/telemetry/bench` as `BenchSnapshot` Protobuf messages.
+The server does not subscribe or persist this stream; the existing dashboard,
+state rate, LEDs and HTTP tasks are unchanged. During an HTTP outage a separate
+bounded network worker handles tasks while the main agent loop services UART.
+The stream is best effort; Zenoh drops on congestion rather than blocking UART.
+Hardware rate, loss and CPU use must still be measured. **Keep motors
+disconnected or unpowered.** This does not enable motor commands.
+
+The HC-SR04 remains at 10 Hz. Snapshots repeat its last status and distance:
+`range_age_ms` is absent and status is `unknown` before the first result.
+Afterward the age is measured from completion of the last result, including
+timeout or out-of-range results; `range_mm` is present only for a valid result.
+The per-boot ID, wrapping source uptime and 32-bit scheduled snapshot index
+support gap and restart detection. The 16-bit Pico button count can wrap and
+is separate from the Zero's persisted button count.
+
+### Enable
+
+1. Use the same feature revision in the Zero checkout and install the host
+   package into the agent's existing virtual environment. Preserve the existing
+   robot TOML, tunnel, service and secret settings. The agent requires both
+   `REDBOT_ROBOT_CONFIG` and binary UART; the default is unchanged.
+2. On the Windows build PC, with the Pico SDK/toolchain and
+   `FREERTOS_KERNEL_PATH` configured as in the
+   [bench build instructions](../README.md#static-freertos-binary-uart-bench-controller),
+   enable the flag in the VS Code Flash task's existing build directory:
+
+   ```powershell
+   cmake -S firmware\pico2_controller -B firmware\pico2_controller\build -G Ninja -DREDBOT_HIGH_RATE_TELEMETRY=ON
+   cmake --build firmware\pico2_controller\build --parallel
+   ```
+
+   Use the bench project's existing **Flash** task after the Zero has the
+   updated agent. The task reconfigures the same directory and retains the
+   CMake cache flag. Do not use the legacy controller's Flash task.
+3. Add `REDBOT_HIGH_RATE_TELEMETRY=1` to the existing protected
+   `/etc/redbot-swarm/agent.env`, without replacing other entries, and restart
+   `redbot-agent.service`. Alternatively run the agent with
+   `--high-rate-telemetry`. Invalid prerequisites fail at startup. If matching
+   firmware does not send snapshots, the journal warns after two seconds and
+   logs recovery once they resume.
+
+### Measure and accept
+
+On the Zero, using its agent environment and robot ID (the existing tunnel
+must be active):
+
+```bash
+cd ~/redbot-swarm
+.venv/bin/python -m redbot_swarm.telemetry_monitor --robot-id robot-01 --interval 60
+```
+
+The monitor can also run against the router on the RPi 4 using that machine's
+host package and loopback endpoint. It reports received snapshots and rate,
+observed range-result changes and rate, sequence gaps, duplicates, out-of-order
+packets, restarts, age since the last accepted snapshot, and the range status
+and age at receipt. The `range_results` count is a lower bound: results missed
+between received snapshots cannot be reconstructed. A gap represents missing
+scheduled slots after the first observed snapshot, including source scheduling,
+UART and Zenoh loss; it cannot identify the cause. Late packets can make gaps
+overstate permanent loss. The first interval, periods before subscription, and
+intervals across disconnects are not complete loss measurements.
+
+With the system otherwise idle, record at least ten successive 60-second
+intervals. Target 49-51 snapshots/s, 9-11 distinct range results/s and zero
+gaps, duplicates or out-of-order packets in each steady interval. Investigate
+misses rather than claiming acceptance. The range may legitimately report
+timeouts; the rate counts completed results, not only valid distances.
+`last_accepted_age_s` should remain near zero and
+`range_age_at_receive_ms` should normally cycle upward then reset.
+
+On the Zero, compare agent CPU before and after enabling with the same monitor
+and workload. For interval CPU, use the second and later samples from:
+
+```bash
+pid="$(systemctl show redbot-agent.service --property=MainPID --value)"
+top -b -d 10 -p "$pid"
+```
+
+Record CPU alongside the rate and gap results; do not assume the Zero W meets
+the target without measurement. Verify button/buzzer and all four LEDs, task
+retention during an HTTP interruption, and recovery after restoring HTTP,
+restarting the router/tunnel and rebooting the Pico. Snapshot gaps during a
+deliberate interruption are expected. Check agent and tunnel journals for
+errors and verify the normal dashboard still updates.
+
+### Disable
+
+Remove `REDBOT_HIGH_RATE_TELEMETRY` from the agent environment and restart the
+agent. To stop the additional UART traffic too, reconfigure the bench build
+directory with `-DREDBOT_HIGH_RATE_TELEMETRY=OFF`, rebuild and flash the
+default bench image using the same Flash task. The newer agent safely ignores
+valid snapshots when the option is off. Keep the existing binary UART and bus
+settings if those features remain in use.
 
 ## Acceptance before PR
 

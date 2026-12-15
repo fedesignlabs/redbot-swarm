@@ -7,6 +7,7 @@ enum {
     REDBOT_BENCH_CMD_LEDS = 0x03,
     REDBOT_BENCH_TEL_SAFETY_IO = 0x84,
     REDBOT_BENCH_TEL_RANGE = 0x85,
+    REDBOT_BENCH_TEL_SNAPSHOT = 0x87,
     REDBOT_BENCH_RANGE_OK = 0,
     REDBOT_BENCH_RANGE_TIMEOUT = 1,
     REDBOT_BENCH_RANGE_OUT_OF_RANGE = 2,
@@ -48,6 +49,14 @@ bool redbot_bench_safety_packet(
 bool redbot_bench_range_packet(
     const redbot_bench_sensors_t *sensors,
     uint8_t sequence,
+    redbot_packet_t *packet
+);
+bool redbot_bench_snapshot_packet(
+    const redbot_bench_sensors_t *sensors,
+    uint32_t timestamp_ms,
+    uint32_t range_age_ms,
+    uint64_t boot_id,
+    uint32_t snapshot_index,
     redbot_packet_t *packet
 );
 

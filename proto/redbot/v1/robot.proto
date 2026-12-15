@@ -59,3 +59,20 @@ message TaskStatusUpdate {
   optional double progress = 5;
   optional string message = 6;
 }
+
+message BenchSnapshot {
+  uint32 schema_version = 1;
+  string robot_id = 2;
+  fixed64 boot_id = 3;
+  uint32 snapshot_index = 4;
+  uint32 uptime_ms = 5;
+  bool front_bumper_pressed = 6;
+  bool rear_bumper_pressed = 7;
+  bool button_pressed = 8;
+  // Absent until the first HC-SR04 result is recorded.
+  optional uint32 range_age_ms = 9;
+  // "unknown", "ok", "timeout", or "out_of_range".
+  string range_status = 10;
+  optional uint32 range_mm = 11;
+  uint32 button_count = 12;
+}

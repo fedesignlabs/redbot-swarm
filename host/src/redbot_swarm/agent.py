@@ -5,8 +5,10 @@ import math
 import os
 import sqlite3
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -21,6 +23,7 @@ from redbot_swarm.motion.kinematics import differential_drive_targets
 from redbot_swarm.remote.keys import velocity_command_key
 from redbot_swarm.robot_config import RobotConfig
 from redbot_swarm.uart import (
+    BenchSnapshot,
     PicoUartLink,
     UARTError,
     parse_button_state_frame,
@@ -32,6 +35,7 @@ if TYPE_CHECKING:
     from redbot_swarm.bus import AgentBus
 
 UART_SERVICE_INTERVAL_SECONDS = 0.02
+HIGH_RATE_UART_SERVICE_INTERVAL_SECONDS = 0.005
 UART_TARGET_INTERVAL_SECONDS = 0.1
 BUTTON_STATE_STALE_AFTER_SECONDS = 1.0
 BUMPER_STATE_STALE_AFTER_SECONDS = 1.0
@@ -278,6 +282,7 @@ class ZeroAgent:
         uart_test_duration_seconds: float = 5.0,
         buzzer: GpioBuzzer | None = None,
         bus: "AgentBus | None" = None,
+        high_rate_telemetry: bool = False,
     ) -> None:
         if bus is None and (not server_url or token is None):
             raise AgentStateError("HTTP mode requires a server URL and token")
@@ -290,6 +295,10 @@ class ZeroAgent:
             raise AgentStateError("Pico UART is required for a UART motor test")
         if buzzer is not None and uart_link is None:
             raise AgentStateError("Pico UART is required for button buzzer control")
+        if high_rate_telemetry and (uart_link is None or bus is None):
+            raise AgentStateError("high-rate telemetry requires Pico UART and Zenoh")
+        if high_rate_telemetry and test_wheel_targets is not None:
+            raise AgentStateError("high-rate bench telemetry does not allow motor tests")
         if (
             not math.isfinite(uart_test_duration_seconds)
             or uart_test_duration_seconds <= 0.0
@@ -300,6 +309,20 @@ class ZeroAgent:
         self.uart_link = uart_link
         self.buzzer = buzzer
         self.bus = bus
+        self.high_rate_telemetry = high_rate_telemetry
+        self._last_snapshot_at: float | None = None
+        self._snapshot_warning = False
+        self._snapshot_started_at = time.monotonic()
+        self._sensor_lock = threading.Lock()
+        self._persisted_button_pressed: bool | None = None
+        self._persisted_button_count = 0
+        if high_rate_telemetry:
+            (
+                self._persisted_button_pressed,
+                self._persisted_button_count,
+            ) = state_store.load_button_state()
+            assert uart_link is not None
+            uart_link.set_snapshot_handler(self._publish_snapshot)
         self._button_state_received_at: float | None = None
         self._bumper_state_received_at: float | None = None
         self._front_bumper_pressed: bool | None = None
@@ -345,7 +368,28 @@ class ZeroAgent:
         except BusRejectedError as exc:
             raise AgentServerError(str(exc)) from exc
 
-    def _report_state(self) -> None:
+    def _publish_snapshot(self, snapshot: BenchSnapshot) -> None:
+        if self.bus is None:
+            raise AgentStateError("snapshot received without a Zenoh bus")
+        self.bus.publish_snapshot(snapshot)
+        self._last_snapshot_at = time.monotonic()
+        if self._snapshot_warning:
+            print("Pico high-rate snapshots received again.", flush=True)
+            self._snapshot_warning = False
+
+    def _check_snapshot_health(self, now: float) -> None:
+        last = self._last_snapshot_at
+        if last is None:
+            last = self._snapshot_started_at
+        if now - last > 2.0 and not self._snapshot_warning:
+            print(
+                "Pico high-rate snapshots missing; check firmware, UART and bus.",
+                file=sys.stderr,
+                flush=True,
+            )
+            self._snapshot_warning = True
+
+    def _report_state(self, *, service_buzzer: bool = True) -> None:
         task_id = (
             self.active_task["task_id"]
             if self.active_task is not None
@@ -355,16 +399,27 @@ class ZeroAgent:
             sensors: dict[str, Any] = {"status": "unknown"}
         else:
             now = time.monotonic()
-            button_pressed, button_press_count = (
-                self.state_store.load_button_state()
-            )
+            with self._sensor_lock:
+                button_received_at = self._button_state_received_at
+                bumper_received_at = self._bumper_state_received_at
+                front_bumper_pressed = self._front_bumper_pressed
+                rear_bumper_pressed = self._rear_bumper_pressed
+                range_received_at = self._range_state_received_at
+                range_status = self._range_status
+                distance_mm = self._range_distance_mm
+                button_pressed = self._persisted_button_pressed
+                button_press_count = self._persisted_button_count
+            if not self.high_rate_telemetry:
+                button_pressed, button_press_count = (
+                    self.state_store.load_button_state()
+                )
             if (
                 button_pressed is None
-                or self._button_state_received_at is None
-                or now - self._button_state_received_at
+                or button_received_at is None
+                or now - button_received_at
                 > BUTTON_STATE_STALE_AFTER_SECONDS
             ):
-                if self.buzzer is not None:
+                if service_buzzer and self.buzzer is not None:
                     self.buzzer.set_active(False)
                 button_sensor = {
                     "status": "unknown",
@@ -377,27 +432,24 @@ class ZeroAgent:
                 }
 
             if (
-                self._bumper_state_received_at is None
-                or now - self._bumper_state_received_at
+                bumper_received_at is None
+                or now - bumper_received_at
                 > BUMPER_STATE_STALE_AFTER_SECONDS
             ):
                 bumper_sensor = {"status": "unknown"}
             else:
                 bumper_sensor = {
-                    "front_pressed": self._front_bumper_pressed,
-                    "rear_pressed": self._rear_bumper_pressed,
+                    "front_pressed": front_bumper_pressed,
+                    "rear_pressed": rear_bumper_pressed,
                 }
 
             if (
-                self._range_state_received_at is None
-                or now - self._range_state_received_at
+                range_received_at is None
+                or now - range_received_at
                 > RANGE_STATE_STALE_AFTER_SECONDS
             ):
                 range_status = "unknown"
                 distance_mm = None
-            else:
-                range_status = self._range_status
-                distance_mm = self._range_distance_mm
             sensors = {
                 "button": button_sensor,
                 "bumpers": bumper_sensor,
@@ -442,8 +494,16 @@ class ZeroAgent:
                         flush=True,
                     )
                 else:
-                    self._button_state_received_at = now
-                    self.state_store.record_button_state(pressed)
+                    if not self.high_rate_telemetry or (
+                        pressed != self._persisted_button_pressed
+                    ):
+                        press_count = self.state_store.record_button_state(pressed)
+                    else:
+                        press_count = self._persisted_button_count
+                    with self._sensor_lock:
+                        self._persisted_button_pressed = pressed
+                        self._persisted_button_count = press_count
+                        self._button_state_received_at = now
                     if self.buzzer is not None:
                         self.buzzer.set_active(pressed)
             elif frame.startswith("C,"):
@@ -456,9 +516,10 @@ class ZeroAgent:
                         flush=True,
                     )
                 else:
-                    self._bumper_state_received_at = now
-                    self._front_bumper_pressed = front_pressed
-                    self._rear_bumper_pressed = rear_pressed
+                    with self._sensor_lock:
+                        self._bumper_state_received_at = now
+                        self._front_bumper_pressed = front_pressed
+                        self._rear_bumper_pressed = rear_pressed
             elif frame.startswith("R,"):
                 try:
                     range_status, distance_mm = parse_range_frame(frame)
@@ -469,9 +530,10 @@ class ZeroAgent:
                         flush=True,
                     )
                 else:
-                    self._range_state_received_at = now
-                    self._range_status = range_status
-                    self._range_distance_mm = distance_mm
+                    with self._sensor_lock:
+                        self._range_state_received_at = now
+                        self._range_status = range_status
+                        self._range_distance_mm = distance_mm
             else:
                 print(
                     f"discarded unknown Pico UART frame {frame!r}",
@@ -573,11 +635,15 @@ class ZeroAgent:
         self.active_task = task
         self.needs_acknowledgement = True
 
-    def step(self) -> None:
-        self._service_uart(time.monotonic())
+    def step(self, *, service_uart: bool = True) -> None:
+        if service_uart:
+            self._service_uart(time.monotonic())
         if self.bus is not None:
-            self._poll_led_levels()
-            self._report_state()
+            if service_uart:
+                self._poll_led_levels()
+            else:
+                self.bus.request_led_levels()
+            self._report_state(service_buzzer=service_uart)
         if self.active_task is None:
             if self.bus is None:
                 self._report_state()
@@ -633,6 +699,10 @@ class ZeroAgent:
                 flush=True,
             )
 
+        if self.high_rate_telemetry:
+            self._run_high_rate()
+            return
+
         next_report_at = time.monotonic()
         try:
             while True:
@@ -663,6 +733,38 @@ class ZeroAgent:
             ):
                 self.uart_link.send_wheel_targets(WheelTargets(0.0, 0.0))
                 self._uart_stop_sent = True
+
+    def _run_high_rate(self, stop: threading.Event | None = None) -> None:
+        print(
+            "High-rate snapshots enabled; expecting 50 Hz Pico firmware.",
+            flush=True,
+        )
+
+        def network_step() -> None:
+            try:
+                self.step(service_uart=False)
+            except AgentUnavailableError as exc:
+                self._set_connection(False, str(exc))
+            else:
+                self._set_connection(True)
+
+        next_report_at = time.monotonic()
+        future: Future[None] | None = None
+        stop = stop or threading.Event()
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="redbot-network") as pool:
+            while not stop.is_set():
+                now = time.monotonic()
+                self._service_uart(now)
+                self._check_snapshot_health(now)
+                if future is not None and future.done():
+                    future.result()
+                    future = None
+                if future is None and now >= next_report_at:
+                    future = pool.submit(network_step)
+                    next_report_at = now + self.interval_seconds
+                stop.wait(HIGH_RATE_UART_SERVICE_INTERVAL_SECONDS)
+        if future is not None:
+            future.result()
 
 
 def _url_is_loopback(server_url: str) -> bool:
@@ -728,6 +830,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Pico UART protocol (default: ascii; binary is static bench only)",
     )
     parser.add_argument(
+        "--high-rate-telemetry",
+        action="store_true",
+        help="publish 50 Hz bench snapshots (requires binary UART, Zenoh and matching firmware)",
+    )
+    parser.add_argument(
         "--buzzer-gpio",
         type=_bcm_gpio_pin,
         default=os.environ.get(
@@ -752,6 +859,10 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    high_rate_env = os.environ.get("REDBOT_HIGH_RATE_TELEMETRY", "0")
+    if high_rate_env not in ("0", "1"):
+        parser.error("REDBOT_HIGH_RATE_TELEMETRY must be 0 or 1")
+    args.high_rate_telemetry = args.high_rate_telemetry or high_rate_env == "1"
     robot_config = None
     if args.robot_config is not None:
         try:
@@ -769,6 +880,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("--server-url must be an HTTP(S) URL with a hostname")
     if not args.robot_id:
         parser.error("--robot-id or REDBOT_ROBOT_ID is required")
+    if args.high_rate_telemetry and (
+        robot_config is None or not args.serial_device or args.uart_protocol != "binary"
+    ):
+        parser.error("high-rate telemetry requires robot config and binary Pico UART")
     try:
         velocity_command_key(args.robot_id)
     except ValueError as exc:
@@ -855,6 +970,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     uart_test_duration_seconds=args.duration_seconds or 5.0,
                     buzzer=buzzer,
                     bus=bus,
+                    high_rate_telemetry=args.high_rate_telemetry,
                 )
                 agent.run()
     except KeyboardInterrupt:
