@@ -19,19 +19,18 @@ The initial software boundary is:
   sensor state. The Zero 2 W uses the Pico button state to control a buzzer.
 
 The PC server MVP is implemented in `server/` with a FastAPI API, dashboard,
-SQLite storage, and a simulated robot. The Zero agent can report state and
-accept tasks, but does not execute them. Motion and health remain unknown;
-when configured for the Pico UART, the agent reports the debounced button
-state, press count, bumper state, and HC-SR04 front range under sensors.
-It also polls the server for desired LED levels and sends them to the Pico
-over UART. Accepted work is retained locally through a PC disconnect.
+SQLite storage, and a simulated robot. The Zero agent reports state, retains
+accepted tasks locally, and carries robot state, capabilities, LED targets,
+and task traffic over Zenoh. The
+dashboard and administrative API remain HTTP/WebSocket services. The agent
+does not execute tasks or issue motor commands.
 
 The Zero 2 W remains the intended host target. An original Zero W can be used
 for interim development with an ARMv6-compatible 32-bit OS and Python 3.11 or
-newer. The host agent has no mandatory runtime dependencies; the optional
-`uart` extra adds PySerial, and the `pi` extra adds GPIO Zero and lgpio for the
-Zero-side buzzer. Validate transport dependencies and command rates on the
-Zero W before relying on it for the complete robot. See
+newer. The host agent requires Zenoh, Protobuf, and PySerial; the optional
+`pi` extra adds GPIO Zero and lgpio for the Zero-side buzzer. Validate
+dependency support and telemetry performance on the Zero W before relying on
+it for the complete robot. See
 [ADR-0005](docs/adr/0005-use-zero-w-as-interim-host.md).
 
 For using a Raspberry Pi 3 Model B+ as the onboard host, see the
@@ -46,23 +45,16 @@ final-product hardware plan is in [docs/HARDWARE_PLAN.md](docs/HARDWARE_PLAN.md)
 See [docs/adr/](docs/adr/README.md) for architecture decisions and their
 rationale.
 
-## Optional Zenoh / Protobuf bus
+## Robot transport and telemetry
 
-The Stage 1B messaging foundation is opt-in: state, capabilities, LED targets and
-task claim/acknowledgement use Zenoh with versioned Protobuf contracts, while
-the server keeps the durable task database and the agent keeps its local task
-state. A bus-mode agent makes no HTTP calls and needs no `REDBOT_AGENT_TOKEN`;
-the server's bearer token still protects the dashboard and API. The dashboard
-supports authenticated WebSocket snapshots with HTTP
-polling fallback. Existing HTTP deployments remain supported.
-See [deployment, acceptance and rollback](docs/BUS.md) before enabling the bus.
-The base bus needs no Pico reflash or UART baud-rate change. An additional
-[opt-in 50 Hz bench stream](docs/BUS.md#opt-in-50-hz-bench-snapshots) requires
-updated Pico firmware and agent configuration; range sampling remains 10 Hz.
-
-For reboot-safe operation, the bus guide also includes an opt-in
-[supervised SSH tunnel](docs/BUS.md#supervised-tunnel-on-the-zero) with a dedicated
-forwarding key, systemd retries and agent startup ordering.
+Zenoh with versioned Protobuf messages is the only supported robot-to-server
+transport. Robot traffic crosses the network through a supervised SSH
+loopback tunnel; the Zero agent has no server URL or bearer-token setting.
+HTTP and authenticated WebSockets remain for the dashboard and administrative
+API. The binary Pico UART at 460800 baud and 50 Hz snapshots are the agent's
+only UART mode; the separate bench firmware keeps motor outputs disabled and
+range sampling at 10 Hz. See [BUS.md](docs/BUS.md) for deployment, security,
+hardware acceptance, and rollback procedures.
 
 ## Develop
 
@@ -79,162 +71,41 @@ $env:PYTHONPATH = "host\src"
 python -m unittest discover -s host\tests -v
 ```
 
-### PC server MVP
+### PC server and simulator
 
-The server is a separate package so its FastAPI dependencies are not installed
-on the robot's Zero. From the repository root in PowerShell, install it in a
-dedicated environment:
+The server is a separate package from the host agent. In a dedicated
+PowerShell environment, install both packages and start the loopback Zenoh
+router:
 
 ```powershell
 python -m venv .venv-server
 .\.venv-server\Scripts\Activate.ps1
-python -m pip install -e .\host
-python -m pip install -e ".\server[test]"
-python -m redbot_swarm_server --database server\data\redbot_server.sqlite3
+python -m pip install -e .\host -e ".\server[test]"
+zenohd -c config\zenoh-router.json5
 ```
 
-Open `http://127.0.0.1:8000` for the dashboard. In another terminal, activate
-the same environment and start a simulated robot:
+In another terminal using the same environment, start the server and simulator:
+
+```powershell
+$env:REDBOT_SERVER_TOKEN = "<dashboard-secret>"
+python -m redbot_swarm_server --database server\data\redbot_server.sqlite3
+```
 
 ```powershell
 .\.venv-server\Scripts\Activate.ps1
 python -m redbot_swarm_server.simulator --robot-id sim-01
 ```
 
-Start additional simulator processes with different robot IDs to see multiple
-robots. Select a robot to see its reported range and bumper readings on the
-schematic; offline or unavailable readings are marked stale. Wheel speed
-feedback is not implemented. The dashboard can set desired server-side LED
-brightness for the selected robot; the Zero agent forwards it to the Pico on
-its next poll when UART is configured. The simulator does not have a Pico and
-cannot apply LED levels. Queue a task in the dashboard and watch its
-accepted/running/completed state update. The simulator continues a task
-locally while the server is unavailable, then reports its state after
-reconnecting. Run the server tests with
-`python -m unittest discover -s server\tests -v`. The API schema is available
-at `http://127.0.0.1:8000/docs`.
+The dashboard at `http://127.0.0.1:8000` queues tasks and sets LED targets.
+The simulator and Zero use Zenoh for robot state, task, and LED traffic.
+`REDBOT_ZENOH_ENDPOINT` defaults to `tcp/127.0.0.1:7447`; keep the router
+loopback-only. Set `REDBOT_SERVER_TOKEN` when binding the HTTP server beyond
+localhost; this token protects dashboard/admin access only and is never placed
+on the robot.
 
-The server binds to localhost by default. To bind to a LAN interface, set
-`REDBOT_SERVER_TOKEN` to a random secret of at least 32 characters; the server
-refuses non-loopback binds without it. The browser dashboard asks for the
-token, while the Zero agent reads it from `REDBOT_AGENT_TOKEN`.
-
-### Connect a Zero on a trusted LAN
-
-Generate a secret once and transfer it to the PC and Pi through a trusted
-channel; do not commit it to the repository. On the PC, find its private IPv4
-address with `ipconfig`, set the token, and bind the server:
-
-```powershell
-python -c "import secrets; print(secrets.token_urlsafe(32))"
-$env:REDBOT_SERVER_TOKEN = "<generated-secret>"
-python -m redbot_swarm_server --host 0.0.0.0 --port 8000
-```
-
-Stop any existing local server on port 8000 before starting LAN mode. Configure
-the same token as `REDBOT_AGENT_TOKEN` on the Pi; do not put it in source
-control.
-
-Allow TCP port 8000 through Windows Firewall for the private network only. On
-the Pi, create an environment and install only the lightweight host package.
-Then configure the PC URL, robot ID, same token, and Pico serial device:
-
-```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python3 -m pip install -e "./host[uart,pi]"
-export REDBOT_SERVER_URL="http://<PC-LAN-IP>:8000"
-export REDBOT_ROBOT_ID="robot-01"
-export REDBOT_AGENT_TOKEN="<same-generated-secret>"
-export REDBOT_SERIAL_DEVICE="/dev/serial0"
-export REDBOT_BUZZER_GPIO="17"
-curl -H "Authorization: Bearer $REDBOT_AGENT_TOKEN" "$REDBOT_SERVER_URL/healthz"
-python -m redbot_swarm.agent
-```
-
-Do not use `localhost` or `127.0.0.1` for the PC URL; those refer to the Pi
-itself. The agent reports unknown motion and health, reports Pico button
-state, press count, bumper state, and front range when UART is enabled, polls
-for tasks and server LED targets, and stores an accepted task in
-`~/.redbot-swarm/<robot-id>.sqlite3`. It re-acknowledges that task after
-reconnecting, but does not execute or complete it. Therefore, later tasks stay
-queued while one is accepted. The agent owns `/dev/serial0` while Pico UART is
-enabled; do not run the standalone `redbot-uart-test` at the same time.
-
-#### Start the Zero agent automatically at boot
-
-The Zero agent can run under `systemd`. On the Pi, use the same checkout and
-virtual environment from the setup above. The environment file holds the
-shared token and is readable only by root and the service user's primary
-group. The service runs as that unprivileged user, starts after networking is
-online, and restarts if the agent exits.
-
-```sh
-# Record the account and home directory used by the service.
-PI_USER="$(id -un)"
-PI_HOME="$HOME"
-
-# Create a protected directory and an environment file readable by the service group.
-sudo install -d -o root -g "$(id -gn)" -m 0750 /etc/redbot-swarm
-sudo install -o root -g "$(id -gn)" -m 0640 /dev/null /etc/redbot-swarm/agent.env
-
-# Enter the token without echoing it; save it with the server URL and robot ID.
-read -r -s -p 'Bearer token: ' REDBOT_AGENT_TOKEN
-printf '\n'
-{
-  printf '%s\n' 'REDBOT_SERVER_URL=http://<PC-LAN-IP>:8000'
-  printf '%s\n' 'REDBOT_ROBOT_ID=robot-01'
-  printf '%s\n' 'REDBOT_SERIAL_DEVICE=/dev/serial0'
-  printf '%s\n' 'REDBOT_BUZZER_GPIO=17'
-  printf 'REDBOT_AGENT_TOKEN=%s\n' "$REDBOT_AGENT_TOKEN"
-} | sudo tee /etc/redbot-swarm/agent.env >/dev/null
-unset REDBOT_AGENT_TOKEN
-
-# Install a boot-starting systemd unit; the shell expands the user and home paths.
-sudo tee /etc/systemd/system/redbot-agent.service >/dev/null <<EOF
-[Unit]
-Description=RedBot Swarm Zero agent
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-Type=simple
-User=$PI_USER
-WorkingDirectory=$PI_HOME/redbot-swarm
-EnvironmentFile=/etc/redbot-swarm/agent.env
-ExecStart=$PI_HOME/redbot-swarm/.venv/bin/python -m redbot_swarm.agent --interval 1 --state-file $PI_HOME/.redbot-swarm/robot-01.sqlite3
-Restart=on-failure
-RestartSec=5
-UMask=0077
-NoNewPrivileges=true
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-# Register the unit for boot and start it now.
-sudo systemctl daemon-reload
-sudo systemctl enable --now redbot-agent.service
-
-# Check whether it is enabled, running, and successfully contacting the server.
-systemctl is-enabled redbot-agent.service
-systemctl is-active redbot-agent.service
-journalctl -u redbot-agent.service -n 10 --no-pager
-```
-
-Replace `<PC-LAN-IP>` with the PC's current LAN address. If the checkout is
-not at `$HOME/redbot-swarm`, adjust `WorkingDirectory` and `ExecStart` in the
-unit before enabling it. Check the systemd status and logs after reboot.
-
-This configures automatic startup only for the Pi agent. The PC server is
-still started manually and must be running and reachable for the agent to
-report online; it is not currently installed as a Windows service or scheduled
-task.
-
-The bearer token is sent over plain HTTP, so use this only on a trusted,
-private LAN. Do not port-forward the service or use it on an untrusted network;
-TLS or a VPN is needed for that. This MVP uses one shared token for the
-dashboard and all robots; it does not provide per-robot permissions.
+For Zero deployment, SSH key provisioning, and the boot-supervised tunnel,
+follow the required [Zenoh deployment guide](docs/BUS.md). Do not expose the
+Zenoh router directly to the LAN.
 
 ### Raspberry Pi Zero W dry-run bring-up
 
@@ -266,71 +137,56 @@ The geometry values above are illustrative; replace them with measurements
 for the assembled robot. This command prints the planned command key and
 calculated wheel targets. It does not open a network or serial connection,
 use GPIO, or control motors. The server agent is separate from this dry-run:
-it retains accepted tasks and does not execute them. Without a configured
-Pico UART it reports sensors as unknown; with UART enabled it reports button
-state/count, bumpers, and front range, while motion and health remain unknown.
+it retains accepted tasks and does not execute them. It requires the binary
+Pico UART and reports button state/count, bumpers, and front range from the
+Pico's 50 Hz snapshots, while motion and health remain unknown.
 
 Configure the Zero W serial port before connecting it to the Pico:
 
 1. Run `sudo raspi-config`.
 2. Under **Interface Options > Serial Port**, disable the serial login shell
    and enable the serial hardware.
-3. Reboot, then confirm `/dev/serial0` exists. The link settings are 115200
+3. Reboot, then confirm `/dev/serial0` exists. The agent link uses 460800
    baud, 8N1, with no hardware flow control.
 
-Set `REDBOT_SERIAL_DEVICE=/dev/serial0` for button, bumper, and range telemetry
-and the integrated motor/LED interface. The agent defaults the Zero buzzer to
-BCM GPIO17; install the `pi` extra and wire it as described in
+Set `REDBOT_SERIAL_DEVICE=/dev/serial0` for mandatory binary snapshots,
+button/bumpers, range telemetry, and LED commands. The agent defaults the Zero
+buzzer to BCM GPIO17; install the `pi` extra and wire it as described in
 [WIRING.md](docs/WIRING.md). Only one process can own the UART; stop
-`redbot-agent` before running the standalone `redbot-uart-test` or
-`redbot-led-test`.
+`redbot-agent` before running any standalone UART tool.
 
-#### Integrated Zero-to-Pico motor, LED, and button interface
+#### Current Zero-to-Pico agent link
 
-Flash the Pico controller image described below and connect the boards
-according to [WIRING.md](docs/WIRING.md). Before connecting the motors, verify
-the exact L298N module, remove its ENA/ENB jumpers when using Pico PWM, confirm
-that its inputs accept 3.3 V logic, and provide an independent motor-disable
-path. Raise the wheels for all initial tests. The firmware maps wheel targets
-to open-loop PWM; it has no encoder feedback or calibrated speed control.
-Install the optional PySerial and Pi GPIO extras if they are not already
-installed:
+The agent requires the static FreeRTOS binary UART firmware described below.
+It reports sensor snapshots to the server and forwards server LED targets.
+The image keeps motor outputs disabled; the agent has no motor-command path.
+Install the optional Pi GPIO extra only if using the button buzzer:
 
 ```sh
-python3 -m pip install -e "./host[uart,pi]"
+python3 -m pip install -e "./host[pi]"
 ```
 
-Stop the systemd agent so the foreground agent below is the sole UART owner.
-Load its server settings, then run a short, low-speed motor test using
-measured geometry (the values below are illustrative):
+Set the required agent environment in `/etc/redbot-swarm/agent.env` and keep
+the supervised tunnel and agent services enabled:
 
-```sh
-sudo systemctl stop redbot-agent.service
-set -a
-. /etc/redbot-swarm/agent.env
-set +a
-redbot-agent \
-  --serial-device /dev/serial0 \
-  --wheel-radius-m 0.05 \
-  --track-width-m 0.30 \
-  --linear-m-s 0.02 \
-  --angular-rad-s 0 \
-  --duration-seconds 1
+```ini
+REDBOT_ROBOT_CONFIG=/home/<user>/robot.toml
+REDBOT_SERIAL_DEVICE=/dev/serial0
+REDBOT_BUZZER_GPIO=17
 ```
 
-The agent sends wheel targets at 10 Hz. The Pico maps 5 rad/s to full PWM duty
-as an initial open-loop scale, not a calibrated wheel speed; larger targets
-are saturated. After one second the agent sends a zero target; Ctrl+C also
-sends zero before closing the port. Debounced `B,1`/`B,0` button-state and
-`C,<front>,<rear>` bumper frames are returned to the Zero and reported to the
-dashboard. The active buzzer on Zero GPIO17 is on while the Pico button is
-pressed and turns off on release or stale button telemetry. The button pauses
-and resumes motor outputs only; bumpers are currently telemetry-only, and
-neither input changes LED state. With the HC-SR04
-wired as described in [WIRING.md](docs/WIRING.md), the Pico samples range at
-10 Hz and the agent reports valid values as `sensors.front_range_m`, along
-with `sensors.front_range_status`. The dashboard's Sensors column displays
-the latest reported range.
+See [BUS.md](docs/BUS.md) for the complete service and tunnel installation.
+With the HC-SR04 wired as described in [WIRING.md](docs/WIRING.md), the Pico
+samples range at 10 Hz and the agent reports range, bumpers, and the persisted
+Zero-side button press count. The dashboard's Sensors column displays the
+latest reported values.
+
+The older [Pico 2 W controller project](firmware/pico2w_led_test/) and
+standalone `redbot-uart-test` remain available for isolated, explicitly
+supervised motor experiments. They use the legacy ASCII protocol and are not
+compatible with the Zero agent's required binary UART mode. Keep the wheels
+raised, verify a separate motor-disable path, and never run a standalone tool
+while the agent owns `/dev/serial0`.
 
 The LED subsystem can be set independently from the Zero. This command lights
 only the left A LED at full brightness; omitted levels default to zero. The
@@ -339,6 +195,7 @@ motor watchdog does not affect them:
 
 ```sh
 redbot-led-test \
+  --uart-protocol binary \
   --device /dev/serial0 \
   --left-a 255 \
   --left-b 0 \
@@ -427,14 +284,16 @@ task programs the bench controller ELF, not the legacy controller. UART0 debug
 output remains at 115200 baud. Hardware operation and long-duration stability
 still require bench verification.
 
-On the Zero, install this branch's host package in the agent's existing
-virtual environment. Set `REDBOT_UART_PROTOCOL=binary` in the agent's
-protected environment file and restart `redbot-agent.service`; alternatively
-start the agent with `--uart-protocol binary`. Both ends must use the matching
-firmware and mode. For the standalone LED tool, stop the agent first and pass
-`--uart-protocol binary`. Binary mode rejects motor tests; the legacy mode
-remains the default. To return to the legacy setup, stop the agent, restore the
-legacy Pico image, remove the binary-mode setting, and restart the agent.
+The Zero agent uses this firmware unconditionally: binary UART1 at 460800
+baud, 50 Hz snapshots, and 10 Hz range sampling. There is no ASCII/UART
+protocol selector or telemetry feature flag. Install the required host
+dependencies and configure `REDBOT_ROBOT_CONFIG` and
+`REDBOT_SERIAL_DEVICE=/dev/serial0` in the protected service environment;
+restart `redbot-agent.service` after flashing. Keep motors disconnected or
+unpowered, because this bench image does not accept motor commands. For a
+standalone LED check, stop the agent and pass `--uart-protocol binary` to
+`redbot-led-test`. Returning to an older ASCII deployment requires a
+coordinated software and firmware rollback, not a setting change.
 
 ### VS Code Run and Debug
 

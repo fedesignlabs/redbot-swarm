@@ -48,10 +48,6 @@ class TaskView(BaseModel):
     updated_at: datetime
 
 
-class NextTaskResponse(BaseModel):
-    task: TaskView | None
-
-
 class RobotView(BaseModel):
     robot_id: str
     online: bool

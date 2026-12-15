@@ -144,6 +144,7 @@ class AgentBus:
     def __init__(self, config: RobotConfig) -> None:
         self.config = config
         self._levels: Queue[LedLevels] = Queue(maxsize=1)
+        self._snapshot_publish_failed = False
         self._session = open_bus(config.endpoint)
         try:
             self._subscriber = self._session.declare_subscriber(
@@ -204,27 +205,33 @@ class AgentBus:
             LOGGER.warning("LED bus query failed: %s", reply.err)
 
     def report_state(self, report: dict) -> None:
-        self._session.put(
-            robot_key(self.config.robot_id, "state"),
-            state_message(self.config.robot_id, report).SerializeToString(),
-            encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
-        )
-        self._session.put(
-            robot_key(self.config.robot_id, "info"),
-            self._info.SerializeToString(),
-            encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
-        )
+        try:
+            self._session.put(
+                robot_key(self.config.robot_id, "state"),
+                state_message(self.config.robot_id, report).SerializeToString(),
+                encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
+            )
+            self._session.put(
+                robot_key(self.config.robot_id, "info"),
+                self._info.SerializeToString(),
+                encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
+            )
+        except zenoh.ZError as exc:
+            raise BusUnavailableError(f"could not publish robot state: {exc}") from exc
 
     def poll_led_levels(self) -> LedLevels | None:
         self.request_led_levels()
         return self.take_led_levels()
 
     def request_led_levels(self) -> None:
-        self._session.get(
-            robot_key(self.config.robot_id, "cmd/leds"),
-            self._receive_reply,
-            timeout=1.0,
-        )
+        try:
+            self._session.get(
+                robot_key(self.config.robot_id, "cmd/leds"),
+                self._receive_reply,
+                timeout=1.0,
+            )
+        except zenoh.ZError as exc:
+            raise BusUnavailableError(f"could not request LED levels: {exc}") from exc
 
     def publish_snapshot(self, snapshot: BenchSnapshot) -> None:
         message = BenchSnapshotMessage(
@@ -243,13 +250,22 @@ class AgentBus:
             message.range_age_ms = snapshot.range_age_ms
         if snapshot.range_mm is not None:
             message.range_mm = snapshot.range_mm
-        self._session.put(
-            robot_key(self.config.robot_id, "telemetry/bench"),
-            message.SerializeToString(),
-            encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
-            congestion_control=zenoh.CongestionControl.DROP,
-            express=True,
-        )
+        try:
+            self._session.put(
+                robot_key(self.config.robot_id, "telemetry/bench"),
+                message.SerializeToString(),
+                encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
+                congestion_control=zenoh.CongestionControl.DROP,
+                express=True,
+            )
+        except zenoh.ZError as exc:
+            if not self._snapshot_publish_failed:
+                LOGGER.warning("Could not publish bench telemetry; will retry: %s", exc)
+                self._snapshot_publish_failed = True
+            return
+        if self._snapshot_publish_failed:
+            LOGGER.info("Bench telemetry publication recovered")
+            self._snapshot_publish_failed = False
 
     def take_led_levels(self) -> LedLevels | None:
         try:

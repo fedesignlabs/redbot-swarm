@@ -3,6 +3,10 @@
 - Status: Accepted
 - Date: 2026-12-14
 
+> This ADR records the initial opt-in migration. The Zero's Zenoh transport and
+> binary UART are now mandatory; the former HTTP-agent mode described below has
+> been removed. See [BUS.md](../BUS.md) for the current deployment.
+
 ## Context
 
 The optional Zenoh bus already carries robot state, capabilities and LED

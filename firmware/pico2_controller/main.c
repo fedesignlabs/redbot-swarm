@@ -5,9 +5,7 @@
 #include "hardware/pwm.h"
 #include "hardware/uart.h"
 #include "pico/stdlib.h"
-#ifdef REDBOT_HIGH_RATE_TELEMETRY
 #include "pico/rand.h"
-#endif
 #include "redbot/bench_protocol.h"
 #include "redbot/hcsr04.h"
 #include "redbot/packet_protocol.h"
@@ -36,10 +34,8 @@ static volatile bool echo_finished;
 static volatile uint32_t echo_started_us;
 static volatile uint32_t echo_finished_us;
 static bool safety_changed;
-#ifdef REDBOT_HIGH_RATE_TELEMETRY
 static bool range_sampled;
 static uint32_t range_sampled_at_ms;
-#endif
 
 typedef struct {
     bool raw;
@@ -141,7 +137,6 @@ static void send_telemetry(uint8_t *sequence) {
     ++*sequence;
 }
 
-#ifdef REDBOT_HIGH_RATE_TELEMETRY
 static void send_snapshot(uint64_t boot_id, uint32_t index) {
     redbot_bench_sensors_t snapshot;
     uint32_t timestamp_ms;
@@ -159,7 +154,6 @@ static void send_snapshot(uint64_t boot_id, uint32_t index) {
     }
     send_packet(&packet);
 }
-#endif
 
 static void uart_task(void *argument) {
     (void)argument;
@@ -167,11 +161,9 @@ static void uart_task(void *argument) {
     bool led_host_control = false;
     uint8_t sequence = 0;
     TickType_t last_telemetry = xTaskGetTickCount();
-#ifdef REDBOT_HIGH_RATE_TELEMETRY
     TickType_t last_snapshot = last_telemetry;
     uint32_t snapshot_index = 0;
     const uint64_t boot_id = get_rand_64();
-#endif
     TickType_t last_demo = last_telemetry;
     size_t demo_step = 0;
     static const uint8_t demo_levels[][4] = {
@@ -244,7 +236,6 @@ static void uart_task(void *argument) {
             send_telemetry(&sequence);
             last_telemetry = now;
         }
-#ifdef REDBOT_HIGH_RATE_TELEMETRY
         const TickType_t elapsed = now - last_snapshot;
         const TickType_t snapshot_period = pdMS_TO_TICKS(20);
         if (elapsed >= snapshot_period) {
@@ -253,7 +244,6 @@ static void uart_task(void *argument) {
             last_snapshot += slots * snapshot_period;
             send_snapshot(boot_id, snapshot_index);
         }
-#endif
         vTaskDelay(pdMS_TO_TICKS(1));
     }
 }
@@ -374,10 +364,8 @@ static void range_task(void *argument) {
         taskENTER_CRITICAL();
         sensors.range_status = status;
         sensors.range_mm = (uint16_t)distance;
-#ifdef REDBOT_HIGH_RATE_TELEMETRY
         range_sampled_at_ms = to_ms_since_boot(get_absolute_time());
         range_sampled = true;
-#endif
         taskEXIT_CRITICAL();
         vTaskDelayUntil(&next_sample, pdMS_TO_TICKS(100));
     }

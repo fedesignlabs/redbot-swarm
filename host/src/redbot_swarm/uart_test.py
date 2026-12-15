@@ -65,8 +65,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         import serial
     except ImportError:
         print(
-            "UART testing requires PySerial; install the host package with "
-            "the [uart] extra.",
+            "UART testing requires PySerial; install the host package "
+            "dependencies.",
             file=sys.stderr,
         )
         return 1
