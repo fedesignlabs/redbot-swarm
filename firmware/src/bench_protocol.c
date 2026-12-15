@@ -108,3 +108,42 @@ bool redbot_bench_range_packet(
     *packet = result;
     return true;
 }
+
+bool redbot_bench_snapshot_packet(
+    const redbot_bench_sensors_t *sensors,
+    uint32_t timestamp_ms,
+    uint32_t range_age_ms,
+    uint64_t boot_id,
+    uint32_t snapshot_index,
+    redbot_packet_t *packet
+) {
+    redbot_packet_t range;
+    if (packet == NULL ||
+        !redbot_bench_range_packet(sensors, (uint8_t)snapshot_index, &range)) {
+        return false;
+    }
+    const redbot_packet_t result = {
+        .message_type = REDBOT_BENCH_TEL_SNAPSHOT,
+        .sequence = (uint8_t)snapshot_index,
+        .payload_length = 26U,
+        .payload = {
+            (uint8_t)timestamp_ms, (uint8_t)(timestamp_ms >> 8),
+            (uint8_t)(timestamp_ms >> 16), (uint8_t)(timestamp_ms >> 24),
+            (uint8_t)((sensors->front ? 1U : 0U) |
+                      (sensors->rear ? 2U : 0U) |
+                      (sensors->button ? 4U : 0U)),
+            range.payload[0], range.payload[1], range.payload[2],
+            (uint8_t)range_age_ms, (uint8_t)(range_age_ms >> 8),
+            (uint8_t)(range_age_ms >> 16), (uint8_t)(range_age_ms >> 24),
+            (uint8_t)boot_id, (uint8_t)(boot_id >> 8),
+            (uint8_t)(boot_id >> 16), (uint8_t)(boot_id >> 24),
+            (uint8_t)(boot_id >> 32), (uint8_t)(boot_id >> 40),
+            (uint8_t)(boot_id >> 48), (uint8_t)(boot_id >> 56),
+            (uint8_t)snapshot_index, (uint8_t)(snapshot_index >> 8),
+            (uint8_t)(snapshot_index >> 16), (uint8_t)(snapshot_index >> 24),
+            (uint8_t)sensors->button_count, (uint8_t)(sensors->button_count >> 8),
+        },
+    };
+    *packet = result;
+    return true;
+}

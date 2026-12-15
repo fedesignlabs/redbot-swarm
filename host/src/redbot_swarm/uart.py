@@ -1,5 +1,8 @@
 import math
+import struct
 import sys
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from redbot_swarm.models import LedLevels, WheelTargets
 from redbot_swarm.protocol import UartPacket, UartPacketFrameReader, encode_packet
@@ -8,6 +11,46 @@ MAX_UART_FRAME_LENGTH = 63
 CMD_LEDS = 0x03
 TEL_SAFETY_IO = 0x84
 TEL_RANGE = 0x85
+TEL_SNAPSHOT = 0x87
+
+
+@dataclass(frozen=True)
+class BenchSnapshot:
+    boot_id: int
+    snapshot_index: int
+    uptime_ms: int
+    front_bumper_pressed: bool
+    rear_bumper_pressed: bool
+    button_pressed: bool
+    button_count: int
+    range_age_ms: int | None
+    range_status: str
+    range_mm: int | None
+
+
+def decode_snapshot(packet: UartPacket) -> BenchSnapshot:
+    if packet.message_type != TEL_SNAPSHOT or len(packet.payload) != 26:
+        raise ValueError("invalid snapshot packet length or type")
+    uptime, inputs, status, distance, age, boot_id, index, button_count = struct.unpack(
+        "<IBBHIQIH", packet.payload
+    )
+    if inputs & ~0x07 or packet.sequence != (index & 0xFF):
+        raise ValueError("invalid snapshot input mask or sequence")
+    if status not in (0, 1, 2) or (status == 0 and not 20 <= distance <= 4000):
+        raise ValueError("invalid snapshot range status or distance")
+    sampled = age != 0xFFFFFFFF
+    return BenchSnapshot(
+        boot_id=boot_id,
+        snapshot_index=index,
+        uptime_ms=uptime,
+        front_bumper_pressed=bool(inputs & 1),
+        rear_bumper_pressed=bool(inputs & 2),
+        button_pressed=bool(inputs & 4),
+        button_count=button_count,
+        range_age_ms=age if sampled else None,
+        range_status=("ok", "timeout", "out_of_range")[status] if sampled else "unknown",
+        range_mm=distance if sampled and status == 0 else None,
+    )
 
 
 class UARTError(Exception):
@@ -120,6 +163,7 @@ class PicoUartLink:
         self._reader = UartFrameReader()
         self._packet_reader = UartPacketFrameReader()
         self._sequence = 0
+        self._snapshot_handler: Callable[[BenchSnapshot], None] | None = None
         try:
             self._port = serial.Serial(
                 port=device,
@@ -167,6 +211,13 @@ class PicoUartLink:
                 f"Pico UART accepted only part of a {frame_name} frame"
             )
 
+    def set_snapshot_handler(
+        self, handler: Callable[[BenchSnapshot], None]
+    ) -> None:
+        if self._protocol != "binary":
+            raise UARTError("snapshots require binary Pico UART")
+        self._snapshot_handler = handler
+
     def read_frames(self) -> list[str]:
         try:
             data = self._port.read(256)
@@ -178,13 +229,20 @@ class PicoUartLink:
             frames = []
             for packet in packets:
                 try:
-                    frames.extend(_binary_telemetry_frames(packet))
+                    if packet.message_type == TEL_SNAPSHOT:
+                        snapshot = decode_snapshot(packet)
+                    else:
+                        frames.extend(_binary_telemetry_frames(packet))
+                        continue
                 except ValueError as exc:
                     print(
                         f"discarded invalid Pico telemetry packet: {exc}",
                         file=sys.stderr,
                         flush=True,
                     )
+                    continue
+                if self._snapshot_handler is not None:
+                    self._snapshot_handler(snapshot)
         else:
             frames, invalid_count = self._reader.feed(data)
         for _ in range(invalid_count):

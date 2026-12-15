@@ -53,7 +53,9 @@ use Zenoh with versioned Protobuf contracts, while tasks retain HTTP and local
 persistence. The dashboard supports authenticated WebSocket snapshots with HTTP
 polling fallback. Existing HTTP deployments remain supported.
 See [deployment, acceptance and rollback](docs/BUS.md) before enabling the bus.
-No Pico reflash or UART baud-rate change is required.
+The base bus needs no Pico reflash or UART baud-rate change. An additional
+[opt-in 50 Hz bench stream](docs/BUS.md#opt-in-50-hz-bench-snapshots) requires
+updated Pico firmware and agent configuration; range sampling remains 10 Hz.
 
 For reboot-safe operation, the bus guide also includes an opt-in
 [supervised SSH tunnel](docs/BUS.md#supervised-tunnel-on-the-zero) with a dedicated
