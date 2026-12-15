@@ -20,12 +20,17 @@ On the Pi, update the OS and install the Python tools:
 ```bash
 sudo apt update
 sudo apt full-upgrade -y
-sudo apt install -y git python3 python3-venv python3-pip
+sudo apt install -y git python3 python3-venv python3-pip \
+  python3-dev build-essential swig liblgpio-dev
 python3 --version
 ```
 
 The host package requires Python 3.11 or newer. Do not continue until
-`python3 --version` meets that requirement.
+`python3 --version` meets that requirement. The build tools, SWIG, Python
+headers, and `liblgpio-dev` support building the optional `lgpio` Python
+package when a suitable wheel is unavailable. `liblgpio-dev` is supplied by
+the Raspberry Pi OS package repository; if APT cannot locate it, check the OS
+and configured package sources before proceeding.
 
 ## 2. Wire and enable the Pico UART
 
@@ -91,11 +96,28 @@ git checkout "$DEPLOYED_COMMIT"
 python3 -m venv .venv
 .venv/bin/python -m pip install --upgrade pip
 .venv/bin/python -m pip install -e "./host[uart,pi]"
+.venv/bin/python -c "import lgpio; print('lgpio OK')"
 .venv/bin/python -m unittest discover -s host/tests -v
 ```
 
 The `uart` extra provides serial support; the `pi` extra enables the optional
-GPIO17 buzzer. If the existing Zero uses the Zenoh bus, install the same
+GPIO17 buzzer. An error that `swig` cannot be found indicates that the SWIG
+prerequisite is missing. If the linker still reports `cannot find -llgpio`
+after installing `liblgpio-dev`, collect the following diagnostics rather than
+assuming the library is correctly installed or visible to the linker:
+
+```bash
+cat /etc/os-release
+dpkg --print-architecture
+apt-cache policy liblgpio-dev
+dpkg -L liblgpio-dev
+gcc -print-search-dirs
+```
+
+Share these results and the full pip build error when troubleshooting. Do not
+include tokens or other secrets in logs shared with others.
+
+If the existing Zero uses the Zenoh bus, install the same
 revision with the bus extra as well:
 
 ```bash
