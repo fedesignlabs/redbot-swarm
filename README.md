@@ -34,6 +34,9 @@ Zero-side buzzer. Validate transport dependencies and command rates on the
 Zero W before relying on it for the complete robot. See
 [ADR-0005](docs/adr/0005-use-zero-w-as-interim-host.md).
 
+For using a Raspberry Pi 3 Model B+ as the onboard host, see the
+[Pi 3B+ bring-up guide](docs/PI_3B_PLUS_BRINGUP.md).
+
 See [docs/VISION.md](docs/VISION.md) for the long-term project vision and
 [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md) for the target architecture and
 phased roadmap. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the
