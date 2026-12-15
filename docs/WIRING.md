@@ -153,6 +153,31 @@ millimetres to `sensors.front_range_m` in the server report. Timeout,
 out-of-range, and stale measurements are reported using
 `sensors.front_range_status`; they do not imply a zero-distance reading.
 
+## GY-521 MPU-6050 IMU
+
+With power disconnected, connect the GY-521 VCC to Pico 3V3_OUT (pin 36),
+GND to Pico GND, SDA to GP26 (pin 31), and SCL to GP27 (pin 32).
+Verify that the breakout's I2C pull-ups connect to a 3.3 V-compatible rail,
+not 5 V, and that its supply and regulator provide a valid sensor voltage.
+The firmware uses address `0x68`: verify that the board pulls AD0 low or
+connect AD0 to ground. Leave INT, XDA, and XCL unconnected.
+
+The FreeRTOS bench controller prints uncalibrated `accel_raw` and
+`gyro_raw` XYZ readings to the Debug Probe UART0 at 115200 baud every five
+seconds. The configured ranges are +/-2 g (16384 counts/g) and +/-250
+degrees/s (131 counts/(degree/s)). A stationary accelerometer should read
+approximately 1 g along the gravity direction. Initialization or read errors
+are reported on UART0 and retried. Readings or an error status also go to the
+Zero and server every five seconds. The dashboard displays sensor-axis
+acceleration, angular rate and an approximate gravity-based tilt; it does not
+estimate heading or position. Tilt is uncalibrated and unreliable during
+acceleration, and board axes may not match the chassis. The separate legacy
+motor-and-LED controller does not read the IMU.
+Flash the updated FreeRTOS controller and update both the Zero agent and server
+to the matching revision. With motors unpowered, check the Debug Probe serial
+monitor and dashboard while gently tilting the sensor; values should change
+and return to approximately 1 g in total when stationary.
+
 ## Zero 2 W button buzzer
 
 Use an active buzzer driven from Zero 2 W BCM GPIO17 (physical header pin 11)

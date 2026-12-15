@@ -132,6 +132,45 @@ class ZenohIntegrationTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail("Zenoh condition did not converge before timeout")
 
+    def test_imu_uart_to_server_state_and_sensor_failure(self) -> None:
+        class FakeSerialPort:
+            def __init__(self, **kwargs):
+                self.incoming = b""
+
+            def read(self, size):
+                result, self.incoming = self.incoming[:size], self.incoming[size:]
+                return result
+
+            def close(self):
+                pass
+
+        serial_module = types.SimpleNamespace(
+            Serial=FakeSerialPort, SerialException=OSError,
+            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+        )
+        with patch.dict(sys.modules, {"serial": serial_module}):
+            link = PicoUartLink("/dev/ttyTEST", protocol="binary")
+        self.addCleanup(link.close)
+        store = AgentStateStore(Path(self.temp.name) / "agent.sqlite3", "robot-01")
+        robot = ZeroAgent("robot-01", store, 1.0, link, self.agent)
+        link._port.incoming = encode_packet(UartPacket(
+            0x83, 1, struct.pack("<B6h", 0, 0, -8192, 16384, 131, -262, 0),
+        ))
+        link.read_frames()
+        def imu_state():
+            robots = self.store.list_robots(5)
+            return robots[0]["sensors"].get("imu") if robots else None
+
+        expected = {
+            "status": "ok",
+            "accel_g": {"x": 0.0, "y": -0.5, "z": 1.0},
+            "gyro_dps": {"x": 1.0, "y": -2.0, "z": 0.0},
+        }
+        self.eventually(robot._report_state, lambda: imu_state() == expected)
+        link._port.incoming = encode_packet(UartPacket(0x83, 2, bytes([1]) + bytes(12)))
+        link.read_frames()
+        self.eventually(robot._report_state, lambda: imu_state() == {"status": "error"})
+
     def test_uart_snapshot_reaches_zenoh_without_state_database_writes(self) -> None:
         class FakeSerialPort:
             def __init__(self, **kwargs):

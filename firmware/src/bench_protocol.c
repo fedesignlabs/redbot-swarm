@@ -58,6 +58,33 @@ bool redbot_bench_read_leds(const redbot_packet_t *packet, uint8_t levels[4]) {
     return true;
 }
 
+bool redbot_bench_imu_packet(
+    const redbot_mpu6050_sample_t *sample,
+    uint8_t sequence,
+    redbot_packet_t *packet
+) {
+    if (packet == NULL) {
+        return false;
+    }
+    redbot_packet_t result = {
+        .message_type = REDBOT_BENCH_TEL_IMU,
+        .sequence = sequence,
+        .payload_length = 13U,
+    };
+    result.payload[0] = sample == NULL ? 1U : 0U;
+    if (sample != NULL) {
+        for (size_t i = 0; i < 6U; ++i) {
+            const uint16_t value = (uint16_t)(
+                i < 3U ? sample->accel[i] : sample->gyro[i - 3U]
+            );
+            result.payload[1U + i * 2U] = (uint8_t)value;
+            result.payload[2U + i * 2U] = (uint8_t)(value >> 8);
+        }
+    }
+    *packet = result;
+    return true;
+}
+
 bool redbot_bench_safety_packet(
     const redbot_bench_sensors_t *sensors,
     uint8_t sequence,

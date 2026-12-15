@@ -45,11 +45,12 @@ add_executable(redbot_pico2_bench_controller
     main.c
     ../src/bench_protocol.c
     ../src/hcsr04.c
+    ../src/mpu6050.c
     ../src/packet_protocol.c
 )
 target_include_directories(redbot_pico2_bench_controller PRIVATE ../include)
 target_link_libraries(redbot_pico2_bench_controller PRIVATE
-    pico_stdlib pico_rand hardware_irq hardware_pwm hardware_uart FreeRTOS-Kernel-Heap4
+    pico_stdlib pico_rand hardware_i2c hardware_irq hardware_pwm hardware_uart FreeRTOS-Kernel-Heap4
 )
 pico_enable_stdio_usb(redbot_pico2_bench_controller 0)
 pico_enable_stdio_uart(redbot_pico2_bench_controller 0)

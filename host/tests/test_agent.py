@@ -25,6 +25,7 @@ from redbot_swarm.uart import (
     TEL_SAFETY_IO,
     TEL_SNAPSHOT,
     BenchSnapshot,
+    ImuSample,
     PicoUartLink,
 )
 
@@ -36,6 +37,9 @@ class FakePicoUartLink:
 
     def set_snapshot_handler(self, handler) -> None:
         self.snapshot_handler = handler
+
+    def set_imu_handler(self, handler) -> None:
+        self.imu_handler = handler
 
     def read_frames(self) -> list[str]:
         frames, self.frames = self.frames, []
@@ -109,6 +113,48 @@ class ZeroAgentTests(unittest.TestCase):
         sensors = bus.report_state.call_args.args[0]["sensors"]
         self.assertEqual(sensors["front_range_status"], "unknown")
         self.assertIsNone(sensors["front_range_m"])
+
+    def test_imu_state_reports_units_errors_and_staleness(self) -> None:
+        bus = Mock()
+        uart = FakePicoUartLink()
+        agent = self.make_agent(bus=bus, uart=uart)
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
+            uart.imu_handler(ImuSample((16384, -8192, 0), (131, -262, 0)))
+        with patch("redbot_swarm.agent.time.monotonic", return_value=105.0):
+            agent._report_state()
+        self.assertEqual(bus.report_state.call_args.args[0]["sensors"]["imu"], {
+            "status": "ok",
+            "accel_g": {"x": 1.0, "y": -0.5, "z": 0.0},
+            "gyro_dps": {"x": 1.0, "y": -2.0, "z": 0.0},
+        })
+        with patch("redbot_swarm.agent.time.monotonic", return_value=113.0):
+            agent._report_state()
+            self.assertEqual(
+                bus.report_state.call_args.args[0]["sensors"]["imu"],
+                {"status": "unknown"},
+            )
+            uart.imu_handler(None)
+            agent._report_state()
+        self.assertEqual(
+            bus.report_state.call_args.args[0]["sensors"]["imu"], {"status": "error"}
+        )
+
+    def test_pico_reboot_invalidates_old_imu_reading(self) -> None:
+        bus = Mock()
+        uart = FakePicoUartLink()
+        agent = self.make_agent(bus=bus, uart=uart)
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
+            uart.snapshot_handler(BenchSnapshot(
+                7, 1, 20, False, False, False, 0, 0, "timeout", None,
+            ))
+            uart.imu_handler(ImuSample((0, 0, 16384), (0, 0, 0)))
+            uart.snapshot_handler(BenchSnapshot(
+                8, 1, 20, False, False, False, 0, 0, "timeout", None,
+            ))
+            agent._report_state()
+        self.assertEqual(
+            bus.report_state.call_args.args[0]["sensors"]["imu"], {"status": "unknown"}
+        )
 
     def test_safety_and_range_packets_do_not_override_snapshot_state(self) -> None:
         released = b"\x03\x00\x00\x00\x01\x00\x00"

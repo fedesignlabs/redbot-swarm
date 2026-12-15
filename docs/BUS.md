@@ -9,6 +9,9 @@ does not use a server URL or bearer token.
 The agent also requires the binary Pico UART at 460800 baud. The bench
 controller sends sensor snapshots at 50 Hz and samples the HC-SR04 at 10 Hz.
 This is the only agent UART mode and the only telemetry rate configuration.
+The FreeRTOS image also sends GY-521 IMU samples or sensor errors every five
+seconds; the agent includes scaled readings in robot state and the dashboard
+shows sensor-axis values and approximate tilt. See [wiring](WIRING.md#gy-521-mpu-6050-imu).
 The image keeps motor outputs disabled; no motor commands are accepted.
 
 The remote path is a systemd-supervised SSH local forward to a loopback-only
