@@ -10,7 +10,7 @@ from redbot_swarm.protocol import (
     decode_packet,
     encode_packet,
 )
-from redbot_swarm.uart import decode_snapshot
+from redbot_swarm.uart import decode_health, decode_info, decode_snapshot
 
 
 VECTOR_FILE = (
@@ -37,7 +37,7 @@ def _read_vectors():
 class UartPacketTests(unittest.TestCase):
     def test_shared_vectors_encode_and_decode(self) -> None:
         vectors = list(_read_vectors())
-        self.assertEqual(len(vectors), 8)
+        self.assertEqual(len(vectors), 10)
         for name, packet, expected_frame in vectors:
             with self.subTest(vector=name):
                 self.assertEqual(encode_packet(packet), expected_frame)
@@ -48,6 +48,26 @@ class UartPacketTests(unittest.TestCase):
                     self.assertEqual(snapshot.snapshot_index, 767)
                     self.assertEqual(snapshot.button_count, 0x1234)
                     self.assertEqual(snapshot.range_status, "unknown")
+                elif name == "bench_info":
+                    info = decode_info(packet)
+                    self.assertEqual(
+                        (info.protocol_version, info.board, info.version),
+                        (1, "pico2_w", "v0.2.0-1-g7b20b34"),
+                    )
+                elif name == "bench_health":
+                    health = decode_health(packet)
+                    self.assertEqual(health.uptime_ms, 0x00ABCDEF)
+                    self.assertEqual(
+                        (health.free_heap_bytes, health.min_free_heap_bytes),
+                        (21504, 20480),
+                    )
+                    self.assertEqual(
+                        (health.rx_invalid_frames, health.rx_overflows,
+                         health.rx_unsupported),
+                        (1, 0, 0x01020304),
+                    )
+                    self.assertEqual(health.stack_free_words, (300, 150, 180, 260))
+                    self.assertEqual(health.task_age_ms, (1, 10, 95, 4999))
 
     def test_rejects_invalid_fields_and_payloads(self) -> None:
         invalid_packets = (

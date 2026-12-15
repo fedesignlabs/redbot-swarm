@@ -56,5 +56,7 @@ class RobotView(BaseModel):
     motion: dict[str, Any]
     health: dict[str, Any]
     sensors: dict[str, Any]
+    # Versions the robot reported; a missing key means not reported.
+    software: dict[str, str] = Field(default_factory=dict)
     active_task_id: str | None
     latest_task: TaskView | None

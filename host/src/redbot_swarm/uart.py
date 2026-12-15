@@ -9,10 +9,62 @@ from redbot_swarm.protocol import UartPacket, UartPacketFrameReader, encode_pack
 
 MAX_UART_FRAME_LENGTH = 63
 CMD_LEDS = 0x03
+TEL_INFO_ACK = 0x81
 TEL_IMU = 0x83
 TEL_SAFETY_IO = 0x84
 TEL_RANGE = 0x85
 TEL_SNAPSHOT = 0x87
+TEL_HEALTH = 0x88
+UART_PROTOCOL_VERSION = 1
+MAX_FIRMWARE_VERSION_LENGTH = 48
+PICO_BOARDS = ("unknown", "pico2", "pico2_w")
+PICO_TASKS = ("uart", "inputs", "range", "imu")
+
+
+@dataclass(frozen=True)
+class FirmwareInfo:
+    protocol_version: int
+    board: str
+    version: str
+
+
+def decode_info(packet: UartPacket) -> FirmwareInfo:
+    payload = packet.payload
+    if (
+        packet.message_type != TEL_INFO_ACK
+        or not 3 <= len(payload) <= 2 + MAX_FIRMWARE_VERSION_LENGTH
+    ):
+        raise ValueError("invalid info packet length or type")
+    if payload[0] != UART_PROTOCOL_VERSION:
+        raise ValueError(f"unsupported Pico UART protocol version {payload[0]}")
+    if payload[1] >= len(PICO_BOARDS):
+        raise ValueError("invalid info board")
+    version = payload[2:]
+    if any(not 0x21 <= value <= 0x7E for value in version):
+        raise ValueError("invalid info firmware version")
+    return FirmwareInfo(payload[0], PICO_BOARDS[payload[1]], version.decode("ascii"))
+
+
+@dataclass(frozen=True)
+class PicoHealth:
+    uptime_ms: int
+    free_heap_bytes: int
+    min_free_heap_bytes: int
+    rx_invalid_frames: int
+    rx_overflows: int
+    rx_unsupported: int
+    # Indexed like PICO_TASKS.
+    stack_free_words: tuple[int, int, int, int]
+    task_age_ms: tuple[int, int, int, int]
+
+
+def decode_health(packet: UartPacket) -> PicoHealth:
+    if packet.message_type != TEL_HEALTH or len(packet.payload) != 40:
+        raise ValueError("invalid health packet length or type")
+    values = struct.unpack("<6I8H", packet.payload)
+    if values[2] > values[1]:
+        raise ValueError("invalid health heap watermark")
+    return PicoHealth(*values[:6], values[6:10], values[10:])
 
 
 @dataclass(frozen=True)
@@ -184,6 +236,10 @@ class PicoUartLink:
         self._sequence = 0
         self._snapshot_handler: Callable[[BenchSnapshot], None] | None = None
         self._imu_handler: Callable[[ImuSample | None], None] | None = None
+        self._info_handler: Callable[[FirmwareInfo], None] | None = None
+        self._health_handler: Callable[[PicoHealth], None] | None = None
+        self.invalid_frames = 0
+        self.decode_errors = 0
         try:
             self._port = serial.Serial(
                 port=device,
@@ -243,6 +299,16 @@ class PicoUartLink:
             raise UARTError("IMU telemetry requires binary Pico UART")
         self._imu_handler = handler
 
+    def set_info_handler(self, handler: Callable[[FirmwareInfo], None]) -> None:
+        if self._protocol != "binary":
+            raise UARTError("firmware info requires binary Pico UART")
+        self._info_handler = handler
+
+    def set_health_handler(self, handler: Callable[[PicoHealth], None]) -> None:
+        if self._protocol != "binary":
+            raise UARTError("health telemetry requires binary Pico UART")
+        self._health_handler = handler
+
     def read_frames(self) -> list[str]:
         try:
             data = self._port.read(256)
@@ -261,10 +327,21 @@ class PicoUartLink:
                         if self._imu_handler is not None:
                             self._imu_handler(sample)
                         continue
+                    elif packet.message_type == TEL_INFO_ACK:
+                        info = decode_info(packet)
+                        if self._info_handler is not None:
+                            self._info_handler(info)
+                        continue
+                    elif packet.message_type == TEL_HEALTH:
+                        health = decode_health(packet)
+                        if self._health_handler is not None:
+                            self._health_handler(health)
+                        continue
                     else:
                         frames.extend(_binary_telemetry_frames(packet))
                         continue
                 except ValueError as exc:
+                    self.decode_errors += 1
                     print(
                         f"discarded invalid Pico telemetry packet: {exc}",
                         file=sys.stderr,
@@ -275,6 +352,7 @@ class PicoUartLink:
                     self._snapshot_handler(snapshot)
         else:
             frames, invalid_count = self._reader.feed(data)
+        self.invalid_frames += invalid_count
         for _ in range(invalid_count):
             print(
                 "discarded invalid or overlong Pico UART frame",

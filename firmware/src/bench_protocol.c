@@ -174,3 +174,78 @@ bool redbot_bench_snapshot_packet(
     *packet = result;
     return true;
 }
+
+bool redbot_bench_info_packet(
+    uint8_t board,
+    const char *firmware_version,
+    uint8_t sequence,
+    redbot_packet_t *packet
+) {
+    if (firmware_version == NULL || packet == NULL ||
+        board > REDBOT_BENCH_BOARD_PICO2_W) {
+        return false;
+    }
+    size_t length = 0U;
+    while (firmware_version[length] != '\0') {
+        const unsigned char value = (unsigned char)firmware_version[length];
+        if (length >= REDBOT_BENCH_FIRMWARE_VERSION_MAX_LENGTH ||
+            value < 0x21U || value > 0x7EU) {
+            return false;
+        }
+        ++length;
+    }
+    if (length == 0U) {
+        return false;
+    }
+    redbot_packet_t result = {
+        .message_type = REDBOT_BENCH_TEL_INFO_ACK,
+        .sequence = sequence,
+        .payload_length = (uint8_t)(2U + length),
+        .payload = {REDBOT_BENCH_PROTOCOL_VERSION, board},
+    };
+    memcpy(&result.payload[2], firmware_version, length);
+    *packet = result;
+    return true;
+}
+
+static void put_u16(uint8_t *destination, uint16_t value) {
+    destination[0] = (uint8_t)value;
+    destination[1] = (uint8_t)(value >> 8);
+}
+
+static void put_u32(uint8_t *destination, uint32_t value) {
+    put_u16(destination, (uint16_t)value);
+    put_u16(&destination[2], (uint16_t)(value >> 16));
+}
+
+bool redbot_bench_health_packet(
+    const redbot_bench_health_t *health,
+    uint8_t sequence,
+    redbot_packet_t *packet
+) {
+    if (health == NULL || packet == NULL) {
+        return false;
+    }
+    redbot_packet_t result = {
+        .message_type = REDBOT_BENCH_TEL_HEALTH,
+        .sequence = sequence,
+        .payload_length = REDBOT_BENCH_HEALTH_PAYLOAD_SIZE,
+    };
+    const uint32_t counters[] = {
+        health->uptime_ms,
+        health->free_heap_bytes,
+        health->min_free_heap_bytes,
+        health->rx_invalid_frames,
+        health->rx_overflows,
+        health->rx_unsupported,
+    };
+    for (size_t i = 0; i < sizeof(counters) / sizeof(counters[0]); ++i) {
+        put_u32(&result.payload[i * 4U], counters[i]);
+    }
+    for (size_t i = 0; i < REDBOT_BENCH_TASK_COUNT; ++i) {
+        put_u16(&result.payload[24U + i * 2U], health->stack_free_words[i]);
+        put_u16(&result.payload[32U + i * 2U], health->task_age_ms[i]);
+    }
+    *packet = result;
+    return true;
+}

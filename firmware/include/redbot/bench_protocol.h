@@ -4,15 +4,32 @@
 #include "redbot/packet_protocol.h"
 #include "redbot/mpu6050.h"
 
+#define REDBOT_BENCH_PROTOCOL_VERSION 1U
+#define REDBOT_BENCH_FIRMWARE_VERSION_MAX_LENGTH 48U
+#define REDBOT_BENCH_HEALTH_PAYLOAD_SIZE 40U
+
 enum {
     REDBOT_BENCH_CMD_LEDS = 0x03,
+    REDBOT_BENCH_TEL_INFO_ACK = 0x81,
     REDBOT_BENCH_TEL_IMU = 0x83,
     REDBOT_BENCH_TEL_SAFETY_IO = 0x84,
     REDBOT_BENCH_TEL_RANGE = 0x85,
     REDBOT_BENCH_TEL_SNAPSHOT = 0x87,
+    REDBOT_BENCH_TEL_HEALTH = 0x88,
     REDBOT_BENCH_RANGE_OK = 0,
     REDBOT_BENCH_RANGE_TIMEOUT = 1,
     REDBOT_BENCH_RANGE_OUT_OF_RANGE = 2,
+    REDBOT_BENCH_BOARD_UNKNOWN = 0,
+    REDBOT_BENCH_BOARD_PICO2 = 1,
+    REDBOT_BENCH_BOARD_PICO2_W = 2,
+};
+
+enum {
+    REDBOT_BENCH_TASK_UART,
+    REDBOT_BENCH_TASK_INPUTS,
+    REDBOT_BENCH_TASK_RANGE,
+    REDBOT_BENCH_TASK_IMU,
+    REDBOT_BENCH_TASK_COUNT,
 };
 
 typedef struct {
@@ -23,6 +40,17 @@ typedef struct {
     uint8_t range_status;
     uint16_t range_mm;
 } redbot_bench_sensors_t;
+
+typedef struct {
+    uint32_t uptime_ms;
+    uint32_t free_heap_bytes;
+    uint32_t min_free_heap_bytes;
+    uint32_t rx_invalid_frames;
+    uint32_t rx_overflows;
+    uint32_t rx_unsupported;
+    uint16_t stack_free_words[REDBOT_BENCH_TASK_COUNT];
+    uint16_t task_age_ms[REDBOT_BENCH_TASK_COUNT];
+} redbot_bench_health_t;
 
 typedef struct {
     uint8_t frame[REDBOT_PACKET_MAX_FRAME_SIZE];
@@ -64,6 +92,17 @@ bool redbot_bench_snapshot_packet(
     uint32_t range_age_ms,
     uint64_t boot_id,
     uint32_t snapshot_index,
+    redbot_packet_t *packet
+);
+bool redbot_bench_info_packet(
+    uint8_t board,
+    const char *firmware_version,
+    uint8_t sequence,
+    redbot_packet_t *packet
+);
+bool redbot_bench_health_packet(
+    const redbot_bench_health_t *health,
+    uint8_t sequence,
     redbot_packet_t *packet
 );
 

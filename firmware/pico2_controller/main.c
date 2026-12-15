@@ -11,11 +11,20 @@
 #include "redbot/hcsr04.h"
 #include "redbot/mpu6050.h"
 #include "redbot/packet_protocol.h"
+#include "redbot_version.h"
 
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+
+#if defined(RASPBERRYPI_PICO2_W)
+#define REDBOT_BOARD_ID REDBOT_BENCH_BOARD_PICO2_W
+#elif defined(RASPBERRYPI_PICO2)
+#define REDBOT_BOARD_ID REDBOT_BENCH_BOARD_PICO2
+#else
+#define REDBOT_BOARD_ID REDBOT_BENCH_BOARD_UNKNOWN
+#endif
 
 enum {
     HOST_TX = 8,
@@ -32,6 +41,7 @@ enum {
     IMU_ADDRESS = 0x68,
     IMU_I2C_TIMEOUT_US = 3000,
     IMU_REPORT_INTERVAL_MS = 5000,
+    STATUS_REPORT_INTERVAL_MS = 1000,
     DEBUG_MESSAGE_SIZE = 128,
 };
 
@@ -39,6 +49,8 @@ static const uint led_pins[] = {0, 2, 3, 4};
 static const uint motor_pins[] = {10, 11, 12, 13, 18, 19};
 static QueueHandle_t uart_rx_queue;
 static QueueHandle_t imu_report_queue;
+static TaskHandle_t task_handles[REDBOT_BENCH_TASK_COUNT];
+static volatile uint32_t task_seen_ms[REDBOT_BENCH_TASK_COUNT];
 static volatile bool uart_rx_overflow;
 static volatile bool echo_started;
 static volatile bool echo_finished;
@@ -172,9 +184,44 @@ static void send_snapshot(uint64_t boot_id, uint32_t index) {
     send_packet(&packet);
 }
 
+static void check_in(size_t task) {
+    task_seen_ms[task] = to_ms_since_boot(get_absolute_time());
+}
+
+static uint16_t saturate_u16(uint32_t value) {
+    return value > UINT16_MAX ? UINT16_MAX : (uint16_t)value;
+}
+
+static void send_status(redbot_bench_health_t *health, uint8_t *sequence) {
+    redbot_packet_t packet;
+    if (!redbot_bench_info_packet(
+            REDBOT_BOARD_ID, REDBOT_FIRMWARE_VERSION, *sequence, &packet)) {
+        fail("Could not build info telemetry");
+    }
+    send_packet(&packet);
+    ++*sequence;
+
+    const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
+    health->uptime_ms = now_ms;
+    health->free_heap_bytes = (uint32_t)xPortGetFreeHeapSize();
+    health->min_free_heap_bytes = (uint32_t)xPortGetMinimumEverFreeHeapSize();
+    for (size_t i = 0; i < REDBOT_BENCH_TASK_COUNT; ++i) {
+        health->stack_free_words[i] = saturate_u16(
+            (uint32_t)uxTaskGetStackHighWaterMark(task_handles[i])
+        );
+        health->task_age_ms[i] = saturate_u16(now_ms - task_seen_ms[i]);
+    }
+    if (!redbot_bench_health_packet(health, *sequence, &packet)) {
+        fail("Could not build health telemetry");
+    }
+    send_packet(&packet);
+    ++*sequence;
+}
+
 static void uart_task(void *argument) {
     (void)argument;
     redbot_bench_receiver_t receiver = {0};
+    redbot_bench_health_t health = {0};
     bool led_host_control = false;
     uint8_t sequence = 0;
     char imu_debug_message[DEBUG_MESSAGE_SIZE + 2U] = {0};
@@ -182,6 +229,7 @@ static void uart_task(void *argument) {
     size_t imu_debug_offset = 0;
     TickType_t last_telemetry = xTaskGetTickCount();
     TickType_t last_snapshot = last_telemetry;
+    TickType_t last_status = last_telemetry;
     uint32_t snapshot_index = 0;
     const uint64_t boot_id = get_rand_64();
     TickType_t last_demo = last_telemetry;
@@ -203,6 +251,7 @@ static void uart_task(void *argument) {
     uart_set_irq_enables(uart1, true, false);
 
     for (;;) {
+        check_in(REDBOT_BENCH_TASK_UART);
         imu_report_t imu_report;
         if (imu_debug_offset >= imu_debug_length &&
             xQueueReceive(imu_report_queue, &imu_report, 0) == pdTRUE) {
@@ -232,6 +281,7 @@ static void uart_task(void *argument) {
             if (!redbot_bench_receiver_discard(&receiver)) {
                 fail("Could not reset UART receiver");
             }
+            ++health.rx_overflows;
             uart_puts(uart0, "UART RX overflow; discarding through delimiter\r\n");
         }
 
@@ -245,6 +295,7 @@ static void uart_task(void *argument) {
             const redbot_bench_rx_result_t result =
                 redbot_bench_receiver_feed(&receiver, value, &packet);
             if (result == REDBOT_BENCH_RX_INVALID) {
+                ++health.rx_invalid_frames;
                 uart_puts(uart0, "Invalid or overlong UART packet\r\n");
             } else if (result == REDBOT_BENCH_RX_PACKET) {
                 if (redbot_bench_read_leds(&packet, levels)) {
@@ -253,6 +304,7 @@ static void uart_task(void *argument) {
                     }
                     led_host_control = true;
                 } else {
+                    ++health.rx_unsupported;
                     uart_puts(uart0, "Unsupported UART command\r\n");
                 }
             }
@@ -276,6 +328,10 @@ static void uart_task(void *argument) {
         if (changed || now - last_telemetry >= pdMS_TO_TICKS(100)) {
             send_telemetry(&sequence);
             last_telemetry = now;
+        }
+        if (now - last_status >= pdMS_TO_TICKS(STATUS_REPORT_INTERVAL_MS)) {
+            send_status(&health, &sequence);
+            last_status = now;
         }
         const TickType_t elapsed = now - last_snapshot;
         const TickType_t snapshot_period = pdMS_TO_TICKS(20);
@@ -317,6 +373,7 @@ static void imu_task(void *argument) {
     bool ready = false;
     TickType_t last_sample = xTaskGetTickCount();
     for (;;) {
+        check_in(REDBOT_BENCH_TASK_IMU);
         vTaskDelayUntil(&last_sample, pdMS_TO_TICKS(IMU_REPORT_INTERVAL_MS));
         imu_report_t report = {0};
         if (!ready) {
@@ -388,6 +445,7 @@ static void input_task(void *argument) {
     setup_input(FRONT_BUMPER, true, &front);
     setup_input(REAR_BUMPER, true, &rear);
     for (;;) {
+        check_in(REDBOT_BENCH_TASK_INPUTS);
         const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
         const bool button_changed = update_input(BUTTON, false, &button, now_ms);
         const bool front_changed = update_input(FRONT_BUMPER, true, &front, now_ms);
@@ -435,6 +493,7 @@ static void range_task(void *argument) {
     TickType_t next_sample = xTaskGetTickCount();
 
     for (;;) {
+        check_in(REDBOT_BENCH_TASK_RANGE);
         taskENTER_CRITICAL();
         echo_started = false;
         echo_finished = false;
@@ -482,7 +541,8 @@ int main(void) {
     gpio_set_function(DEBUG_TX, UART_FUNCSEL_NUM(uart0, DEBUG_TX));
     gpio_set_function(DEBUG_RX, UART_FUNCSEL_NUM(uart0, DEBUG_RX));
     uart_init(uart0, 115200);
-    uart_puts(uart0, "RedBot static FreeRTOS controller; motors disabled\r\n");
+    uart_puts(uart0, "RedBot static FreeRTOS controller " REDBOT_FIRMWARE_VERSION
+                     "; motors disabled\r\n");
     gpio_set_function(HOST_TX, UART_FUNCSEL_NUM(uart1, HOST_TX));
     gpio_set_function(HOST_RX, UART_FUNCSEL_NUM(uart1, HOST_RX));
     uart_init(uart1, 460800);
@@ -490,10 +550,14 @@ int main(void) {
     uart_rx_queue = xQueueCreate(256, sizeof(uint8_t));
     imu_report_queue = xQueueCreate(1, sizeof(imu_report_t));
     if (uart_rx_queue == NULL || imu_report_queue == NULL ||
-        xTaskCreate(uart_task, "uart", 512, NULL, 3, NULL) != pdPASS ||
-        xTaskCreate(input_task, "inputs", 256, NULL, 2, NULL) != pdPASS ||
-        xTaskCreate(range_task, "range", 256, NULL, 1, NULL) != pdPASS ||
-        xTaskCreate(imu_task, "imu", 512, NULL, 1, NULL) != pdPASS) {
+        xTaskCreate(uart_task, "uart", 512, NULL, 3,
+                    &task_handles[REDBOT_BENCH_TASK_UART]) != pdPASS ||
+        xTaskCreate(input_task, "inputs", 256, NULL, 2,
+                    &task_handles[REDBOT_BENCH_TASK_INPUTS]) != pdPASS ||
+        xTaskCreate(range_task, "range", 256, NULL, 1,
+                    &task_handles[REDBOT_BENCH_TASK_RANGE]) != pdPASS ||
+        xTaskCreate(imu_task, "imu", 512, NULL, 1,
+                    &task_handles[REDBOT_BENCH_TASK_IMU]) != pdPASS) {
         fail("Could not create controller tasks");
     }
     vTaskStartScheduler();

@@ -173,6 +173,11 @@
           </div>
         </div>
         <small>Axes follow the IMU board, not necessarily the chassis. Tilt is an uncalibrated gravity estimate and is unreliable while accelerating. No heading or position is estimated.</small>
+        <p class="section-label">Health</p>
+        <p id="health-status" role="status">Unknown</p>
+        <ul id="health-reasons"></ul>
+        <p class="section-label">Software</p>
+        <p id="software-detail"></p>
         <p class="section-label">LEDs</p>
         <form id="led-form" aria-label="Set selected robot LED brightness">
           <div class="led-groups">
@@ -242,6 +247,7 @@
       let ledLevelsRequestId = 0;
       let liveSocket = null;
       let liveRetry = null;
+      let serverVersion = "";
       const imuAxes = {};
       for (const [kind, limit] of [["accel", 2], ["gyro", 250]]) {
         imuAxes[kind] = {};
@@ -272,6 +278,22 @@
         return fetch(url, {...options, headers});
       }
 
+      function showServerConnected() {
+        serverStatus.textContent = serverVersion ? `Server ${serverVersion} connected` : "Server connected";
+        serverStatus.className = "online";
+      }
+
+      async function loadServerVersion() {
+        try {
+          const response = await apiFetch("/healthz");
+          const result = await response.json();
+          serverVersion = response.ok && typeof result.version === "string" ? result.version : "";
+        } catch (error) {
+          serverVersion = "";
+        }
+        if (serverAvailable) showServerConnected();
+      }
+
       function connectLiveRobots() {
         window.clearTimeout(liveRetry);
         if (liveSocket) {
@@ -290,8 +312,7 @@
             if (!Array.isArray(snapshot)) throw new Error("Invalid robot snapshot");
             robots = snapshot;
             serverAvailable = true;
-            serverStatus.textContent = "Server connected";
-            serverStatus.className = "online";
+            showServerConnected();
             refreshStatus.textContent = `Live update ${new Date().toLocaleTimeString()}`;
             renderRobots();
           } catch (error) {
@@ -401,6 +422,29 @@
         return robot.latest_task ? `${robot.latest_task.task_type}: ${robot.latest_task.status}` : "None";
       }
 
+      function healthText(robot) {
+        if (!serverAvailable || !robot.online) return "Stale";
+        const status = (robot.health || {}).status;
+        return status === "ok" ? "OK" : status === "degraded" ? "Degraded" : "Unknown";
+      }
+
+      function renderHealth(robot) {
+        const health = robot.health || {};
+        const current = serverAvailable && robot.online;
+        const reasons = current && Array.isArray(health.reasons)
+          ? health.reasons.filter(reason => typeof reason === "string") : [];
+        document.getElementById("health-status").textContent = healthText(robot);
+        document.getElementById("health-reasons").replaceChildren(...reasons.map(reason => {
+          const item = document.createElement("li");
+          item.textContent = reason;
+          return item;
+        }));
+        const software = robot.software || {};
+        const reported = field => typeof software[field] === "string" ? software[field] : "not reported";
+        document.getElementById("software-detail").textContent =
+          `Zero host: ${reported("host_version")} · Pico firmware: ${reported("firmware_version")} · Pico board: ${reported("firmware_board")}`;
+      }
+
       function createCard(robotId) {
         const button = document.createElement("button");
         button.type = "button";
@@ -415,22 +459,23 @@
         const mode = document.createElement("small");
         mode.className = "mode";
         const range = document.createElement("div");
+        const health = document.createElement("div");
         const task = document.createElement("div");
-        for (const [row, label] of [[range, "Front range"], [task, "Latest task"]]) {
+        for (const [row, label] of [[range, "Front range"], [health, "Health"], [task, "Latest task"]]) {
           row.className = "card-reading";
           const title = document.createElement("span");
           title.className = "field-label";
           title.textContent = label;
           row.append(title, document.createElement("span"));
         }
-        button.append(top, mode, range, task);
+        button.append(top, mode, range, health, task);
         button.addEventListener("click", () => {
           selectedRobotId = robotId;
           taskForm.elements.robot_id.value = robotId;
           renderRobots();
         });
         robotList.append(button);
-        return {button, status, mode, range: range.lastChild, task: task.lastChild};
+        return {button, status, mode, range: range.lastChild, health: health.lastChild, task: task.lastChild};
       }
 
       function renderRobots() {
@@ -461,6 +506,7 @@
           card.status.className = serverAvailable && robot.online ? "online" : "offline";
           card.mode.textContent = `Mode: ${robot.mode || "unknown"} · Last seen: ${lastSeen(robot)}`;
           card.range.textContent = rangeReading(robot);
+          card.health.textContent = healthText(robot);
           card.task.textContent = taskText(robot);
         }
         const selected = robots.find(robot => robot.robot_id === selectedRobotId);
@@ -485,6 +531,7 @@
         document.getElementById("front-bumper").textContent = bumperReading(selected, "front");
         document.getElementById("rear-bumper").textContent = bumperReading(selected, "rear");
         renderImu(selected);
+        renderHealth(selected);
         document.getElementById("diagram-description").textContent =
           `Front range: ${rangeReading(selected)}. Front bumper: ${bumperReading(selected, "front")}. Rear bumper: ${bumperReading(selected, "rear")}. Both wheel speeds are unknown.`;
         for (const field of ["motion", "health", "sensors"]) {
@@ -505,8 +552,7 @@
           }
           robots = await response.json();
           serverAvailable = true;
-          serverStatus.textContent = "Server connected";
-          serverStatus.className = "online";
+          showServerConnected();
           refreshStatus.textContent = `Updated ${new Date().toLocaleTimeString()}`;
         } catch (error) {
           serverAvailable = false;
@@ -527,6 +573,7 @@
         else sessionStorage.removeItem(tokenStorageKey);
         ledLevelsRobotId = null;
         ledLevelsRequestId += 1;
+        loadServerVersion();
         refreshRobots();
         connectLiveRobots();
       });
@@ -609,6 +656,7 @@
         }
       });
 
+      loadServerVersion();
       refreshRobots();
       connectLiveRobots();
       window.setInterval(() => {

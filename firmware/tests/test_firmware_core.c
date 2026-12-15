@@ -297,6 +297,16 @@ static size_t parse_hex_bytes(
     return length / 2U;
 }
 
+static const redbot_bench_health_t vector_health = {
+    .uptime_ms = 0x00ABCDEFU,
+    .free_heap_bytes = 21504U,
+    .min_free_heap_bytes = 20480U,
+    .rx_invalid_frames = 1U,
+    .rx_unsupported = 0x01020304U,
+    .stack_free_words = {300U, 150U, 180U, 260U},
+    .task_age_ms = {1U, 10U, 95U, 4999U},
+};
+
 static void test_packet_protocol_shared_vectors(void) {
     FILE *vectors = fopen("protocol/uart_v1_test_vectors.tsv", "r");
     assert(vectors != NULL);
@@ -345,6 +355,12 @@ static void test_packet_protocol_shared_vectors(void) {
             const uint8_t expected[] = {255U, 0U, 127U, 64U};
             assert(redbot_bench_read_leds(&packet, levels));
             assert(memcmp(levels, expected, sizeof(expected)) == 0);
+        } else if (strcmp(name, "bench_info") == 0) {
+            assert(redbot_bench_info_packet(
+                REDBOT_BENCH_BOARD_PICO2_W, "v0.2.0-1-g7b20b34", 5U, &packet
+            ));
+        } else if (strcmp(name, "bench_health") == 0) {
+            assert(redbot_bench_health_packet(&vector_health, 6U, &packet));
         }
 
         uint8_t expected_frame[REDBOT_PACKET_MAX_FRAME_SIZE];
@@ -374,7 +390,7 @@ static void test_packet_protocol_shared_vectors(void) {
     }
 
     assert(fclose(vectors) == 0);
-    assert(vector_count == 8U);
+    assert(vector_count == 10U);
 }
 
 static void test_bench_snapshot_packet(void) {
@@ -410,6 +426,33 @@ static void test_bench_snapshot_packet(void) {
     assert(memcmp(decoded.payload, expected, sizeof(expected)) == 0);
     assert(!redbot_bench_snapshot_packet(NULL, 0U, 0U, 0U, 0U, &packet));
     assert(!redbot_bench_snapshot_packet(&sensors, 0U, 0U, 0U, 0U, NULL));
+}
+
+static void test_bench_info_and_health_packets(void) {
+    redbot_packet_t packet = {0};
+    assert(redbot_bench_info_packet(REDBOT_BENCH_BOARD_PICO2, "v1", 9U, &packet));
+    assert(packet.message_type == REDBOT_BENCH_TEL_INFO_ACK);
+    assert(packet.sequence == 9U && packet.payload_length == 4U);
+    assert(memcmp(packet.payload, "\x01\x01v1", 4U) == 0);
+
+    char version[REDBOT_BENCH_FIRMWARE_VERSION_MAX_LENGTH + 2U];
+    memset(version, 'a', sizeof(version) - 1U);
+    version[sizeof(version) - 1U] = '\0';
+    packet.message_type = 0x7FU;
+    assert(!redbot_bench_info_packet(REDBOT_BENCH_BOARD_PICO2, version, 0U, &packet));
+    assert(!redbot_bench_info_packet(REDBOT_BENCH_BOARD_PICO2, "", 0U, &packet));
+    assert(!redbot_bench_info_packet(REDBOT_BENCH_BOARD_PICO2, "v1 x", 0U, &packet));
+    assert(!redbot_bench_info_packet(REDBOT_BENCH_BOARD_PICO2, "v1\x7f", 0U, &packet));
+    assert(!redbot_bench_info_packet(3U, "v1", 0U, &packet));
+    assert(!redbot_bench_info_packet(REDBOT_BENCH_BOARD_PICO2, NULL, 0U, &packet));
+    assert(!redbot_bench_info_packet(REDBOT_BENCH_BOARD_PICO2, "v1", 0U, NULL));
+    assert(packet.message_type == 0x7FU);
+    version[REDBOT_BENCH_FIRMWARE_VERSION_MAX_LENGTH] = '\0';
+    assert(redbot_bench_info_packet(REDBOT_BENCH_BOARD_UNKNOWN, version, 0U, &packet));
+    assert(packet.payload_length == 2U + REDBOT_BENCH_FIRMWARE_VERSION_MAX_LENGTH);
+
+    assert(!redbot_bench_health_packet(NULL, 0U, &packet));
+    assert(!redbot_bench_health_packet(&vector_health, 0U, NULL));
 }
 
 static void test_bench_protocol_rejects_invalid_input(void) {
@@ -593,6 +636,7 @@ int main(void) {
     test_packet_protocol_shared_vectors();
     test_packet_protocol_rejects_invalid_frames();
     test_bench_snapshot_packet();
+    test_bench_info_and_health_packets();
     test_bench_protocol_rejects_invalid_input();
     test_bench_receiver_recovers_after_invalid_frames();
     test_pid_response_and_output_limit();

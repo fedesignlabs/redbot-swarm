@@ -1,5 +1,6 @@
 import json
 import logging
+from importlib.metadata import PackageNotFoundError, version
 from queue import Empty, Full, Queue
 from typing import TypeVar
 
@@ -140,6 +141,13 @@ def task_report(message: Task) -> dict:
     }
 
 
+def host_version() -> str:
+    try:
+        return version("redbot-swarm-host")
+    except PackageNotFoundError:
+        return "unknown"
+
+
 class AgentBus:
     def __init__(self, config: RobotConfig) -> None:
         self.config = config
@@ -154,6 +162,7 @@ class AgentBus:
                 schema_version=SCHEMA_VERSION,
                 robot_id=config.robot_id,
                 capabilities=config.capabilities,
+                host_version=host_version(),
             )
             self._queryable = self._session.declare_queryable(
                 robot_key(config.robot_id, "info"), self._reply_info
@@ -178,6 +187,15 @@ class AgentBus:
             )
         except zenoh.ZError:
             LOGGER.exception("Could not reply to robot info query")
+
+    def set_firmware_info(self, firmware_version: str, firmware_board: str) -> None:
+        # Replace rather than mutate: queries and state reports serialize
+        # self._info from other threads.
+        info = RobotInfo()
+        info.CopyFrom(self._info)
+        info.firmware_version = firmware_version
+        info.firmware_board = firmware_board
+        self._info = info
 
     def _receive_leds(self, sample: zenoh.Sample) -> None:
         try:

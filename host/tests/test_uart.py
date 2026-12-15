@@ -10,9 +10,13 @@ from unittest.mock import patch
 from redbot_swarm.models import LedLevels, WheelTargets
 from redbot_swarm.protocol import UartPacket, decode_packet, encode_packet
 from redbot_swarm.uart import (
+    TEL_HEALTH,
+    TEL_INFO_ACK,
     PicoUartLink,
     UARTError,
     UartFrameReader,
+    decode_health,
+    decode_info,
     decode_snapshot,
     decode_imu,
     encode_led_levels,
@@ -144,6 +148,60 @@ class PicoUartLinkTests(unittest.TestCase):
             link.set_imu_handler(received.append)
             self.assertEqual(link.read_frames(), [])
         self.assertEqual(received, [sample, None])
+
+    def test_info_and_health_packets_validate_and_dispatch(self) -> None:
+        info = UartPacket(TEL_INFO_ACK, 0, b"\x01\x01v0.2.0")
+        health_payload = struct.pack(
+            "<6I8H", 5000, 2048, 1024, 0, 0, 0, 300, 150, 180, 260, 1, 10, 95, 4999
+        )
+        health = UartPacket(TEL_HEALTH, 1, health_payload)
+        self.assertEqual(decode_info(info).board, "pico2")
+        self.assertEqual(decode_health(health).task_age_ms, (1, 10, 95, 4999))
+        for invalid in (
+            UartPacket(TEL_INFO_ACK, 0, b"\x02\x01v1"),
+            UartPacket(TEL_INFO_ACK, 0, b"\x01\x03v1"),
+            UartPacket(TEL_INFO_ACK, 0, b"\x01\x01"),
+            UartPacket(TEL_INFO_ACK, 0, b"\x01\x01v 1"),
+            UartPacket(TEL_INFO_ACK, 0, b"\x01\x01" + b"v" * 49),
+            UartPacket(TEL_HEALTH, 0, b"\x01\x01v1"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                decode_info(invalid)
+        for invalid in (
+            UartPacket(TEL_HEALTH, 0, health_payload[:-1]),
+            UartPacket(TEL_HEALTH, 0, struct.pack("<II", 0, 1000) + health_payload[8:]),
+            UartPacket(TEL_INFO_ACK, 0, health_payload),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                decode_health(invalid)
+
+        class FakeSerialPort:
+            def __init__(self, **kwargs):
+                self.incoming = (
+                    encode_packet(info)
+                    + encode_packet(UartPacket(TEL_HEALTH, 2, b"short"))
+                    + encode_packet(health)
+                )
+
+            def read(self, size):
+                result, self.incoming = self.incoming[:size], self.incoming[size:]
+                return result
+
+        serial_module = types.SimpleNamespace(
+            Serial=FakeSerialPort, SerialException=OSError,
+            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+        )
+        received = []
+        with patch.dict(sys.modules, {"serial": serial_module}):
+            with self.assertRaises(UARTError):
+                PicoUartLink("/dev/ttyTEST").set_health_handler(received.append)
+            link = PicoUartLink("/dev/ttyTEST", protocol="binary")
+            link.set_info_handler(received.append)
+            link.set_health_handler(received.append)
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(link.read_frames(), [])
+        self.assertEqual(received, [decode_info(info), decode_health(health)])
+        self.assertEqual((link.invalid_frames, link.decode_errors), (0, 1))
 
     def test_decodes_snapshot_freshness_and_rejects_bad_fields(self) -> None:
         def packet(age: int, status: int = 0, inputs: int = 5, seq: int = 3):
@@ -316,6 +374,7 @@ class PicoUartLinkTests(unittest.TestCase):
                 self.assertEqual(link.read_frames(), ["R,timeout"])
         self.assertIn("invalid safety I/O payload", stderr.getvalue())
         self.assertIn("discarded invalid or overlong Pico UART frame", stderr.getvalue())
+        self.assertEqual((link.invalid_frames, link.decode_errors), (1, 1))
 
 
 class UartTestCommandTests(unittest.TestCase):

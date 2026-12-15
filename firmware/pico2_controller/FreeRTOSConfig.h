@@ -43,5 +43,6 @@ void redbot_freertos_assert_failed(void);
     do { if (!(value)) redbot_freertos_assert_failed(); } while (0)
 #define INCLUDE_vTaskDelay 1
 #define INCLUDE_vTaskDelayUntil 1
+#define INCLUDE_uxTaskGetStackHighWaterMark 1
 
 #endif

@@ -1,5 +1,8 @@
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
+from importlib.metadata import version
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -50,7 +53,10 @@ class ServerApiTests(unittest.TestCase):
 
     def test_dashboard_health_and_required_bus_startup(self) -> None:
         self.assertIn("RedBot Swarm", self.client.get("/").text)
-        self.assertEqual(self.client.get("/healthz").json(), {"status": "ok"})
+        self.assertEqual(
+            self.client.get("/healthz").json(),
+            {"status": "ok", "version": version("redbot-swarm-server")},
+        )
         self.bus_factory.assert_called_with(
             self.client.app.state.store,
             "tcp/127.0.0.1:7447",
@@ -153,6 +159,7 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual(robot["robot_id"], "robot-01")
         self.assertTrue(robot["online"])
         self.assertEqual(robot["mode"], "idle")
+        self.assertEqual(robot["software"], {})
         self.assertEqual(
             robot["sensors"],
             {
@@ -263,6 +270,27 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual(len(tasks), 1)
         self.assertEqual(tasks[0]["task_id"], task["task_id"])
         self.assertEqual(tasks[0]["status"], "queued")
+
+    def test_store_migrates_robot_info_and_lists_reported_software(self) -> None:
+        path = Path(self.temp_dir.name) / "legacy.sqlite3"
+        with closing(sqlite3.connect(path)) as connection, connection:
+            connection.execute(
+                "CREATE TABLE robot_info "
+                "(robot_id TEXT PRIMARY KEY, capabilities_json TEXT NOT NULL)"
+            )
+            connection.execute(
+                "INSERT INTO robot_info VALUES ('robot-01', '[\"leds\"]')"
+            )
+        client = self.make_client(path)
+        store = client.app.state.store
+        self.assertEqual(store.get_robot_info("robot-01")["software"], {})
+        self.report_state(client)
+        software = {"host_version": "0.2.0", "firmware_version": "v0.2.0"}
+        store.set_robot_info("robot-01", ["leds"], software)
+        self.assertEqual(client.get("/api/robots").json()[0]["software"], software)
+        self.assertEqual(client.get("/api/robots/robot-01/info").json(), {
+            "robot_id": "robot-01", "capabilities": ["leds"], "software": software,
+        })
 
 
 if __name__ == "__main__":
