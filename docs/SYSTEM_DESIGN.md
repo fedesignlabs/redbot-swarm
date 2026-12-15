@@ -191,7 +191,7 @@ experiment with **Zephyr** in the future, firmware is split into two layers:
 | `0x06` | `CMD_CLEAR_FAULT` | Zero → Pico | On demand | `fault_mask_to_clear (u16)` |
 | `0x81` | `TEL_INFO_ACK` | Pico → Zero | Boot / ack | Protocol version, firmware git hash, detected I2C devices bitmask, acked `seq` |
 | `0x82` | `TEL_ODOM_RAW` | Pico → Zero | 50 Hz | `dt_us (u32)`, `left_ticks (i32)`, `right_ticks (i32)`, `left_rad_s (f32)`, `right_rad_s (f32)` |
-| `0x83` | `TEL_IMU` | Pico → Zero | 50–100 Hz | `timestamp_us (u32)`, `accel_xyz_mg (3x i16)`, `gyro_xyz_mdps (3x i16)` |
+| `0x83` | `TEL_IMU` | Pico → Zero | 0.2 Hz | `status (u8)`, `accel_xyz_raw (3x i16)`, `gyro_xyz_raw (3x i16)` |
 | `0x84` | `TEL_SAFETY_IO` | Pico → Zero | 10 Hz + edge | `bumper_mask (u8)`, `button_pressed (u8)`, `button_count (u16)`, `motor_paused (u8)`, `fault_mask (u16)` |
 | `0x85` | `TEL_RANGE` | Pico → Zero | 10 Hz | `front_status (u8)`, `front_mm (u16)`, `aux_tof_mm (u16)` |
 | `0x86` | `TEL_POWER_DIAG` | Pico → Zero | 5 Hz | `bus_mv (u16)`, `current_ma (i16)`, `rx_crc_errors (u16)`, `rx_seq_drops (u16)` |
@@ -208,7 +208,7 @@ random per-boot identifier. The snapshot index advances for every scheduled
 packet sequence; this sequence is independent of the existing safety/range
 packet sequence. The button count wraps at 16 bits.
 
-The static bench controller implements `CMD_LEDS`, `TEL_SAFETY_IO`,
+The static bench controller implements `CMD_LEDS`, `TEL_IMU`, `TEL_SAFETY_IO`,
 `TEL_RANGE`, and `TEL_SNAPSHOT`. For `TEL_SAFETY_IO`, bits 0 and 1 of
 `bumper_mask` indicate front and rear, `button_pressed` is 0 or 1,
 `button_count` is little-endian, `motor_paused` is always 1, and `fault_mask`
@@ -217,10 +217,19 @@ interpreted as a health check. For `TEL_RANGE`, status 0 means valid
 millimetres, 1 means timeout, and 2 means out of range; the unavailable
 auxiliary ToF field is `0xFFFF`. Safety and range packets are emitted at 10 Hz
 and on debounced button or bumper changes. The Zero agent uses this binary
-protocol to send LED commands and derives reported sensor state only from
-snapshots; it validates the redundant safety and range packets without
+protocol to send LED commands and derives reported sensor state from
+snapshots and IMU packets; it validates the redundant safety and range packets without
 applying them and does not support motor commands. Other catalogue entries
 describe future work.
+
+`TEL_IMU` is a 13-byte payload: status 0 followed by six signed little-endian
+16-bit raw readings, accelerometer XYZ then gyroscope XYZ, or status 1 followed
+by twelve zero bytes for a sensor error. The MPU-6050 is configured for +/-2 g
+(16384 counts/g) and +/-250 degrees/s (131 counts/(degree/s)). Readings are
+uncalibrated and sampled every five seconds. The Zero reports the scaled
+values under `sensors.imu` in its normal robot state; missing IMU packets for
+more than 12 seconds produce `unknown`, and an error packet produces `error`.
+The dashboard's gravity-based sensor tilt is not a chassis pose or heading.
 
 ---
 

@@ -14,6 +14,7 @@ from redbot_swarm.uart import (
     UARTError,
     UartFrameReader,
     decode_snapshot,
+    decode_imu,
     encode_led_levels,
     encode_wheel_targets,
     parse_button_state_frame,
@@ -110,6 +111,40 @@ class WheelTargetFrameTests(unittest.TestCase):
 
 
 class PicoUartLinkTests(unittest.TestCase):
+    def test_imu_packets_validate_and_dispatch(self) -> None:
+        valid = UartPacket(0x83, 7, struct.pack("<B6h", 0, 16384, -32768, -1, 32767, 131, -131))
+        error = UartPacket(0x83, 8, bytes([1]) + bytes(12))
+        sample = decode_imu(valid)
+        self.assertEqual(sample.accel_raw, (16384, -32768, -1))
+        self.assertEqual(sample.gyro_raw, (32767, 131, -131))
+        self.assertIsNone(decode_imu(error))
+        for invalid in (
+            UartPacket(0x83, 0, b"short"),
+            UartPacket(0x83, 0, bytes([2]) + bytes(12)),
+            UartPacket(0x83, 0, bytes([1, 1]) + bytes(11)),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                decode_imu(invalid)
+
+        class FakeSerialPort:
+            def __init__(self, **kwargs):
+                self.incoming = encode_packet(valid) + encode_packet(error)
+
+            def read(self, size):
+                result, self.incoming = self.incoming[:size], self.incoming[size:]
+                return result
+
+        serial_module = types.SimpleNamespace(
+            Serial=FakeSerialPort, SerialException=OSError,
+            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+        )
+        received = []
+        with patch.dict(sys.modules, {"serial": serial_module}):
+            link = PicoUartLink("/dev/ttyTEST", protocol="binary")
+            link.set_imu_handler(received.append)
+            self.assertEqual(link.read_frames(), [])
+        self.assertEqual(received, [sample, None])
+
     def test_decodes_snapshot_freshness_and_rejects_bad_fields(self) -> None:
         def packet(age: int, status: int = 0, inputs: int = 5, seq: int = 3):
             payload = struct.pack("<IBBHIQIH", 1200, inputs, status, 234, age, 42, 259, 8)

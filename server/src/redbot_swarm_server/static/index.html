@@ -50,6 +50,10 @@
       .section-label { margin: 1.25rem 0 .65rem; font-size: .75rem; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
       .led-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
       .led-group { border: 1px solid #d6dde4; border-radius: .5rem; padding: .75rem; }
+      .imu-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: .75rem; }
+      .imu-axis { display: grid; grid-template-columns: 1.5rem 1fr 5.5rem; align-items: center; gap: .5rem; margin-top: .35rem; }
+      .imu-axis meter { width: 100%; }
+      .imu-axis output { text-align: right; font-variant-numeric: tabular-nums; }
       .led-row { display: flex; gap: .5rem; margin-top: .5rem; flex-wrap: wrap; }
       button, input, textarea { font: inherit; }
       button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible {
@@ -155,6 +159,20 @@
           </svg>
         </div>
         <small>Sensor and LED positions are schematic. LED controls set desired brightness; the Pico does not report LED state. Wheel speeds are not reported by the current system.</small>
+        <p class="section-label">IMU · Sensor axes</p>
+        <p id="imu-status" role="status">Unknown</p>
+        <p id="imu-tilt"></p>
+        <div class="imu-grid">
+          <div class="led-group">
+            <strong>Acceleration (g)</strong>
+            <div id="imu-accel"></div>
+          </div>
+          <div class="led-group">
+            <strong>Angular rate (°/s)</strong>
+            <div id="imu-gyro"></div>
+          </div>
+        </div>
+        <small>Axes follow the IMU board, not necessarily the chassis. Tilt is an uncalibrated gravity estimate and is unreliable while accelerating. No heading or position is estimated.</small>
         <p class="section-label">LEDs</p>
         <form id="led-form" aria-label="Set selected robot LED brightness">
           <div class="led-groups">
@@ -224,6 +242,26 @@
       let ledLevelsRequestId = 0;
       let liveSocket = null;
       let liveRetry = null;
+      const imuAxes = {};
+      for (const [kind, limit] of [["accel", 2], ["gyro", 250]]) {
+        imuAxes[kind] = {};
+        for (const axis of ["x", "y", "z"]) {
+          const row = document.createElement("div");
+          row.className = "imu-axis";
+          const label = document.createElement("span");
+          label.textContent = axis.toUpperCase();
+          const meter = document.createElement("meter");
+          meter.min = -limit;
+          meter.max = limit;
+          meter.value = 0;
+          meter.setAttribute("aria-label", `${kind} ${axis} axis`);
+          const output = document.createElement("output");
+          output.textContent = "—";
+          row.append(label, meter, output);
+          document.getElementById(`imu-${kind}`).append(row);
+          imuAxes[kind][axis] = {meter, output};
+        }
+      }
       apiTokenInput.value = sessionStorage.getItem(tokenStorageKey) || "";
       taskForm.elements.robot_id.addEventListener("input", () => { taskRobotEdited = true; });
 
@@ -328,6 +366,37 @@
         return pressed === true ? "Pressed" : pressed === false ? "Clear" : "Unknown";
       }
 
+      function renderImu(robot) {
+        const imu = (robot.sensors || {}).imu || {};
+        const fieldsValid = ["accel_g", "gyro_dps"].every(field =>
+          imu[field] && ["x", "y", "z"].every(axis =>
+            typeof imu[field][axis] === "number" && Number.isFinite(imu[field][axis])));
+        const online = serverAvailable && robot.online;
+        const valid = online && imu.status === "ok" && fieldsValid;
+        document.getElementById("imu-status").textContent = !online ? "Stale" :
+          valid ? "Live · sampled every 5 seconds" :
+          imu.status === "error" ? "Sensor unavailable" : "Unknown or stale";
+        for (const [kind, field, decimals] of [["accel", "accel_g", 2], ["gyro", "gyro_dps", 1]]) {
+          for (const axis of ["x", "y", "z"]) {
+            const {meter, output} = imuAxes[kind][axis];
+            meter.value = valid ? imu[field][axis] : 0;
+            meter.hidden = !valid;
+            output.textContent = valid ? imu[field][axis].toFixed(decimals) : "—";
+          }
+        }
+        let tilt = "";
+        if (valid) {
+          const {x, y, z} = imu.accel_g;
+          if (Math.hypot(x, y, z) >= 0.1) {
+            const degrees = 180 / Math.PI;
+            tilt = `Estimated sensor tilt: roll ${(Math.atan2(y, z) * degrees).toFixed(1)}° · pitch ${(Math.atan2(-x, Math.hypot(y, z)) * degrees).toFixed(1)}°`;
+          } else {
+            tilt = "Tilt unavailable: acceleration too low";
+          }
+        }
+        document.getElementById("imu-tilt").textContent = tilt;
+      }
+
       function taskText(robot) {
         return robot.latest_task ? `${robot.latest_task.task_type}: ${robot.latest_task.status}` : "None";
       }
@@ -415,6 +484,7 @@
         document.getElementById("range-reading").textContent = rangeReading(selected);
         document.getElementById("front-bumper").textContent = bumperReading(selected, "front");
         document.getElementById("rear-bumper").textContent = bumperReading(selected, "rear");
+        renderImu(selected);
         document.getElementById("diagram-description").textContent =
           `Front range: ${rangeReading(selected)}. Front bumper: ${bumperReading(selected, "front")}. Rear bumper: ${bumperReading(selected, "rear")}. Both wheel speeds are unknown.`;
         for (const field of ["motion", "health", "sensors"]) {

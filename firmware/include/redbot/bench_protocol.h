@@ -2,9 +2,11 @@
 #define REDBOT_BENCH_PROTOCOL_H
 
 #include "redbot/packet_protocol.h"
+#include "redbot/mpu6050.h"
 
 enum {
     REDBOT_BENCH_CMD_LEDS = 0x03,
+    REDBOT_BENCH_TEL_IMU = 0x83,
     REDBOT_BENCH_TEL_SAFETY_IO = 0x84,
     REDBOT_BENCH_TEL_RANGE = 0x85,
     REDBOT_BENCH_TEL_SNAPSHOT = 0x87,
@@ -41,6 +43,11 @@ redbot_bench_rx_result_t redbot_bench_receiver_feed(
     redbot_packet_t *packet
 );
 bool redbot_bench_read_leds(const redbot_packet_t *packet, uint8_t levels[4]);
+bool redbot_bench_imu_packet(
+    const redbot_mpu6050_sample_t *sample,
+    uint8_t sequence,
+    redbot_packet_t *packet
+);
 bool redbot_bench_safety_packet(
     const redbot_bench_sensors_t *sensors,
     uint8_t sequence,

@@ -1,6 +1,7 @@
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "task.h"
+#include "hardware/i2c.h"
 #include "hardware/irq.h"
 #include "hardware/pwm.h"
 #include "hardware/uart.h"
@@ -8,10 +9,13 @@
 #include "pico/rand.h"
 #include "redbot/bench_protocol.h"
 #include "redbot/hcsr04.h"
+#include "redbot/mpu6050.h"
 #include "redbot/packet_protocol.h"
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 
 enum {
     HOST_TX = 8,
@@ -23,11 +27,18 @@ enum {
     REAR_BUMPER = 15,
     RANGE_TRIGGER = 20,
     RANGE_ECHO = 21,
+    IMU_SDA = 26,
+    IMU_SCL = 27,
+    IMU_ADDRESS = 0x68,
+    IMU_I2C_TIMEOUT_US = 3000,
+    IMU_REPORT_INTERVAL_MS = 5000,
+    DEBUG_MESSAGE_SIZE = 128,
 };
 
 static const uint led_pins[] = {0, 2, 3, 4};
 static const uint motor_pins[] = {10, 11, 12, 13, 18, 19};
 static QueueHandle_t uart_rx_queue;
+static QueueHandle_t imu_report_queue;
 static volatile bool uart_rx_overflow;
 static volatile bool echo_started;
 static volatile bool echo_finished;
@@ -42,6 +53,12 @@ typedef struct {
     bool stable;
     uint32_t changed_at_ms;
 } input_state_t;
+
+typedef struct {
+    bool valid;
+    redbot_mpu6050_sample_t sample;
+    char message[DEBUG_MESSAGE_SIZE];
+} imu_report_t;
 
 static redbot_bench_sensors_t sensors = {
     .range_status = REDBOT_BENCH_RANGE_TIMEOUT,
@@ -160,6 +177,9 @@ static void uart_task(void *argument) {
     redbot_bench_receiver_t receiver = {0};
     bool led_host_control = false;
     uint8_t sequence = 0;
+    char imu_debug_message[DEBUG_MESSAGE_SIZE + 2U] = {0};
+    size_t imu_debug_length = 0;
+    size_t imu_debug_offset = 0;
     TickType_t last_telemetry = xTaskGetTickCount();
     TickType_t last_snapshot = last_telemetry;
     uint32_t snapshot_index = 0;
@@ -183,6 +203,27 @@ static void uart_task(void *argument) {
     uart_set_irq_enables(uart1, true, false);
 
     for (;;) {
+        imu_report_t imu_report;
+        if (imu_debug_offset >= imu_debug_length &&
+            xQueueReceive(imu_report_queue, &imu_report, 0) == pdTRUE) {
+            redbot_packet_t packet;
+            if (!redbot_bench_imu_packet(
+                    imu_report.valid ? &imu_report.sample : NULL,
+                    sequence, &packet)) {
+                fail("Could not build IMU telemetry");
+            }
+            send_packet(&packet);
+            ++sequence;
+            memcpy(imu_debug_message, imu_report.message, sizeof(imu_report.message));
+            imu_debug_length = strlen(imu_debug_message);
+            imu_debug_message[imu_debug_length++] = '\r';
+            imu_debug_message[imu_debug_length++] = '\n';
+            imu_debug_offset = 0;
+        }
+        for (size_t i = 0; i < 16U && imu_debug_offset < imu_debug_length &&
+             uart_is_writable(uart0); ++i) {
+            uart_putc_raw(uart0, imu_debug_message[imu_debug_offset++]);
+        }
         if (uart_rx_overflow) {
             taskENTER_CRITICAL();
             uart_rx_overflow = false;
@@ -245,6 +286,71 @@ static void uart_task(void *argument) {
             send_snapshot(boot_id, snapshot_index);
         }
         vTaskDelay(pdMS_TO_TICKS(1));
+    }
+}
+
+static bool imu_read_registers(uint8_t reg, uint8_t *data, size_t length) {
+    return i2c_write_timeout_us(
+               i2c1, IMU_ADDRESS, &reg, 1, true, IMU_I2C_TIMEOUT_US
+           ) == 1 &&
+           i2c_read_timeout_us(
+               i2c1, IMU_ADDRESS, data, length, false, IMU_I2C_TIMEOUT_US
+           ) == (int)length;
+}
+
+static bool imu_write_register(uint8_t reg, uint8_t value) {
+    const uint8_t data[] = {reg, value};
+    return i2c_write_timeout_us(
+        i2c1, IMU_ADDRESS, data, sizeof(data), false, IMU_I2C_TIMEOUT_US
+    ) == (int)sizeof(data);
+}
+
+static void imu_task(void *argument) {
+    (void)argument;
+    const redbot_mpu6050_bus_t bus = {imu_read_registers, imu_write_register};
+    i2c_init(i2c1, 100000);
+    gpio_set_function(IMU_SDA, GPIO_FUNC_I2C);
+    gpio_set_function(IMU_SCL, GPIO_FUNC_I2C);
+    gpio_pull_up(IMU_SDA);
+    gpio_pull_up(IMU_SCL);
+
+    bool ready = false;
+    TickType_t last_sample = xTaskGetTickCount();
+    for (;;) {
+        vTaskDelayUntil(&last_sample, pdMS_TO_TICKS(IMU_REPORT_INTERVAL_MS));
+        imu_report_t report = {0};
+        if (!ready) {
+            ready = redbot_mpu6050_initialize(&bus);
+            if (ready) {
+                vTaskDelay(pdMS_TO_TICKS(100));
+            }
+        }
+        if (!ready) {
+            snprintf(report.message, sizeof(report.message),
+                     "MPU-6050 initialization failed; retrying in 5 seconds");
+        } else {
+            if (!redbot_mpu6050_read(&bus, &report.sample)) {
+                ready = false;
+                snprintf(report.message, sizeof(report.message),
+                         "MPU-6050 read failed; retrying initialization");
+            } else {
+                report.valid = true;
+                const int length = snprintf(
+                    report.message, sizeof(report.message),
+                    "MPU-6050 accel_raw=%d,%d,%d gyro_raw=%d,%d,%d",
+                    (int)report.sample.accel[0], (int)report.sample.accel[1],
+                    (int)report.sample.accel[2], (int)report.sample.gyro[0],
+                    (int)report.sample.gyro[1], (int)report.sample.gyro[2]
+                );
+                if (length < 0 || (size_t)length >= sizeof(report.message)) {
+                    snprintf(report.message, sizeof(report.message),
+                             "Could not format MPU-6050 sample");
+                }
+            }
+        }
+        if (xQueueSend(imu_report_queue, &report, portMAX_DELAY) != pdTRUE) {
+            fail("Could not queue MPU-6050 report");
+        }
     }
 }
 
@@ -382,10 +488,12 @@ int main(void) {
     uart_init(uart1, 460800);
     uart_set_format(uart1, 8, 1, UART_PARITY_NONE);
     uart_rx_queue = xQueueCreate(256, sizeof(uint8_t));
-    if (uart_rx_queue == NULL ||
+    imu_report_queue = xQueueCreate(1, sizeof(imu_report_t));
+    if (uart_rx_queue == NULL || imu_report_queue == NULL ||
         xTaskCreate(uart_task, "uart", 512, NULL, 3, NULL) != pdPASS ||
         xTaskCreate(input_task, "inputs", 256, NULL, 2, NULL) != pdPASS ||
-        xTaskCreate(range_task, "range", 256, NULL, 1, NULL) != pdPASS) {
+        xTaskCreate(range_task, "range", 256, NULL, 1, NULL) != pdPASS ||
+        xTaskCreate(imu_task, "imu", 512, NULL, 1, NULL) != pdPASS) {
         fail("Could not create controller tasks");
     }
     vTaskStartScheduler();

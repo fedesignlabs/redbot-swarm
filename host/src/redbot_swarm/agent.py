@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from redbot_swarm.buzzer import BuzzerError, GpioBuzzer
 from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
 from redbot_swarm.robot_config import RobotConfig
-from redbot_swarm.uart import BenchSnapshot, PicoUartLink, UARTError
+from redbot_swarm.uart import BenchSnapshot, ImuSample, PicoUartLink, UARTError
 
 if TYPE_CHECKING:
     from redbot_swarm.bus import AgentBus
@@ -24,6 +24,7 @@ UART_SERVICE_INTERVAL_SECONDS = 0.005
 BUTTON_STATE_STALE_AFTER_SECONDS = 1.0
 BUMPER_STATE_STALE_AFTER_SECONDS = 1.0
 RANGE_STATE_STALE_AFTER_SECONDS = 1.0
+IMU_STATE_STALE_AFTER_SECONDS = 12.0
 DEFAULT_BUZZER_GPIO = 17
 T = TypeVar("T")
 
@@ -224,6 +225,10 @@ class ZeroAgent:
             self._persisted_button_count,
         ) = state_store.load_button_state()
         uart_link.set_snapshot_handler(self._publish_snapshot)
+        uart_link.set_imu_handler(self._receive_imu)
+        self._imu_received_at: float | None = None
+        self._imu_sample: ImuSample | None = None
+        self._snapshot_boot_id: int | None = None
         self._button_state_received_at: float | None = None
         self._bumper_state_received_at: float | None = None
         self._front_bumper_pressed: bool | None = None
@@ -247,6 +252,10 @@ class ZeroAgent:
         self.bus.publish_snapshot(snapshot)
         now = time.monotonic()
         with self._sensor_lock:
+            if self._snapshot_boot_id is not None and snapshot.boot_id != self._snapshot_boot_id:
+                self._imu_sample = None
+                self._imu_received_at = None
+            self._snapshot_boot_id = snapshot.boot_id
             if snapshot.button_pressed != self._persisted_button_pressed:
                 self._persisted_button_count = self.state_store.record_button_state(
                     snapshot.button_pressed
@@ -282,6 +291,11 @@ class ZeroAgent:
             )
             self._snapshot_warning = True
 
+    def _receive_imu(self, sample: ImuSample | None) -> None:
+        with self._sensor_lock:
+            self._imu_sample = sample
+            self._imu_received_at = time.monotonic()
+
     def _report_state(self, *, service_buzzer: bool = True) -> None:
         task_id = (
             self.active_task["task_id"]
@@ -299,6 +313,8 @@ class ZeroAgent:
             distance_mm = self._range_distance_mm
             button_pressed = self._persisted_button_pressed
             button_press_count = self._persisted_button_count
+            imu_received_at = self._imu_received_at
+            imu_sample = self._imu_sample
         if (
             button_pressed is None
             or button_received_at is None
@@ -333,6 +349,23 @@ class ZeroAgent:
         ):
             range_status = "unknown"
             distance_mm = None
+        if (
+            imu_received_at is None
+            or now - imu_received_at > IMU_STATE_STALE_AFTER_SECONDS
+        ):
+            imu_sensor = {"status": "unknown"}
+        elif imu_sample is None:
+            imu_sensor = {"status": "error"}
+        else:
+            imu_sensor = {
+                "status": "ok",
+                "accel_g": dict(zip(
+                    "xyz", (value / 16384.0 for value in imu_sample.accel_raw)
+                )),
+                "gyro_dps": dict(zip(
+                    "xyz", (value / 131.0 for value in imu_sample.gyro_raw)
+                )),
+            }
         sensors = {
             "button": button_sensor,
             "bumpers": bumper_sensor,
@@ -340,6 +373,7 @@ class ZeroAgent:
                 distance_mm / 1000.0 if distance_mm is not None else None
             ),
             "front_range_status": range_status,
+            "imu": imu_sensor,
         }
         report = {
             "mode": "task_accepted" if task_id is not None else "idle",
@@ -355,7 +389,7 @@ class ZeroAgent:
         if levels is not None:
             self.uart_link.send_led_levels(levels)
 
-        # Snapshots are the only source of sensor state. read_frames() returns
+        # Snapshots and IMU packets update sensor state. read_frames() returns
         # the redundant safety I/O and range frames after it has handled the
         # snapshots in the same read, so applying them could reorder state.
         self.uart_link.read_frames()

@@ -1,9 +1,10 @@
 # Proposed final hardware plan
 
 Status: Working proposal. Most final-product additions are not yet selected or
-implemented. Bumper input reporting and button-driven buzzer control are
-implemented in prototype software, but their physical wiring has not been
-verified. Current wiring is recorded in [WIRING.md](WIRING.md).
+implemented. Bumper input reporting, button-driven buzzer control, and
+MPU-6050 IMU reporting are implemented in prototype software, but physical
+wiring still needs verification. Current wiring is recorded in
+[WIRING.md](WIRING.md).
 
 ## Controller split
 
@@ -24,7 +25,7 @@ and preserve the existing assignments in [WIRING.md](WIRING.md).
 | --- | --- | --- |
 | Left wheel encoder | Pico: A=GP5/pin 7, B=GP6/pin 9 | Quadrature inputs; use 3.3 V-compatible outputs or level shifting. |
 | Right wheel encoder | Pico: A=GP7/pin 10, B=GP22/pin 29 | Same electrical requirements as the left encoder. |
-| IMU, e.g. BMI270 | Pico I2C1: SDA=GP26/pin 31, SCL=GP27/pin 32 | Poll over the shared bus; place near the chassis center. |
+| GY-521 IMU (MPU-6050) | Pico I2C1: SDA=GP26/pin 31, SCL=GP27/pin 32 | FreeRTOS firmware reports uncalibrated readings every 5 seconds; place near the chassis center. |
 | Additional ToF range sensor, e.g. VL53L1X | Pico I2C1: GP26/GP27 | A single sensor shares the bus. Multiple same-address sensors may need a TCA9548A I2C mux. |
 | Motor-supply voltage/current monitor, e.g. INA226 | Pico I2C1: GP26/GP27 | Put its correctly rated shunt in the motor-supply path; confirm the IC's bus-voltage and current limits. |
 | Battery-voltage-only divider (alternative) | Pico ADC2: GP28/pin 34 | Size the divider for the pack's maximum voltage so the ADC input stays below 3.3 V. |
