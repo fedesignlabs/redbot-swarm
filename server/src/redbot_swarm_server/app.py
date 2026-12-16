@@ -22,7 +22,9 @@ from redbot_swarm_server.models import (
     TaskView,
 )
 from redbot_swarm_server.store import (
+    InvalidTaskTransitionError,
     ServerStore,
+    TaskNotFoundError,
 )
 
 DEFAULT_STALE_AFTER_SECONDS = 5.0
@@ -239,6 +241,22 @@ def create_app(
     def list_tasks(robot_id: str) -> list[dict[str, Any]]:
         _validate_robot_id(robot_id)
         return store.list_tasks(robot_id)
+
+    @app.post(
+        "/api/robots/{robot_id}/tasks/{task_id}/cancel",
+        response_model=TaskView,
+        dependencies=[Depends(require_auth)],
+    )
+    def cancel_task(robot_id: str, task_id: str) -> dict[str, Any]:
+        _validate_robot_id(robot_id)
+        try:
+            return store.update_task_status(
+                robot_id, task_id, "cancelled", None, "cancelled by operator"
+            )
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="task not found") from exc
+        except InvalidTaskTransitionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return app
 

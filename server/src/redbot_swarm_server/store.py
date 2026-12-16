@@ -7,11 +7,12 @@ from pathlib import Path
 from typing import Any, Generator
 
 _ALLOWED_TRANSITIONS = {
-    "queued": {"accepted", "failed"},
-    "accepted": {"accepted", "running", "failed"},
-    "running": {"running", "completed", "failed"},
+    "queued": {"accepted", "failed", "cancelled"},
+    "accepted": {"accepted", "running", "failed", "cancelled"},
+    "running": {"running", "completed", "failed", "cancelled"},
     "completed": {"completed"},
     "failed": {"failed"},
+    "cancelled": {"cancelled"},
 }
 _ACTIVE_STATUSES = {"accepted", "running"}
 
@@ -95,7 +96,10 @@ class ServerStore:
                     task_type TEXT NOT NULL,
                     parameters_json TEXT NOT NULL,
                     status TEXT NOT NULL CHECK (
-                        status IN ('queued', 'accepted', 'running', 'completed', 'failed')
+                        status IN (
+                            'queued', 'accepted', 'running', 'completed',
+                            'failed', 'cancelled'
+                        )
                     ),
                     progress REAL,
                     message TEXT,
@@ -120,6 +124,54 @@ class ServerStore:
                     ON tasks(robot_id, status, created_at);
                 """
             )
+            task_schema = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'"
+            ).fetchone()
+            if task_schema is not None and "'cancelled'" not in task_schema["sql"]:
+                connection.execute(
+                    """
+                    CREATE TABLE tasks_with_cancellation (
+                        task_id TEXT PRIMARY KEY,
+                        robot_id TEXT NOT NULL REFERENCES robots(robot_id),
+                        task_type TEXT NOT NULL,
+                        parameters_json TEXT NOT NULL,
+                        status TEXT NOT NULL CHECK (
+                            status IN (
+                                'queued', 'accepted', 'running', 'completed',
+                                'failed', 'cancelled'
+                            )
+                        ),
+                        progress REAL,
+                        message TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    INSERT INTO tasks_with_cancellation
+                    SELECT task_id, robot_id, task_type, parameters_json, status,
+                           progress, message, created_at, updated_at
+                    FROM tasks
+                    """
+                )
+                connection.execute("DROP TABLE tasks")
+                connection.execute(
+                    "ALTER TABLE tasks_with_cancellation RENAME TO tasks"
+                )
+                connection.execute(
+                    """
+                    CREATE INDEX tasks_by_robot_created
+                    ON tasks(robot_id, created_at DESC)
+                    """
+                )
+                connection.execute(
+                    """
+                    CREATE INDEX queued_tasks_by_robot
+                    ON tasks(robot_id, status, created_at)
+                    """
+                )
             columns = {
                 row["name"]
                 for row in connection.execute("PRAGMA table_info(robot_info)")
@@ -386,6 +438,10 @@ class ServerStore:
                 raise TaskNotFoundError(task_id)
 
             current_status = row["status"]
+            if current_status == "cancelled" and status != "cancelled":
+                return _task_from_row(row)
+            if current_status == "running" and status == "accepted":
+                return _task_from_row(row)
             if status not in _ALLOWED_TRANSITIONS[current_status]:
                 raise InvalidTaskTransitionError(
                     f"cannot change task from {current_status} to {status}"

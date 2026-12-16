@@ -8,7 +8,9 @@ from redbot_swarm.models import LedLevels, WheelTargets
 from redbot_swarm.protocol import UartPacket, UartPacketFrameReader, encode_packet
 
 MAX_UART_FRAME_LENGTH = 63
+CMD_WHEEL_VEL = 0x02
 CMD_LEDS = 0x03
+DRIVE_OPEN_LOOP_BENCH = 1
 TEL_INFO_ACK = 0x81
 TEL_IMU = 0x83
 TEL_SAFETY_IO = 0x84
@@ -139,6 +141,23 @@ def encode_wheel_targets(targets: WheelTargets) -> bytes:
     ).encode("ascii")
 
 
+def encode_binary_wheel_targets(targets: WheelTargets, sequence: int) -> bytes:
+    if not math.isfinite(targets.left_rad_s) or not math.isfinite(
+        targets.right_rad_s
+    ):
+        raise ValueError("Wheel targets must be finite")
+    try:
+        payload = struct.pack(
+            "<ffB",
+            targets.left_rad_s,
+            targets.right_rad_s,
+            DRIVE_OPEN_LOOP_BENCH,
+        )
+    except OverflowError as exc:
+        raise ValueError("Wheel targets exceed binary float range") from exc
+    return encode_packet(UartPacket(CMD_WHEEL_VEL, sequence, payload))
+
+
 def encode_led_levels(levels: LedLevels) -> bytes:
     return (
         f"L,{levels.left_a},{levels.left_b},"
@@ -262,7 +281,12 @@ class PicoUartLink:
 
     def send_wheel_targets(self, targets: WheelTargets) -> None:
         if self._protocol == "binary":
-            raise UARTError("motor commands are disabled in binary bench mode")
+            self._write_frame(
+                encode_binary_wheel_targets(targets, self._sequence),
+                "target",
+            )
+            self._sequence = (self._sequence + 1) & 0xFF
+            return
         self._write_frame(encode_wheel_targets(targets), "target")
 
     def send_led_levels(self, levels: LedLevels) -> None:
@@ -367,6 +391,12 @@ class PicoUartLink:
             self._port.close()
         except self._serial_module.SerialException as exc:
             raise UARTError(f"could not close Pico UART: {exc}") from exc
+
+    def flush(self) -> None:
+        try:
+            self._port.flush()
+        except self._serial_module.SerialException as exc:
+            raise UARTError(f"could not flush Pico UART: {exc}") from exc
 
 
 def _binary_telemetry_frames(packet: UartPacket) -> list[str]:

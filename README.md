@@ -21,9 +21,10 @@ The initial software boundary is:
 The PC server MVP is implemented in `server/` with a FastAPI API, dashboard,
 SQLite storage, and a simulated robot. The Zero agent reports state, retains
 accepted tasks locally, and carries robot state, capabilities, LED targets,
-and task traffic over Zenoh. The
-dashboard and administrative API remain HTTP/WebSocket services. The agent
-does not execute tasks or issue motor commands.
+and task traffic over Zenoh. It executes only the opt-in, bounded
+`forward_until_obstacle` task when the robot config declares open-loop drive
+and front-range capabilities. The dashboard and administrative API remain
+HTTP/WebSocket services; other task types are not executed.
 
 The Zero 2 W remains the intended host target. An original Zero W can be used
 for interim development with an ARMv6-compatible 32-bit OS and Python 3.11 or
@@ -141,11 +142,13 @@ The geometry values above are illustrative; replace them with measurements
 for the assembled robot. This command prints the planned command key and
 calculated wheel targets. It does not open a network or serial connection,
 use GPIO, or control motors. The server agent is separate from this dry-run:
-it retains accepted tasks and does not execute them. It requires the binary
-Pico UART and reports button state/count, bumpers, and front range from the
-Pico's 50 Hz snapshots. It also reports health from the Pico's task telemetry
-and the Zero host, Pico firmware, and Pico board versions; motion remains
-unknown.
+it can execute only the explicitly enabled forward obstacle-guarded task.
+See [MOTION_TASKS.md](docs/MOTION_TASKS.md) for its configuration, limits, and
+server API. The agent requires the binary Pico UART and reports button
+state/count, bumpers, and front range from the Pico's 50 Hz snapshots. It also
+reports health from the Pico's task telemetry and the Zero host, Pico
+firmware, and Pico board versions; measured motion remains unknown without
+encoders.
 
 Configure the Zero W serial port before connecting it to the Pico:
 
@@ -187,12 +190,12 @@ samples range at 10 Hz and the agent reports range, bumpers, and the persisted
 Zero-side button press count. The dashboard's Sensors column displays the
 latest reported values.
 
-The older [Pico 2 W controller project](firmware/pico2w_led_test/) and
-standalone `redbot-uart-test` remain available for isolated, explicitly
-supervised motor experiments. They use the legacy ASCII protocol and are not
-compatible with the Zero agent's required binary UART mode. Keep the wheels
-raised, verify a separate motor-disable path, and never run a standalone tool
-while the agent owns `/dev/serial0`.
+The [Pico 2 W controller project](firmware/pico2_controller/) supports
+open-loop L298N output through binary wheel-target packets; the Zero agent
+still does not send motor commands. Use `redbot-uart-test` only for isolated,
+explicitly supervised bench experiments. Keep motor power disconnected during
+initial bring-up, verify a separate motor-disable path before attaching
+motors, and never run a standalone tool while the agent owns `/dev/serial0`.
 
 The LED subsystem can be set independently from the Zero. This command lights
 only the left A LED at full brightness; omitted levels default to zero. The

@@ -104,7 +104,9 @@ button, bumper, and front-range state, and drives the Zero GPIO17 buzzer from
 the Pico button. It derives robot health from the Pico's once-per-second
 FreeRTOS task-health report and both ends' UART error counters, and announces
 the Zero host, Pico firmware, and Pico board versions in `RobotInfo`. Motor
-outputs remain disabled and task execution is not implemented, so motion
+execution is opt-in via `drive_open_loop`, `front_range`, and a measured
+wheel radius. The only supported task is `forward_until_obstacle`; it is
+open-loop and provides no measured motion feedback, so motion telemetry
 remains `unknown`.
 
 The deployed Zero runs `redbot-agent.service` alongside the supervised
@@ -114,25 +116,30 @@ the robot. The accepted-task database is stored under the service user's home
 directory. The PC server and router are started in the server environment and
 must remain available for robot traffic.
 
-The target design has the Zero execute accepted tasks and translate onboard
-motion into wheel targets; the PC server is not part of the time-critical
-motor-control loop. Once onboard execution exists, losing the PC connection
-alone must not cancel an autonomous task. The Zero should continue locally
-within its safety constraints, retain task state, and synchronize state after
-reconnecting. This applies to autonomous tasks, not a future direct-
+The Zero executes the bounded forward task locally and the PC server is not
+part of its time-critical motor-control loop. Losing the PC connection alone
+does not cancel the task: the Zero continues within its local safety and
+duration limits, retains task state, and reconciles status after reconnecting.
+A cancellation submitted while disconnected takes effect when the Zero
+reconnects. This applies to autonomous tasks, not a future direct-
 teleoperation mode that depends on a live command stream.
 
 The dashboard/admin API binds to localhost by default. LAN binding requires a
 server bearer token; it protects HTTP and WebSocket administration, not Zenoh.
 Robot traffic is secured by the dedicated SSH tunnel and the router must not be
 exposed directly to the LAN. Do not port-forward the server. Button, bumper,
-and HC-SR04 telemetry and button-driven buzzer output are supported; motion
-feedback and task execution remain unimplemented.
+and HC-SR04 telemetry and button-driven buzzer output are supported; encoder
+feedback and broader navigation tasks remain unimplemented.
 Supported task types and fields depend on the robot's eventual sensors and
 localization support.
 
-The required binary bench controller keeps motors disabled. It sends snapshots
-at 50 Hz and repeats the latest 10 Hz range result with its age. See
+The binary bench controller keeps motor outputs low at startup and after its
+800 ms watchdog expires; it supports explicitly requested open-loop bench
+wheel targets. The Zero agent sends them only for the opt-in
+`forward_until_obstacle` task. A Pico-side range supervisor slows and stops
+forward targets using fresh sensor data, without starting motion at boot. It
+sends snapshots at 50 Hz and repeats
+the latest 10 Hz range result with its age. See
 [BUS.md](BUS.md) for deployment and acceptance.
 
 ### Software layers and processes
@@ -183,7 +190,7 @@ flowchart TB
 The host package requires Zenoh, Protobuf, and PySerial; the optional `pi`
 extra adds GPIO Zero and lgpio for the buzzer. `redbot-agent` is the sole owner
 of `/dev/serial0`, forwards sensor state over Zenoh, and sends LED levels to
-the Pico. `redbot-uart-test` is an isolated legacy ASCII motor diagnostic;
+the Pico. `redbot-uart-test` is an isolated binary motor diagnostic;
 `redbot-led-test` can communicate with either firmware when explicitly given
 the matching UART protocol. Stop the agent before running either tool. The
 agent and supervised SSH tunnel run under Raspberry Pi `systemd`; the PC server
@@ -266,20 +273,38 @@ sequenceDiagram
     Zero->>API: Query task/status with accepted update
     API->>ServerDB: Store accepted status
     Zero->>API: Publish state with active_task_id
-    Note over Zero,AgentDB: No task execution is enabled yet.
+    Zero->>API: Query task/status with running update
+    loop Local forward task, 10 Hz wheel-target refresh
+        Zero->>Pico: Send equal forward wheel targets
+        Pico-->>Zero: Fresh range and bumper snapshots
+    end
+    opt Operator cancels task
+        Operator->>API: POST /api/robots/{id}/tasks/{task-id}/cancel
+        API->>ServerDB: Persist cancelled status
+        Zero->>API: Query task/status on next reporting interval
+        Zero->>Pico: Send zero wheel targets
+    end
     opt PC connection is lost
-        Note over Zero,AgentDB: Accepted task remains in local SQLite.
+        Note over Zero,AgentDB: Bounded task continues locally with Pico safety guard.
         Note over API,ServerDB: Server state becomes stale after 5 seconds.
     end
     opt Connection is restored
-        Zero->>API: Re-acknowledge accepted task over Zenoh
+        Zero->>API: Reconcile active task status over Zenoh
         Zero->>API: Publish current state over Zenoh
     end
 ```
 
-### Planned motion control
+### Forward task and planned motion control
 
-The future Zero motion layer will convert a body-velocity command into
+The first onboard executor is `forward_until_obstacle`. It converts a bounded
+linear speed to equal open-loop wheel angular targets using the configured
+wheel radius. The Pico-side guard tapers positive targets as a fresh front
+range approaches 100 mm, stops at 50 mm, and blocks forward motion when range
+data is stale. The task also stops on a pressed front bumper, invalid range,
+or its hard duration limit. See [MOTION_TASKS.md](MOTION_TASKS.md) for the
+server task and cancellation API.
+
+General differential-drive control will convert a body-velocity command into
 left/right wheel angular velocities. For track width `b`, wheel radius `r`,
 forward speed `v`, and yaw rate `w`:
 
@@ -290,12 +315,11 @@ right_rad_s = (v + w * b / 2) / r
 
 Geometry is configuration, not assumed hardware truth. The implementation is
 in `host/src/redbot_swarm/motion/kinematics.py`; the dry-run command and the
-standalone legacy UART motor test use it. The agent does not yet accept motion
-commands; this formula is for a future interface. The separate legacy ASCII
-controller maps wheel targets linearly to open-loop PWM, with 5 rad/s as the
-full-duty scale and saturation beyond it. That is a bench-test mapping, not
-calibrated speed control; replace it with encoder-based control when encoders
-are available.
+standalone UART motor diagnostic use it. The Zero agent does not accept
+arbitrary body-velocity commands or turns. The Pico maps wheel targets
+linearly to PWM, with 5 rad/s as the full-duty scale and saturation beyond
+it. That is a bench-test mapping, not calibrated speed control; replace it
+with encoder-based control when encoders are available.
 
 ### Legacy open-loop motor controller
 
@@ -323,10 +347,12 @@ The Zero converts valid readings to `sensors.front_range_m`; timeout,
 out-of-range, and stale values carry an explicit status instead of being
 reported as zero distance.
 
-The front and rear bumper inputs on GP1/GP15 are active-low, debounced, and
-reported as `sensors.bumpers`; they do not currently stop the motors. The Zero
-drives an active buzzer on BCM GPIO17 while the Pico's GP14 button is pressed.
-If button telemetry becomes stale, the Zero silences the buzzer.
+The front and rear bumper inputs on GP1/GP15 are active-high, debounced, and
+reported as `sensors.bumpers`. A pressed front bumper stops the Zero's forward
+task; the inputs are not a hardware emergency stop and a disconnected switch
+reads unpressed. The Zero drives an active buzzer on BCM GPIO17 while the
+Pico's GP14 button is pressed. If button telemetry becomes stale, the Zero
+silences the buzzer.
 
 ## Scale-out conventions
 
@@ -355,5 +381,6 @@ If button telemetry becomes stale, the Zero silences the buzzer.
    restarts.
 5. Treat the older ASCII motor controller as a separate experiment. It is not
    supported by the Zero agent or current binary bench firmware.
-6. Add encoder feedback and onboard task execution before enabling the future
-   motion-control interface.
+6. Validate the opt-in forward task with motors disconnected/unpowered, then
+   at low speed with a physical power disconnect available. Add encoder
+   feedback before treating targets as measured speed or expanding to turns.

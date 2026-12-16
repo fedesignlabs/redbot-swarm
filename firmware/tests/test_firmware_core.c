@@ -3,6 +3,7 @@
 #include "redbot/hcsr04.h"
 #include "redbot/led_command_protocol.h"
 #include "redbot/mpu6050.h"
+#include "redbot/obstacle_guard.h"
 #include "redbot/packet_protocol.h"
 #include "redbot/pid.h"
 #include "redbot/watchdog.h"
@@ -55,6 +56,67 @@ static void test_wheel_target_normalization(void) {
     assert(!redbot_hbridge_normalize_wheel_target(1.0f, 0.0f, &command));
     assert(!redbot_hbridge_normalize_wheel_target(1.0f, 5.0f, NULL));
     assert(command == 42.0f);
+}
+
+static void test_obstacle_guard_profile_and_hysteresis(void) {
+    redbot_obstacle_guard_t guard;
+    assert(redbot_obstacle_guard_init(&guard, 100U, 50U, 75U, 300U));
+    float left = -9.0f;
+    float right = -9.0f;
+
+    assert(redbot_obstacle_guard_apply(
+        &guard, 1.0f, 1.0f, true, 100U, 0U, &left, &right
+    ));
+    assert(left == 1.0f && right == 1.0f);
+
+    assert(redbot_obstacle_guard_apply(
+        &guard, 1.0f, 0.5f, true, 80U, 100U, &left, &right
+    ));
+    assert(fabsf(left - 0.6f) < 0.0001f);
+    assert(fabsf(right - 0.3f) < 0.0001f);
+
+    assert(redbot_obstacle_guard_apply(
+        &guard, 1.0f, 1.0f, true, 50U, 100U, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_obstacle_guard_apply(
+        &guard, 1.0f, 1.0f, true, 60U, 100U, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_obstacle_guard_apply(
+        &guard, 1.0f, 1.0f, true, 75U, 100U, &left, &right
+    ));
+    assert(left == 0.5f && right == 0.5f);
+
+    assert(redbot_obstacle_guard_apply(
+        &guard, 1.0f, 1.0f, true, 100U, 301U, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_obstacle_guard_apply(
+        &guard, -0.5f, 1.0f, false, 100U, 0U, &left, &right
+    ));
+    assert(left == -0.5f && right == 0.0f);
+    assert(redbot_obstacle_guard_apply(
+        &guard, 1.0f, 1.0f, true, 75U, 0U, &left, &right
+    ));
+    assert(left == 0.5f && right == 0.5f);
+}
+
+static void test_obstacle_guard_rejects_invalid_input(void) {
+    redbot_obstacle_guard_t guard;
+    assert(!redbot_obstacle_guard_init(&guard, 100U, 75U, 50U, 300U));
+    assert(!redbot_obstacle_guard_init(&guard, 100U, 50U, 75U, 0U));
+    assert(redbot_obstacle_guard_init(&guard, 100U, 50U, 75U, 300U));
+
+    float left = 2.0f;
+    float right = 3.0f;
+    assert(!redbot_obstacle_guard_apply(
+        &guard, NAN, 0.0f, true, 100U, 0U, &left, &right
+    ));
+    assert(left == 2.0f && right == 3.0f);
+    assert(!redbot_obstacle_guard_apply(
+        &guard, 1.0f, 0.0f, true, 100U, 0U, NULL, &right
+    ));
 }
 
 static void test_hcsr04_pulse_conversion_and_range(void) {
@@ -335,6 +397,7 @@ static void test_packet_protocol_shared_vectors(void) {
         const redbot_bench_sensors_t sensors = {
             .button = true,
             .rear = true,
+            .motor_paused = true,
             .button_count = 3U,
             .range_status = REDBOT_BENCH_RANGE_OK,
             .range_mm = 234U,
@@ -355,6 +418,16 @@ static void test_packet_protocol_shared_vectors(void) {
             const uint8_t expected[] = {255U, 0U, 127U, 64U};
             assert(redbot_bench_read_leds(&packet, levels));
             assert(memcmp(levels, expected, sizeof(expected)) == 0);
+        } else if (strcmp(name, "bench_wheel_vel") == 0) {
+            float left_rad_s;
+            float right_rad_s;
+            uint8_t control_mode;
+            assert(redbot_bench_read_wheel_targets(
+                &packet, &left_rad_s, &right_rad_s, &control_mode
+            ));
+            assert(left_rad_s == 1.25f);
+            assert(right_rad_s == -0.75f);
+            assert(control_mode == REDBOT_BENCH_DRIVE_OPEN_LOOP);
         } else if (strcmp(name, "bench_info") == 0) {
             assert(redbot_bench_info_packet(
                 REDBOT_BENCH_BOARD_PICO2_W, "v0.2.0-1-g7b20b34", 5U, &packet
@@ -390,7 +463,7 @@ static void test_packet_protocol_shared_vectors(void) {
     }
 
     assert(fclose(vectors) == 0);
-    assert(vector_count == 10U);
+    assert(vector_count == 11U);
 }
 
 static void test_bench_snapshot_packet(void) {
@@ -462,9 +535,16 @@ static void test_bench_protocol_rejects_invalid_input(void) {
     };
     redbot_packet_t packet = {.message_type = 0x7FU};
     uint8_t levels[4] = {1U, 2U, 3U, 4U};
+    float left_rad_s = 42.0f;
+    float right_rad_s = 42.0f;
+    uint8_t control_mode = 42U;
 
     assert(!redbot_bench_read_leds(&packet, levels));
     assert(levels[0] == 1U && levels[3] == 4U);
+    assert(!redbot_bench_read_wheel_targets(
+        &packet, &left_rad_s, &right_rad_s, &control_mode
+    ));
+    assert(left_rad_s == 42.0f && right_rad_s == 42.0f && control_mode == 42U);
     assert(!redbot_bench_range_packet(&sensors, 0U, &packet));
     assert(packet.message_type == 0x7FU);
     sensors.range_mm = 4001U;
@@ -472,6 +552,46 @@ static void test_bench_protocol_rejects_invalid_input(void) {
     sensors.range_status = 3U;
     assert(!redbot_bench_range_packet(&sensors, 0U, &packet));
     assert(!redbot_bench_safety_packet(NULL, 0U, &packet));
+}
+
+static void test_bench_wheel_target_validation(void) {
+    redbot_packet_t packet = {
+        .message_type = REDBOT_BENCH_CMD_WHEEL_VEL,
+        .payload_length = 9U,
+        .payload = {0U, 0U, 160U, 63U, 0U, 0U, 64U, 191U,
+                    REDBOT_BENCH_DRIVE_OPEN_LOOP},
+    };
+    float left_rad_s = 0.0f;
+    float right_rad_s = 0.0f;
+    uint8_t control_mode = REDBOT_BENCH_DRIVE_DISABLED;
+
+    assert(redbot_bench_read_wheel_targets(
+        &packet, &left_rad_s, &right_rad_s, &control_mode
+    ));
+    assert(left_rad_s == 1.25f);
+    assert(right_rad_s == -0.75f);
+    assert(control_mode == REDBOT_BENCH_DRIVE_OPEN_LOOP);
+
+    packet.payload[8] = 3U;
+    assert(!redbot_bench_read_wheel_targets(
+        &packet, &left_rad_s, &right_rad_s, &control_mode
+    ));
+    packet.payload[8] = REDBOT_BENCH_DRIVE_OPEN_LOOP;
+    packet.payload[2] = 192U;
+    packet.payload[3] = 127U;
+    assert(!redbot_bench_read_wheel_targets(
+        &packet, &left_rad_s, &right_rad_s, &control_mode
+    ));
+    packet.payload[2] = 160U;
+    packet.payload[3] = 63U;
+    packet.payload_length = 8U;
+    assert(!redbot_bench_read_wheel_targets(
+        &packet, &left_rad_s, &right_rad_s, &control_mode
+    ));
+    packet.payload_length = 9U;
+    assert(!redbot_bench_read_wheel_targets(
+        &packet, NULL, &right_rad_s, &control_mode
+    ));
 }
 
 static void test_bench_receiver_recovers_after_invalid_frames(void) {
@@ -626,6 +746,8 @@ static void test_pid_rejects_negative_gains(void) {
 int main(void) {
     test_hbridge_mapping();
     test_wheel_target_normalization();
+    test_obstacle_guard_profile_and_hysteresis();
+    test_obstacle_guard_rejects_invalid_input();
     test_hcsr04_pulse_conversion_and_range();
     test_mpu6050_initialization_and_samples();
     test_imu_packet();
@@ -638,6 +760,7 @@ int main(void) {
     test_bench_snapshot_packet();
     test_bench_info_and_health_packets();
     test_bench_protocol_rejects_invalid_input();
+    test_bench_wheel_target_validation();
     test_bench_receiver_recovers_after_invalid_frames();
     test_pid_response_and_output_limit();
     test_pid_anti_windup_and_invalid_input();

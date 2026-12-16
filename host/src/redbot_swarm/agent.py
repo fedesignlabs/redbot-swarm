@@ -14,6 +14,13 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from redbot_swarm.buzzer import BuzzerError, GpioBuzzer
 from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
+from redbot_swarm.motion.forward_task import (
+    FORWARD_TASK_TYPE,
+    ForwardTaskParameters,
+    OBSTACLE_STOP_DISTANCE_MM,
+    RANGE_FRESHNESS_SECONDS,
+)
+from redbot_swarm.models import WheelTargets
 from redbot_swarm.robot_config import RobotConfig
 from redbot_swarm.uart import (
     PICO_TASKS,
@@ -29,6 +36,7 @@ if TYPE_CHECKING:
     from redbot_swarm.bus import AgentBus
 
 UART_SERVICE_INTERVAL_SECONDS = 0.005
+MOTION_COMMAND_INTERVAL_SECONDS = 0.1
 BUTTON_STATE_STALE_AFTER_SECONDS = 1.0
 BUMPER_STATE_STALE_AFTER_SECONDS = 1.0
 RANGE_STATE_STALE_AFTER_SECONDS = 1.0
@@ -211,6 +219,13 @@ class AgentStateStore:
                 (task_json, self.robot_id),
             )
 
+    def clear_active_task(self) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                "UPDATE agent_state SET active_task_json = NULL WHERE robot_id = ?",
+                (self.robot_id,),
+            )
+
 
 class ZeroAgent:
     def __init__(
@@ -221,6 +236,7 @@ class ZeroAgent:
         uart_link: PicoUartLink,
         bus: "AgentBus",
         buzzer: GpioBuzzer | None = None,
+        robot_config: RobotConfig | None = None,
     ) -> None:
         if not math.isfinite(interval_seconds) or interval_seconds <= 0.0:
             raise AgentStateError("report interval must be finite and positive")
@@ -230,6 +246,7 @@ class ZeroAgent:
         self.uart_link = uart_link
         self.buzzer = buzzer
         self.bus = bus
+        self.robot_config = robot_config
         self._last_snapshot_at: float | None = None
         self._snapshot_warning = False
         self._snapshot_started_at = time.monotonic()
@@ -259,6 +276,20 @@ class ZeroAgent:
         self._range_distance_mm: int | None = None
         self.active_task = state_store.load_active_task()
         self.needs_acknowledgement = self.active_task is not None
+        self._task_lock = threading.RLock()
+        self._motion_task_id: str | None = None
+        self._motion_started_at: float | None = None
+        self._last_motion_command_at: float | None = None
+        self._motion_targets: WheelTargets | None = None
+        self._force_motor_stop = False
+        if self.active_task is not None and self.active_task.get("status") == "running":
+            self.active_task = {
+                **self.active_task,
+                "status": "failed",
+                "message": "agent restarted while task was running",
+            }
+            self.state_store.save_active_task(self.active_task)
+            self._force_motor_stop = True
         self.connected: bool | None = None
 
     def _bus_request(self, operation: Callable[[], T]) -> T:
@@ -416,11 +447,9 @@ class ZeroAgent:
         }
 
     def _report_state(self, *, service_buzzer: bool = True) -> None:
-        task_id = (
-            self.active_task["task_id"]
-            if self.active_task is not None
-            else None
-        )
+        with self._task_lock:
+            active_task = dict(self.active_task) if self.active_task is not None else None
+        task_id = active_task["task_id"] if active_task is not None else None
         now = time.monotonic()
         with self._sensor_lock:
             button_received_at = self._button_state_received_at
@@ -498,7 +527,11 @@ class ZeroAgent:
             "imu": imu_sensor,
         }
         report = {
-            "mode": "task_accepted" if task_id is not None else "idle",
+            "mode": (
+                "task_running"
+                if active_task is not None and active_task.get("status") == "running"
+                else "task_accepted" if task_id is not None else "idle"
+            ),
             "motion": {"status": "unknown"},
             "health": self._health_report(
                 now, pico_health, pico_health_received_at, link_errors_at
@@ -524,23 +557,80 @@ class ZeroAgent:
             > BUTTON_STATE_STALE_AFTER_SECONDS
         ):
             self.buzzer.set_active(False)
+        self._service_motion_task(now)
 
+    def _forward_task_plan(self, task: dict[str, Any]) -> tuple[
+        ForwardTaskParameters, WheelTargets
+    ]:
+        config = self.robot_config
+        if (
+            config is None
+            or "drive_open_loop" not in config.capabilities
+            or config.wheel_radius_m is None
+        ):
+            raise ValueError(
+                "forward task requires drive_open_loop capability and "
+                "drive.wheel_radius_m"
+            )
+        parameters = ForwardTaskParameters.parse(task.get("parameters", {}))
+        return parameters, parameters.wheel_targets(config.wheel_radius_m)
 
-    def _acknowledge_active_task(self) -> None:
-        if self.active_task is None:
-            return
-        task_id = self.active_task["task_id"]
-        message = "accepted and retained locally; execution is not enabled"
+    def _set_active_task(self, task: dict[str, Any] | None, *, needs_ack: bool) -> None:
+        with self._task_lock:
+            if task is None:
+                self.state_store.clear_active_task()
+            else:
+                self.state_store.save_active_task(task)
+            self.active_task = task
+            self.needs_acknowledgement = needs_ack
+
+    def _update_active_task_status(
+        self,
+        task: dict[str, Any],
+        status: str,
+        progress: float | None,
+        message: str | None,
+    ) -> dict[str, Any] | None:
+        task_id = task["task_id"]
         response = self._bus_request(
             lambda: self.bus.update_task_status(
-                task_id, "accepted", 0.0, message
+                task_id, status, progress, message
             )
         )
-        if response.get("task_id") != task_id or response.get("status") != "accepted":
-            raise AgentServerError("server did not confirm task acceptance")
-        self.state_store.save_active_task(response)
-        self.active_task = response
-        self.needs_acknowledgement = False
+        if response.get("task_id") != task_id:
+            raise AgentServerError("server returned a different task")
+        response_status = response.get("status")
+        terminal_statuses = {"completed", "failed", "cancelled"}
+        if response_status in terminal_statuses:
+            with self._task_lock:
+                if (
+                    self.active_task is not None
+                    and self.active_task.get("task_id") == task_id
+                ):
+                    self.state_store.clear_active_task()
+                    self.active_task = None
+                    self.needs_acknowledgement = False
+                    if response_status == "cancelled":
+                        self._force_motor_stop = True
+            return None
+        if response_status != status and not (
+            status == "accepted" and response_status == "running"
+        ):
+            raise AgentServerError(
+                f"server did not confirm task status {status!r}"
+            )
+        with self._task_lock:
+            if (
+                self.active_task is not None
+                and self.active_task.get("task_id") == task_id
+            ):
+                if self.active_task.get("status") != task.get("status"):
+                    self.needs_acknowledgement = True
+                    return dict(self.active_task)
+                self.state_store.save_active_task(response)
+                self.active_task = response
+                self.needs_acknowledgement = False
+        return response
 
     def _poll_for_task(self) -> None:
         task = self._bus_request(self.bus.next_task)
@@ -551,25 +641,177 @@ class ZeroAgent:
         if task.get("robot_id") != self.robot_id:
             raise AgentServerError("server returned a task for a different robot")
 
-        self.state_store.save_active_task(task)
-        self.active_task = task
-        self.needs_acknowledgement = True
+        self._set_active_task(task, needs_ack=True)
+
+    def _service_motion_task(self, now: float) -> None:
+        with self._task_lock:
+            task = dict(self.active_task) if self.active_task is not None else None
+            force_stop = self._force_motor_stop
+            self._force_motor_stop = False
+
+        if force_stop:
+            self.uart_link.send_wheel_targets(WheelTargets(0.0, 0.0))
+            self._last_motion_command_at = now
+            self._motion_task_id = None
+            self._motion_started_at = None
+            self._motion_targets = None
+
+        if (
+            task is None
+            or task.get("task_type") != FORWARD_TASK_TYPE
+            or task.get("status") != "running"
+        ):
+            return
+
+        try:
+            parameters, targets = self._forward_task_plan(task)
+        except ValueError as exc:
+            self._finish_motion_task(task, "failed", str(exc))
+            return
+
+        if self._motion_task_id != task["task_id"]:
+            self._motion_task_id = task["task_id"]
+            self._motion_started_at = now
+            self._last_motion_command_at = None
+            self._motion_targets = targets
+
+        with self._sensor_lock:
+            range_status = self._range_status
+            distance_mm = self._range_distance_mm
+            range_received_at = self._range_state_received_at
+            bumper_received_at = self._bumper_state_received_at
+            front_bumper_pressed = self._front_bumper_pressed
+
+        if (
+            range_received_at is None
+            and self._motion_started_at is not None
+            and now - self._motion_started_at <= RANGE_FRESHNESS_SECONDS
+        ):
+            return
+        if (
+            range_status != "ok"
+            or distance_mm is None
+            or range_received_at is None
+            or now - range_received_at > RANGE_FRESHNESS_SECONDS
+        ):
+            self._finish_motion_task(task, "failed", "front range data is stale or invalid")
+            return
+        if (
+            bumper_received_at is None
+            or now - bumper_received_at > BUMPER_STATE_STALE_AFTER_SECONDS
+            or front_bumper_pressed is None
+        ):
+            self._finish_motion_task(task, "failed", "front bumper data is stale or invalid")
+            return
+        if front_bumper_pressed:
+            self._finish_motion_task(task, "failed", "front bumper is pressed")
+            return
+        if distance_mm <= OBSTACLE_STOP_DISTANCE_MM:
+            self._finish_motion_task(task, "completed", "obstacle detected; stopped")
+            return
+        if (
+            self._motion_started_at is not None
+            and now - self._motion_started_at >= parameters.max_duration_s
+        ):
+            self._finish_motion_task(task, "completed", "maximum duration reached")
+            return
+
+        if (
+            self._last_motion_command_at is None
+            or now - self._last_motion_command_at >= MOTION_COMMAND_INTERVAL_SECONDS
+        ):
+            self.uart_link.send_wheel_targets(self._motion_targets or targets)
+            self._last_motion_command_at = now
+
+    def _finish_motion_task(
+        self, task: dict[str, Any], status: str, message: str
+    ) -> None:
+        self.uart_link.send_wheel_targets(WheelTargets(0.0, 0.0))
+        with self._task_lock:
+            if (
+                self.active_task is None
+                or self.active_task.get("task_id") != task["task_id"]
+            ):
+                return
+            terminal_task = {
+                **self.active_task,
+                "status": status,
+                "progress": 1.0 if status == "completed" else 0.0,
+                "message": message,
+            }
+            self.state_store.save_active_task(terminal_task)
+            self.active_task = terminal_task
+            self.needs_acknowledgement = True
+        self._motion_task_id = None
+        self._motion_started_at = None
+        self._motion_targets = None
+        self._last_motion_command_at = None
 
     def step(self, *, service_uart: bool = True) -> None:
         if service_uart:
             self._service_uart(time.monotonic())
         self._bus_request(self.bus.request_led_levels)
         self._report_state(service_buzzer=service_uart)
-        if self.active_task is None:
+        with self._task_lock:
+            has_active_task = self.active_task is not None
+        if not has_active_task:
             self._poll_for_task()
 
-        if self.active_task is not None:
-            if self.needs_acknowledgement:
-                self._acknowledge_active_task()
+        with self._task_lock:
+            task = dict(self.active_task) if self.active_task is not None else None
+            needs_ack = self.needs_acknowledgement
+        if task is None:
+            return
+
+        if needs_ack:
+            requested_status = task.get("status", "queued")
+            if requested_status == "queued":
+                if task.get("task_type") != FORWARD_TASK_TYPE:
+                    requested_status = "failed"
+                    message = f"unsupported task type: {task.get('task_type')!r}"
+                else:
+                    try:
+                        self._forward_task_plan(task)
+                    except ValueError as exc:
+                        requested_status = "failed"
+                        message = str(exc)
+                    else:
+                        requested_status = "accepted"
+                        message = "accepted by Zero; forward task ready"
+            elif (
+                requested_status == "accepted"
+                and task.get("task_type") != FORWARD_TASK_TYPE
+            ):
+                requested_status = "failed"
+                message = f"unsupported task type: {task.get('task_type')!r}"
+            else:
+                message = task.get("message")
+            task = self._update_active_task_status(
+                task, requested_status, task.get("progress", 0.0), message
+            )
+            if task is None:
+                return
+
+        if task.get("status") == "accepted" and task.get("task_type") == FORWARD_TASK_TYPE:
+            try:
+                self._forward_task_plan(task)
+            except ValueError as exc:
+                self._update_active_task_status(
+                    task, "failed", 0.0, str(exc)
+                )
+                return
+            task = self._update_active_task_status(
+                task, "running", 0.0, "forward task running"
+            )
+        elif task.get("status") == "running" and task.get("task_type") == FORWARD_TASK_TYPE:
+            self._update_active_task_status(
+                task, "running", task.get("progress", 0.0), task.get("message")
+            )
 
     def _set_connection(self, connected: bool, detail: str = "") -> None:
-        if not connected and self.active_task is not None:
-            self.needs_acknowledgement = True
+        with self._task_lock:
+            if not connected and self.active_task is not None:
+                self.needs_acknowledgement = True
         if self.connected == connected:
             return
         self.connected = connected
@@ -578,7 +820,7 @@ class ZeroAgent:
         else:
             print(
                 f"{self.robot_id}: server unavailable ({detail}); "
-                "retaining accepted task locally",
+                "continuing bounded local task; status will sync after reconnect",
                 file=sys.stderr,
                 flush=True,
             )
@@ -586,7 +828,7 @@ class ZeroAgent:
     def run(self) -> None:
         print(
             f"RedBot agent {self.robot_id} using Zenoh with binary Pico UART "
-            "and 50 Hz snapshots; task execution is disabled.",
+            "and 50 Hz snapshots; forward task execution is enabled when configured.",
             flush=True,
         )
         self._run()
@@ -649,7 +891,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Report robot state and accept tasks over Zenoh; task execution "
-            "and motor commands are disabled."
+            "is limited to configured forward obstacle-guarded tasks."
         )
     )
     parser.add_argument(
@@ -721,6 +963,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     uart_link,
                     bus,
                     buzzer=buzzer,
+                    robot_config=robot_config,
                 )
                 agent.run()
     except KeyboardInterrupt:

@@ -29,7 +29,7 @@ and preserve the existing assignments in [WIRING.md](WIRING.md).
 | Additional ToF range sensor, e.g. VL53L1X | Pico I2C1: GP26/GP27 | A single sensor shares the bus. Multiple same-address sensors may need a TCA9548A I2C mux. |
 | Motor-supply voltage/current monitor, e.g. INA226 | Pico I2C1: GP26/GP27 | Put its correctly rated shunt in the motor-supply path; confirm the IC's bus-voltage and current limits. |
 | Battery-voltage-only divider (alternative) | Pico ADC2: GP28/pin 34 | Size the divider for the pack's maximum voltage so the ADC input stays below 3.3 V. |
-| Front/rear bumper switches | Pico: GP1/pin 2 and GP15/pin 20 | Prototype firmware reports both as debounced, active-low inputs; wiring and switch topology remain to be verified. |
+| Front/rear bumper switches | Pico: GP1/pin 2 and GP15/pin 20 | Prototype firmware reports both as debounced, active-high inputs; wiring and switch topology remain to be verified. |
 | 2D lidar | Zero 2 W USB OTG | Choose a USB model; a powered OTG hub may be required. Avoid competing for the UART used by the Pico. |
 | Camera | Zero 2 W CSI connector | Use the correct cable for the 22-pin Zero connector and the selected camera. |
 

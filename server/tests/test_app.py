@@ -12,6 +12,7 @@ from starlette.websockets import WebSocketDisconnect
 from redbot_swarm_server.app import create_app
 from redbot_swarm_server.store import (
     InvalidTaskTransitionError,
+    ServerStore,
     UnknownActiveTaskError,
 )
 
@@ -212,6 +213,69 @@ class ServerApiTests(unittest.TestCase):
         tasks = self.client.get("/api/robots/robot-01/tasks").json()
         self.assertEqual([task["task_id"] for task in tasks], [created.json()["task_id"]])
 
+    def test_running_task_can_be_cancelled_and_cannot_be_resumed(self) -> None:
+        task = self.client.post(
+            "/api/robots/robot-01/tasks",
+            json={"task_type": "forward_until_obstacle"},
+        ).json()
+        store = self.client.app.state.store
+        store.update_task_status("robot-01", task["task_id"], "accepted", 0.0, None)
+        store.update_task_status("robot-01", task["task_id"], "running", 0.0, None)
+        self.assertEqual(
+            store.update_task_status(
+                "robot-01", task["task_id"], "accepted", 0.0, None
+            )["status"],
+            "running",
+        )
+
+        response = self.client.post(
+            f"/api/robots/robot-01/tasks/{task['task_id']}/cancel"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "cancelled")
+        self.assertEqual(
+            store.update_task_status(
+                "robot-01", task["task_id"], "running", 0.0, None
+            )["status"],
+            "cancelled",
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/robots/robot-01/tasks/{task['task_id']}/cancel"
+            ).status_code,
+            200,
+        )
+
+    def test_queued_task_can_be_cancelled_before_the_zero_claims_it(self) -> None:
+        task = self.client.post(
+            "/api/robots/robot-01/tasks",
+            json={"task_type": "forward_until_obstacle"},
+        ).json()
+        response = self.client.post(
+            f"/api/robots/robot-01/tasks/{task['task_id']}/cancel"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "cancelled")
+        self.assertIsNone(self.client.app.state.store.next_task("robot-01"))
+
+    def test_cannot_cancel_a_completed_task(self) -> None:
+        task = self.client.app.state.store.create_task("robot-01", "patrol", {})
+        self.client.app.state.store.update_task_status(
+            "robot-01", task["task_id"], "accepted", 0.0, None
+        )
+        self.client.app.state.store.update_task_status(
+            "robot-01", task["task_id"], "running", 0.0, None
+        )
+        self.client.app.state.store.update_task_status(
+            "robot-01", task["task_id"], "completed", 1.0, None
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/robots/robot-01/tasks/{task['task_id']}/cancel"
+            ).status_code,
+            409,
+        )
+
     def test_led_levels_can_be_set_and_persisted(self) -> None:
         self.assertEqual(
             self.client.get("/api/robots/robot-01/leds").json(),
@@ -310,6 +374,47 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual(client.get("/api/robots/robot-01/info").json(), {
             "robot_id": "robot-01", "capabilities": ["leds"], "software": software,
         })
+
+
+    def test_store_migrates_task_status_constraint_for_cancellation(self) -> None:
+        path = Path(self.temp_dir.name) / "legacy-tasks.sqlite3"
+        with closing(sqlite3.connect(path)) as connection, connection:
+            connection.execute(
+                "CREATE TABLE robots (robot_id TEXT PRIMARY KEY)"
+            )
+            connection.execute("INSERT INTO robots VALUES ('robot-01')")
+            connection.execute(
+                """
+                CREATE TABLE tasks (
+                    task_id TEXT PRIMARY KEY,
+                    robot_id TEXT NOT NULL REFERENCES robots(robot_id),
+                    task_type TEXT NOT NULL,
+                    parameters_json TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK (
+                        status IN ('queued', 'accepted', 'running', 'completed', 'failed')
+                    ),
+                    progress REAL,
+                    message TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                INSERT INTO tasks VALUES (
+                    'legacy-task', 'robot-01', 'patrol', '{}', 'queued',
+                    NULL, NULL, '2026-01-01T00:00:00+00:00',
+                    '2026-01-01T00:00:00+00:00'
+                )
+                """
+            )
+
+        store = ServerStore(path)
+        cancelled = store.update_task_status(
+            "robot-01", "legacy-task", "cancelled", None, "cancelled by operator"
+        )
+        self.assertEqual(cancelled["status"], "cancelled")
 
 
 if __name__ == "__main__":

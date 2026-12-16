@@ -209,20 +209,35 @@ random per-boot identifier. The snapshot index advances for every scheduled
 packet sequence; this sequence is independent of the existing safety/range
 packet sequence. The button count wraps at 16 bits.
 
-The static bench controller implements `CMD_LEDS`, `TEL_INFO_ACK`, `TEL_IMU`,
-`TEL_SAFETY_IO`, `TEL_RANGE`, `TEL_SNAPSHOT`, and `TEL_HEALTH`. For
+The static bench controller implements `CMD_WHEEL_VEL`, `CMD_LEDS`,
+`TEL_INFO_ACK`, `TEL_IMU`, `TEL_SAFETY_IO`, `TEL_RANGE`, `TEL_SNAPSHOT`, and
+`TEL_HEALTH`. A `CMD_WHEEL_VEL` payload is two little-endian IEEE-754 f32 wheel
+targets followed by `control_mode`: 0 disables drive, 1 enables open-loop
+bench drive, and 2 requests unsupported closed-loop control. Open-loop mode
+normalizes each target against 5 rad/s, saturating larger magnitudes at full
+duty. GP10/GP11 drive ENA/ENB with 20 kHz PWM; GP12/GP13 and GP18/GP19 set
+direction. Outputs start low and the 800 ms motor watchdog stops both channels
+when wheel commands stop arriving. A separate obstacle guard caps positive
+wheel targets from fresh HC-SR04 range data: it tapers speed between the
+configured slow and stop distances, latches forward motion off at the stop
+distance, and resumes only after the clear distance. It reevaluates at 100 Hz,
+independently of incoming command frames. Invalid or older-than-300-ms range
+data blocks forward motion; reverse targets remain available for backing
+away. This is an open-loop speed limit, not closed-loop wheel control or a
+safety-rated obstacle detector. Boot alone never starts the wheels. For
 `TEL_SAFETY_IO`, bits 0 and 1 of `bumper_mask` indicate front and rear,
 `button_pressed` is 0 or 1,
-`button_count` is little-endian, `motor_paused` is always 1, and `fault_mask`
-is currently 0 because fault reporting is not implemented; it must not be
-interpreted as a health check. For `TEL_RANGE`, status 0 means valid
+`button_count` is little-endian, `motor_paused` reports whether an active
+nonzero open-loop target is being applied, and `fault_mask` is currently 0
+because fault reporting is not implemented; it must not be interpreted as a
+health check. For `TEL_RANGE`, status 0 means valid
 millimetres, 1 means timeout, and 2 means out of range; the unavailable
 auxiliary ToF field is `0xFFFF`. Safety and range packets are emitted at 10 Hz
 and on debounced button or bumper changes. The Zero agent uses this binary
 protocol to send LED commands and derives reported sensor state from
 snapshots and IMU packets, and health and versions from info and health
 packets; it validates the redundant safety and range packets without
-applying them and does not support motor commands. Other catalogue entries
+applying them and does not yet send motor commands. Other catalogue entries
 describe future work.
 
 `TEL_IMU` is a 13-byte payload: status 0 followed by six signed little-endian

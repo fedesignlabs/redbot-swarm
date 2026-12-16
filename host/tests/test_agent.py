@@ -18,7 +18,8 @@ from redbot_swarm.agent import (
     main,
 )
 from redbot_swarm.bus_errors import BusUnavailableError
-from redbot_swarm.models import LedLevels
+from redbot_swarm.models import LedLevels, WheelTargets
+from redbot_swarm.robot_config import RobotConfig
 from redbot_swarm.protocol import UartPacket, encode_packet
 from redbot_swarm.uart import (
     TEL_RANGE,
@@ -36,6 +37,7 @@ class FakePicoUartLink:
     def __init__(self, frames: list[str] | None = None) -> None:
         self.frames = frames or []
         self.sent_led_levels: list[LedLevels] = []
+        self.sent_wheel_targets: list[WheelTargets] = []
         self.invalid_frames = 0
         self.decode_errors = 0
 
@@ -57,6 +59,9 @@ class FakePicoUartLink:
 
     def send_led_levels(self, levels: LedLevels) -> None:
         self.sent_led_levels.append(levels)
+
+    def send_wheel_targets(self, targets: WheelTargets) -> None:
+        self.sent_wheel_targets.append(targets)
 
 
 class ZeroAgentTests(unittest.TestCase):
@@ -329,20 +334,20 @@ class ZeroAgentTests(unittest.TestCase):
         store = AgentStateStore(self.state_path, self.robot_id)
         bus = Mock()
         bus.next_task.return_value = self.task
-        accepted = {**self.task, "status": "accepted"}
+        failed = {**self.task, "status": "failed"}
 
         def acknowledge(task_id, status, progress, message):
             self.assertEqual(store.load_active_task()["task_id"], task_id)
-            return accepted
+            return failed
 
         bus.update_task_status.side_effect = acknowledge
         agent = self.make_agent(bus=bus, store=store)
         agent.step()
 
-        self.assertEqual(store.load_active_task(), accepted)
+        self.assertIsNone(store.load_active_task())
         self.assertEqual(
             bus.update_task_status.call_args.args[:3],
-            ("task-1", "accepted", 0.0),
+            ("task-1", "failed", 0.0),
         )
         self.assertFalse(agent.needs_acknowledgement)
         bus.next_task.assert_called_once_with()
@@ -359,6 +364,139 @@ class ZeroAgentTests(unittest.TestCase):
 
         self.assertEqual(store.load_active_task(), self.task)
         self.assertTrue(agent.needs_acknowledgement)
+
+    def test_forward_task_sends_bounded_targets_and_stops_at_obstacle(self) -> None:
+        task = {
+            "task_id": "drive-1",
+            "robot_id": self.robot_id,
+            "task_type": "forward_until_obstacle",
+            "parameters": {"speed_m_s": 0.04, "max_duration_s": 20},
+            "status": "accepted",
+        }
+        store = AgentStateStore(self.state_path, self.robot_id)
+        store.save_active_task(task)
+        uart = FakePicoUartLink()
+        bus = Mock()
+        bus.take_led_levels.return_value = None
+        config = RobotConfig(
+            self.robot_id,
+            ("front_range", "drive_open_loop"),
+            "tcp/localhost:7447",
+            0.03,
+        )
+        agent = ZeroAgent(
+            self.robot_id, store, 1.0, uart, bus, robot_config=config
+        )
+        agent.active_task = {**task, "status": "running"}
+        agent.needs_acknowledgement = False
+        store.save_active_task(agent.active_task)
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
+            uart.snapshot_handler(BenchSnapshot(
+                7, 1, 20, False, False, False, 0, 0, "ok", 200,
+            ))
+        agent._service_uart(100.0)
+        self.assertAlmostEqual(uart.sent_wheel_targets[-1].left_rad_s, 0.04 / 0.03)
+
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.1):
+            uart.snapshot_handler(BenchSnapshot(
+                7, 2, 40, False, False, False, 0, 0, "ok", 50,
+            ))
+        agent._service_uart(100.1)
+        self.assertEqual(uart.sent_wheel_targets[-1], WheelTargets(0.0, 0.0))
+        self.assertEqual(agent.active_task["status"], "completed")
+        self.assertEqual(agent.active_task["message"], "obstacle detected; stopped")
+
+    def test_forward_task_is_marked_running_only_after_configuration_validation(self) -> None:
+        task = {
+            "task_id": "drive-1",
+            "robot_id": self.robot_id,
+            "task_type": "forward_until_obstacle",
+            "parameters": {},
+            "status": "queued",
+        }
+        bus = Mock()
+        bus.next_task.return_value = task
+        bus.request_led_levels.return_value = None
+        bus.update_task_status.side_effect = [
+            {**task, "status": "accepted"},
+            {**task, "status": "running"},
+        ]
+        config = RobotConfig(
+            self.robot_id,
+            ("front_range", "drive_open_loop"),
+            "tcp/localhost:7447",
+            0.03,
+        )
+        agent = self.make_agent(bus=bus)
+        agent.robot_config = config
+
+        agent.step(service_uart=False)
+
+        self.assertEqual(
+            [call.args[1] for call in bus.update_task_status.call_args_list],
+            ["accepted", "running"],
+        )
+        self.assertEqual(agent.active_task["status"], "running")
+
+    def test_server_cancellation_stops_wheels_and_clears_the_active_task(self) -> None:
+        task = {
+            "task_id": "drive-1",
+            "robot_id": self.robot_id,
+            "task_type": "forward_until_obstacle",
+            "parameters": {},
+            "status": "accepted",
+        }
+        store = AgentStateStore(self.state_path, self.robot_id)
+        store.save_active_task(task)
+        uart = FakePicoUartLink()
+        bus = Mock()
+        bus.take_led_levels.return_value = None
+        bus.update_task_status.return_value = {
+            **task,
+            "status": "cancelled",
+        }
+        config = RobotConfig(
+            self.robot_id,
+            ("front_range", "drive_open_loop"),
+            "tcp/localhost:7447",
+            0.03,
+        )
+        agent = ZeroAgent(
+            self.robot_id, store, 1.0, uart, bus, robot_config=config
+        )
+        agent.active_task = {**task, "status": "running"}
+        agent.needs_acknowledgement = False
+
+        agent.step(service_uart=False)
+        agent._service_uart(100.0)
+
+        self.assertEqual(agent.active_task, None)
+        self.assertIsNone(store.load_active_task())
+        self.assertEqual(uart.sent_wheel_targets, [WheelTargets(0.0, 0.0)])
+
+    def test_agent_restart_fails_running_task_and_sends_zero_targets(self) -> None:
+        task = {
+            "task_id": "drive-1",
+            "robot_id": self.robot_id,
+            "task_type": "forward_until_obstacle",
+            "parameters": {},
+            "status": "running",
+        }
+        store = AgentStateStore(self.state_path, self.robot_id)
+        store.save_active_task(task)
+        uart = FakePicoUartLink()
+        bus = Mock()
+        bus.take_led_levels.return_value = None
+        agent = ZeroAgent(self.robot_id, store, 1.0, uart, bus)
+
+        agent._service_uart(100.0)
+
+        self.assertEqual(agent.active_task["status"], "failed")
+        self.assertEqual(
+            agent.active_task["message"],
+            "agent restarted while task was running",
+        )
+        self.assertEqual(uart.sent_wheel_targets, [WheelTargets(0.0, 0.0)])
 
     def test_uart_service_continues_while_bus_request_is_blocked(self) -> None:
         class StreamingUart(FakePicoUartLink):
@@ -392,7 +530,7 @@ class ZeroAgentTests(unittest.TestCase):
         errors: list[BaseException] = []
         store = AgentStateStore(self.state_path, self.robot_id)
         store.save_active_task(self.task)
-        accepted = {**self.task, "status": "accepted"}
+        failed = {**self.task, "status": "failed"}
         agent = ZeroAgent(self.robot_id, store, 0.1, uart, bus)
         attempts = 0
 
@@ -405,7 +543,7 @@ class ZeroAgentTests(unittest.TestCase):
                     raise TimeoutError("test did not release the bus request")
                 raise BusUnavailableError("offline")
             recovered.set()
-            return accepted
+            return failed
 
         bus.update_task_status.side_effect = update_status
 
@@ -436,7 +574,8 @@ class ZeroAgentTests(unittest.TestCase):
 
         self.assertFalse(thread.is_alive())
         self.assertEqual(errors, [])
-        self.assertEqual(store.load_active_task(), accepted)
+        self.assertIsNone(store.load_active_task())
+        self.assertIsNone(agent.active_task)
         self.assertGreaterEqual(bus.request_led_levels.call_count, 1)
 
     def test_state_database_migrates_button_fields(self) -> None:

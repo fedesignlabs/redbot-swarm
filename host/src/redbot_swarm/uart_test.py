@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 from redbot_swarm.models import TwistCommand, WheelTargets
 from redbot_swarm.motion.kinematics import differential_drive_targets
-from redbot_swarm.uart import encode_wheel_targets
+from redbot_swarm.uart import PicoUartLink, UARTError
 
 DEFAULT_SERIAL_DEVICE = "/dev/serial0"
 TRANSMIT_INTERVAL_SECONDS = 0.1
@@ -27,8 +27,8 @@ def _positive_finite_float(value: str) -> float:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Send diagnostic wheel targets over UART; the Pico maps them to "
-            "open-loop motor output."
+            "Send binary diagnostic wheel targets to the Pico's open-loop "
+            "motor controller."
         )
     )
     parser.add_argument("--device", default=DEFAULT_SERIAL_DEVICE)
@@ -62,28 +62,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(str(exc))
 
     try:
-        import serial
-    except ImportError:
-        print(
-            "UART testing requires PySerial; install the host package "
-            "dependencies.",
-            file=sys.stderr,
-        )
-        return 1
-
-    target_frame = encode_wheel_targets(targets)
-    stop_frame = encode_wheel_targets(WheelTargets(0.0, 0.0))
-
-    try:
-        with serial.Serial(
-            port=args.device,
-            baudrate=115200,
-            bytesize=serial.EIGHTBITS,
-            parity=serial.PARITY_NONE,
-            stopbits=serial.STOPBITS_ONE,
-            timeout=0,
-            write_timeout=1.0,
-        ) as uart:
+        with PicoUartLink(args.device, protocol="binary") as uart:
             print(
                 f"Sending left={targets.left_rad_s:.6g} rad/s, "
                 f"right={targets.right_rad_s:.6g} rad/s on {args.device} "
@@ -94,7 +73,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             deadline = time.monotonic() + args.duration_seconds
             try:
                 while time.monotonic() < deadline:
-                    uart.write(target_frame)
+                    uart.send_wheel_targets(targets)
                     remaining = deadline - time.monotonic()
                     if remaining > 0.0:
                         time.sleep(
@@ -107,9 +86,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     flush=True,
                 )
             finally:
-                uart.write(stop_frame)
+                uart.send_wheel_targets(WheelTargets(0.0, 0.0))
                 uart.flush()
-    except serial.SerialException as exc:
+    except (UARTError, ValueError) as exc:
         print(f"UART test failed on {args.device}: {exc}", file=sys.stderr)
         return 1
 

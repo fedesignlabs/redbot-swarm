@@ -63,7 +63,7 @@ flowchart LR
     pico -->|"Pin 5 GP3 -> R3 -> Right A LED<br/>Pin 6 GP4 -> R4 -> Right B LED"| breadboard
     breadboard -->|"LED returns -> Pico pin 13 GND"| pico
     pico -->|"Pin 36 3V3_OUT -> pushbutton -> pin 19 GP14<br/>GP14 internal pull-down to GND"| breadboard
-    pico -->|"GP1 front / GP15 rear bumpers<br/>active-low to Pico GND"| breadboard
+    pico -->|"GP1 front / GP15 rear bumpers<br/>active-high to Pico 3V3_OUT"| breadboard
 
     pico -->|"UART0: pin 21 GP16 TX -> Probe UART RX"| probe
     probe -->|"UART0: Probe UART TX -> pin 22 GP17 RX<br/>Probe UART GND -> Pico pin 13 GND"| pico
@@ -80,13 +80,13 @@ GP8 and GP9 reserved for the Zero-to-Pico link.
 On the Zero W, enable the serial hardware and disable the serial login
 console; the host device is `/dev/serial0`. See the Raspberry Pi setup steps in
 the [README](../README.md). The configured `redbot-agent` owns this device
-when enabled, sending motor wheel-target frames and receiving the Pico's
-debounced button, bumper, and range telemetry. It mirrors the button state to
-the Zero-side buzzer. The standalone `redbot-uart-test` sends only motor
-targets, while `redbot-led-test` sends only LED levels. Only one process may
-own the UART at a time.
+when enabled, sending binary LED commands and receiving the Pico's debounced
+button, bumper, range, and IMU telemetry. It mirrors the button state to the
+Zero-side buzzer but does not yet send motor commands. The standalone
+`redbot-uart-test` sends binary motor targets, while `redbot-led-test` sends
+only LED levels. Only one process may own the UART at a time.
 
-The existing ASCII controller uses the following messages. The Zero sends
+The legacy ASCII controller uses the following messages. The Zero sends
 `W,<left_rad_s>,<right_rad_s>\n` frames for open-loop motor
 output and `L,<left_a>,<left_b>,<right_a>,<right_b>\n` frames for independent
 LED brightness (0-255). Valid W frames refresh the 800 ms motor watchdog;
@@ -107,11 +107,11 @@ measurements are sent as `R,<distance_mm>\n`, `R,timeout\n`, or
 | GP3 | Header pin 5 | R3 -> Right A LED -> Pico GND, pin 13 |
 | GP4 | Header pin 6 | R4 -> Right B LED -> Pico GND, pin 13 |
 | GP14 | Header pin 19 | Pushbutton to Pico 3V3_OUT, pin 36 |
-| GP1 | Header pin 2 | Front bumper switch to Pico GND |
-| GP15 | Header pin 20 | Rear bumper switch to Pico GND |
+| GP1 | Header pin 2 | Front bumper switch to Pico 3V3_OUT |
+| GP15 | Header pin 20 | Rear bumper switch to Pico 3V3_OUT |
 | GP16 / UART0 TX | Header pin 21 | Debug Probe UART RX |
 | GP17 / UART0 RX | Header pin 22 | Debug Probe UART TX |
-| Pico GND | Header pin 13 | LED returns, button/bumpers, and Debug Probe UART GND |
+| Pico GND | Header pin 13 | LED returns and Debug Probe UART GND |
 | SWCLK / SWDIO / GND | SWD pads/connector | Debug Probe SWD connector |
 
 Use one current-limiting resistor per LED, in series between its GPIO and LED;
@@ -123,11 +123,14 @@ persist independently from motor commands and the motor watchdog. The button
 is debounced for 30 ms, toggles motor pause/resume, and its state is sent to
 the Zero over UART1. Pressing the button does not change LED state.
 
-Connect each bumper switch between its GPIO and Pico GND. GP1 and GP15 use
-internal pull-ups, so a closed switch reads pressed/low. The Pico debounces
-both inputs for 30 ms and sends `C,<front>,<rear>\n` frames, where 1 means
-pressed. Bumper frames are reported to the server as sensor telemetry; they
-do not currently stop the motors and are not an emergency-stop circuit.
+Connect each normally-open bumper switch between its GPIO and Pico 3V3_OUT,
+not 5 V or ground. GP1 and GP15 use internal pull-downs, so a closed switch
+reads pressed/high. Rewire any switches previously connected to ground.
+The Pico debounces both inputs for 30 ms; 1 means pressed in either the binary
+snapshot or the legacy `C,<front>,<rear>\n` frame. The Zero stops its forward
+task on a pressed front bumper; this is not an emergency-stop circuit. A
+disconnected switch reads unpressed, so test both press and release with motor
+power disconnected before driving.
 
 ## HC-SR04 front range sensor
 
@@ -162,21 +165,19 @@ not 5 V, and that its supply and regulator provide a valid sensor voltage.
 The firmware uses address `0x68`: verify that the board pulls AD0 low or
 connect AD0 to ground. Leave INT, XDA, and XCL unconnected.
 
-The FreeRTOS bench controller prints uncalibrated `accel_raw` and
-`gyro_raw` XYZ readings to the Debug Probe UART0 at 115200 baud every five
-seconds. The configured ranges are +/-2 g (16384 counts/g) and +/-250
-degrees/s (131 counts/(degree/s)). A stationary accelerometer should read
-approximately 1 g along the gravity direction. Initialization or read errors
-are reported on UART0 and retried. Readings or an error status also go to the
-Zero and server every five seconds. The dashboard displays sensor-axis
-acceleration, angular rate and an approximate gravity-based tilt; it does not
-estimate heading or position. Tilt is uncalibrated and unreliable during
-acceleration, and board axes may not match the chassis. The separate legacy
-motor-and-LED controller does not read the IMU.
+The FreeRTOS bench controller sends IMU readings or an error status to the
+Zero and server every five seconds. The configured ranges are +/-2 g
+(16384 counts/g) and +/-250 degrees/s (131 counts/(degree/s)). A stationary
+accelerometer should read approximately 1 g along the gravity direction.
+Initialization or read errors are reported on UART0 and retried. The dashboard
+displays sensor-axis acceleration, angular rate and an approximate
+gravity-based tilt; it does not estimate heading or position. Tilt is
+uncalibrated and unreliable during acceleration, and board axes may not match
+the chassis. The separate legacy motor-and-LED controller does not read the IMU.
 Flash the updated FreeRTOS controller and update both the Zero agent and server
-to the matching revision. With motors unpowered, check the Debug Probe serial
-monitor and dashboard while gently tilting the sensor; values should change
-and return to approximately 1 g in total when stationary.
+to the matching revision. With motors unpowered, check the dashboard while gently
+tilting the sensor; values should change and return to approximately 1 g in
+total when stationary.
 
 ## Zero 2 W button buzzer
 
@@ -219,6 +220,19 @@ The firmware uses PWM on ENA/ENB at 20 kHz and direction inputs IN1-IN4.
 Ensure ENA and ENB are pulled low while the Pico is resetting; add external
 pull-down resistors if the module does not provide them.
 
+The static FreeRTOS controller accepts binary `CMD_WHEEL_VEL` packets with two
+little-endian f32 wheel targets and an open-loop bench mode. It maps 5 rad/s to
+full PWM, saturates larger targets, and stops both channels when no valid
+wheel-target command arrives for 800 ms. Outputs start low; the
+`redbot-uart-test` diagnostic sends active targets and a final zero target.
+For positive wheel targets, a range supervisor tapers the requested speed
+linearly from 100 mm to zero at 50 mm. After stopping, it resumes only when a
+fresh reading reaches 75 mm; invalid or older-than-300-ms readings block
+forward motion. Reverse targets remain available. The supervisor does not
+start motion at boot, and the host must keep refreshing its target. Keep motor
+power disconnected during initial controller checks. No motor is connected
+for this bring-up, so only firmware/build behavior can be verified.
+
 Join Pico ground and L298N logic/input ground as the signal reference. Power
 the motors from a separately sized motor supply connected to the L298N motor
 supply input; never power motors from Pico GPIO or the Pico 3.3 V rail. Check
@@ -232,6 +246,14 @@ and serial monitoring. Its UART connection crosses TX/RX (Pico GP16 TX to
 Probe UART RX; Probe UART TX to Pico GP17 RX) and shares Pico GND. Its separate
 SWD connection uses SWCLK, SWDIO, and GND at the Pico SWD pads/connector. UART0
 logs at 115200 baud, 8 data bits, no parity, and 1 stop bit (8N1).
+The FreeRTOS controller logs changed wheel and LED commands, applied wheel
+targets and signed PWM duty, obstacle-guard decisions, button and bumper
+transitions, range status changes, and errors. Duty changes are reported at
+most once a second unless a command or guard state changes. Repeated
+wheel-target refreshes and raw IMU samples are not printed. Debug output is
+buffered without waiting for the serial monitor; if the buffer fills, a later
+message reports the number of dropped messages. An applied PWM command is not
+proof of motor motion.
 
 Do not apply motor power until the L298N wiring, power arrangement, and
 independent disable path have been verified.
@@ -259,8 +281,9 @@ independent disable path have been verified.
   shifter before GP21.
 - Cross UART TX/RX and connect the Zero and Pico grounds; do not connect their
   power rails through the UART wiring.
-- The current agent-compatible bench firmware leaves motor outputs disabled.
-  Keep motors disconnected or unpowered when using it.
+- The current agent-compatible bench firmware starts with motor outputs low,
+  but a valid open-loop wheel-target command activates ENA/ENB. Keep motor
+  power disconnected and motors unattached during this bring-up.
 - The older ASCII controller and standalone motor test are separate
   diagnostics, not the agent's UART protocol.
 - The agent owns `/dev/serial0`; do not run two serial clients at once.
@@ -269,8 +292,8 @@ independent disable path have been verified.
 - Tie grounds together only as required by the verified power and signal design.
 - Verify regulator voltage and polarity before connecting either computer.
 - Provide a hardware path to disable the motor driver independently of software.
-- Start with a low duty limit and confirm that a stale/lost command stops both
-  wheels.
+- Start with a low wheel target and confirm that a stale/lost command stops
+  both wheels before attaching motors.
 
 Once the exact motor and encoder parts are known, verify this proposed pin map
 and add encoder wiring rather than assuming a calibrated speed response.
