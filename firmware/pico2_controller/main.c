@@ -11,6 +11,7 @@
 #include "redbot/hbridge.h"
 #include "redbot/hcsr04.h"
 #include "redbot/mpu6050.h"
+#include "redbot/obstacle_guard.h"
 #include "redbot/packet_protocol.h"
 #include "redbot/watchdog.h"
 #include "redbot_version.h"
@@ -46,6 +47,10 @@ enum {
     STATUS_REPORT_INTERVAL_MS = 1000,
     MOTOR_PWM_WRAP = 6249,
     MOTOR_WATCHDOG_MS = 800,
+    OBSTACLE_SLOW_START_MM = 100,
+    OBSTACLE_STOP_MM = 50,
+    OBSTACLE_RESUME_MM = 75,
+    OBSTACLE_MAX_RANGE_AGE_MS = 300,
     DEBUG_MESSAGE_SIZE = 128,
 };
 
@@ -218,6 +223,44 @@ static bool apply_wheel_targets(float left_rad_s, float right_rad_s) {
     return true;
 }
 
+static bool apply_guarded_wheel_targets(
+    redbot_obstacle_guard_t *guard,
+    float requested_left_rad_s,
+    float requested_right_rad_s,
+    bool *outputs_stopped
+) {
+    const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
+    bool range_valid;
+    uint16_t range_mm;
+    uint32_t range_age_ms;
+    taskENTER_CRITICAL();
+    range_valid = range_sampled &&
+        sensors.range_status == REDBOT_BENCH_RANGE_OK;
+    range_mm = sensors.range_mm;
+    range_age_ms = range_sampled
+        ? now_ms - range_sampled_at_ms
+        : UINT32_MAX;
+    taskEXIT_CRITICAL();
+
+    float safe_left_rad_s;
+    float safe_right_rad_s;
+    if (!redbot_obstacle_guard_apply(
+            guard,
+            requested_left_rad_s,
+            requested_right_rad_s,
+            range_valid,
+            range_mm,
+            range_age_ms,
+            &safe_left_rad_s,
+            &safe_right_rad_s) ||
+        !apply_wheel_targets(safe_left_rad_s, safe_right_rad_s)) {
+        return false;
+    }
+    *outputs_stopped =
+        safe_left_rad_s == 0.0f && safe_right_rad_s == 0.0f;
+    return true;
+}
+
 static void uart_rx_irq(void) {
     BaseType_t task_woken = pdFALSE;
     while (uart_is_readable(uart1)) {
@@ -317,13 +360,27 @@ static void uart_task(void *argument) {
     if (!redbot_watchdog_init(&motor_watchdog, MOTOR_WATCHDOG_MS)) {
         fail("Could not initialize motor watchdog");
     }
+    redbot_obstacle_guard_t obstacle_guard;
+    if (!redbot_obstacle_guard_init(
+            &obstacle_guard,
+            OBSTACLE_SLOW_START_MM,
+            OBSTACLE_STOP_MM,
+            OBSTACLE_RESUME_MM,
+            OBSTACLE_MAX_RANGE_AGE_MS)) {
+        fail("Could not initialize obstacle guard");
+    }
     bool motor_outputs_stopped = true;
+    bool motor_command_active = false;
+    bool motor_target_changed = false;
+    float requested_left_rad_s = 0.0f;
+    float requested_right_rad_s = 0.0f;
     bool led_host_control = false;
     uint8_t sequence = 0;
     char imu_debug_message[DEBUG_MESSAGE_SIZE + 2U] = {0};
     size_t imu_debug_length = 0;
     size_t imu_debug_offset = 0;
     TickType_t last_telemetry = xTaskGetTickCount();
+    TickType_t last_motor_update = last_telemetry;
     TickType_t last_snapshot = last_telemetry;
     TickType_t last_status = last_telemetry;
     uint32_t snapshot_index = 0;
@@ -402,17 +459,18 @@ static void uart_task(void *argument) {
                     if (control_mode == REDBOT_BENCH_DRIVE_DISABLED) {
                         stop_motor_outputs();
                         motor_outputs_stopped = true;
+                        motor_command_active = false;
+                        motor_target_changed = false;
                         if (!redbot_watchdog_refresh(
                                 &motor_watchdog,
                                 to_ms_since_boot(get_absolute_time()))) {
                             fail("Could not refresh motor watchdog");
                         }
                     } else if (control_mode == REDBOT_BENCH_DRIVE_OPEN_LOOP) {
-                        if (!apply_wheel_targets(left_rad_s, right_rad_s)) {
-                            fail("Could not apply wheel targets");
-                        }
-                        motor_outputs_stopped =
-                            left_rad_s == 0.0f && right_rad_s == 0.0f;
+                        requested_left_rad_s = left_rad_s;
+                        requested_right_rad_s = right_rad_s;
+                        motor_command_active = true;
+                        motor_target_changed = true;
                         if (!redbot_watchdog_refresh(
                                 &motor_watchdog,
                                 to_ms_since_boot(get_absolute_time()))) {
@@ -443,9 +501,31 @@ static void uart_task(void *argument) {
                 &motor_expired)) {
             fail("Could not check motor watchdog");
         }
-        if (motor_expired && !motor_outputs_stopped) {
-            stop_motor_outputs();
-            motor_outputs_stopped = true;
+        if (motor_expired) {
+            if (!motor_outputs_stopped) {
+                stop_motor_outputs();
+                motor_outputs_stopped = true;
+            }
+            motor_command_active = false;
+            motor_target_changed = false;
+        }
+        if (motor_target_changed ||
+            now - last_motor_update >= pdMS_TO_TICKS(10)) {
+            const float control_left_rad_s = motor_command_active
+                ? requested_left_rad_s
+                : 0.0f;
+            const float control_right_rad_s = motor_command_active
+                ? requested_right_rad_s
+                : 0.0f;
+            if (!apply_guarded_wheel_targets(
+                    &obstacle_guard,
+                    control_left_rad_s,
+                    control_right_rad_s,
+                    &motor_outputs_stopped)) {
+                fail("Could not apply guarded wheel targets");
+            }
+            last_motor_update = now;
+            motor_target_changed = false;
         }
         const uint32_t demo_duration_ms =
             (demo_step == 0U || demo_step == 7U) ? 1000U : 1800U;

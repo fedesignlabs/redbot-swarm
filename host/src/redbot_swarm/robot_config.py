@@ -1,9 +1,20 @@
 from dataclasses import dataclass
+import math
 from pathlib import Path
 import re
 import tomllib
+from typing import TypeGuard
 
 from redbot_swarm.remote.keys import velocity_command_key
+
+
+def _is_finite_number(value: object) -> TypeGuard[int | float]:
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def validate_bus_endpoint(endpoint: str) -> str:
@@ -36,6 +47,7 @@ class RobotConfig:
     robot_id: str
     capabilities: tuple[str, ...]
     endpoint: str
+    wheel_radius_m: float | None = None
 
     @classmethod
     def load(cls, path: Path) -> "RobotConfig":
@@ -47,4 +59,28 @@ class RobotConfig:
         bus = data.get("zenoh")
         if not isinstance(bus, dict) or not isinstance(bus.get("endpoint"), str):
             raise ValueError("robot configuration requires zenoh.endpoint")
-        return cls(robot_id, capabilities, validate_bus_endpoint(bus["endpoint"]))
+        drive = data.get("drive")
+        wheel_radius_m = None
+        if drive is not None:
+            if not isinstance(drive, dict):
+                raise ValueError("drive configuration must be a table")
+            radius = drive.get("wheel_radius_m")
+            if (
+                not _is_finite_number(radius)
+                or radius <= 0.0
+            ):
+                raise ValueError(
+                    "drive.wheel_radius_m must be finite and greater than zero"
+                )
+            wheel_radius_m = float(radius)
+        if "drive_open_loop" in capabilities:
+            if "front_range" not in capabilities:
+                raise ValueError("drive_open_loop requires the front_range capability")
+            if wheel_radius_m is None:
+                raise ValueError("drive_open_loop requires drive.wheel_radius_m")
+        return cls(
+            robot_id,
+            capabilities,
+            validate_bus_endpoint(bus["endpoint"]),
+            wheel_radius_m,
+        )

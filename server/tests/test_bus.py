@@ -410,6 +410,24 @@ class ZenohIntegrationTests(unittest.TestCase):
         self.assertEqual(completed["message"], "accepted by agent")
         self.assertIsNone(self.store.list_robots(5)[0]["active_task_id"])
 
+    def test_running_status_heartbeat_observes_server_cancellation(self) -> None:
+        self.assertIsNone(self.poll_task_when_server_answers())
+        created = self.store.create_task("robot-01", "forward_until_obstacle", {})
+        task = self.agent.next_task()
+        self.assertEqual(task["task_id"], created["task_id"])
+        self.agent.update_task_status(created["task_id"], "accepted", 0.0, None)
+        self.agent.update_task_status(created["task_id"], "running", 0.0, None)
+        self.store.update_task_status(
+            "robot-01", created["task_id"], "cancelled", None,
+            "cancelled by operator",
+        )
+
+        response = self.agent.update_task_status(
+            created["task_id"], "running", 0.0, None
+        )
+
+        self.assertEqual(response["status"], "cancelled")
+        self.assertIsNone(self.store.list_robots(5)[0]["active_task_id"])
     def test_task_status_requests_are_rejected_without_changing_state(self) -> None:
         self.assertIsNone(self.poll_task_when_server_answers())
         created = self.store.create_task("robot-01", "patrol", {})
@@ -449,7 +467,7 @@ class ZenohIntegrationTests(unittest.TestCase):
             with self.assertRaisesRegex(BusRejectedError, "retrieve the queued task"):
                 self.agent.next_task()
 
-    def test_zero_agent_accepts_a_task_over_the_bus_without_url_or_token(self) -> None:
+    def test_zero_agent_fails_unsupported_task_over_the_bus(self) -> None:
         created = self.store.create_task("robot-01", "patrol", {"zone": "north"})
         agent_store = AgentStateStore(Path(self.temp.name) / "agent.sqlite3", "robot-01")
         uart = Mock(invalid_frames=0, decode_errors=0)
@@ -464,9 +482,13 @@ class ZenohIntegrationTests(unittest.TestCase):
 
         self.eventually(
             step_when_server_answers,
-            lambda: self.store.list_tasks("robot-01")[0]["status"] == "accepted",
+            lambda: self.store.list_tasks("robot-01")[0]["status"] == "failed",
         )
-        self.assertEqual(agent_store.load_active_task()["task_id"], created["task_id"])
+        self.assertIsNone(agent_store.load_active_task())
+        self.assertEqual(
+            self.store.list_tasks("robot-01")[0]["message"],
+            "unsupported task type: 'patrol'",
+        )
         self.assertFalse(zero_agent.needs_acknowledgement)
 
     def test_state_decoder_preserves_absent_task_and_rejects_wrong_identity(self) -> None:

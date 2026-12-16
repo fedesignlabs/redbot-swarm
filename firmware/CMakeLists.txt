@@ -13,6 +13,7 @@ add_library(redbot_firmware_core
     src/hbridge.c
     src/led_command_protocol.c
     src/mpu6050.c
+    src/obstacle_guard.c
     src/packet_protocol.c
     src/pid.c
     src/watchdog.c

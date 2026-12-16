@@ -3,6 +3,7 @@
 #include "redbot/hcsr04.h"
 #include "redbot/led_command_protocol.h"
 #include "redbot/mpu6050.h"
+#include "redbot/obstacle_guard.h"
 #include "redbot/packet_protocol.h"
 #include "redbot/pid.h"
 #include "redbot/watchdog.h"
@@ -55,6 +56,67 @@ static void test_wheel_target_normalization(void) {
     assert(!redbot_hbridge_normalize_wheel_target(1.0f, 0.0f, &command));
     assert(!redbot_hbridge_normalize_wheel_target(1.0f, 5.0f, NULL));
     assert(command == 42.0f);
+}
+
+static void test_obstacle_guard_profile_and_hysteresis(void) {
+    redbot_obstacle_guard_t guard;
+    assert(redbot_obstacle_guard_init(&guard, 100U, 50U, 75U, 300U));
+    float left = -9.0f;
+    float right = -9.0f;
+
+    assert(redbot_obstacle_guard_apply(
+        &guard, 1.0f, 1.0f, true, 100U, 0U, &left, &right
+    ));
+    assert(left == 1.0f && right == 1.0f);
+
+    assert(redbot_obstacle_guard_apply(
+        &guard, 1.0f, 0.5f, true, 80U, 100U, &left, &right
+    ));
+    assert(fabsf(left - 0.6f) < 0.0001f);
+    assert(fabsf(right - 0.3f) < 0.0001f);
+
+    assert(redbot_obstacle_guard_apply(
+        &guard, 1.0f, 1.0f, true, 50U, 100U, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_obstacle_guard_apply(
+        &guard, 1.0f, 1.0f, true, 60U, 100U, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_obstacle_guard_apply(
+        &guard, 1.0f, 1.0f, true, 75U, 100U, &left, &right
+    ));
+    assert(left == 0.5f && right == 0.5f);
+
+    assert(redbot_obstacle_guard_apply(
+        &guard, 1.0f, 1.0f, true, 100U, 301U, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_obstacle_guard_apply(
+        &guard, -0.5f, 1.0f, false, 100U, 0U, &left, &right
+    ));
+    assert(left == -0.5f && right == 0.0f);
+    assert(redbot_obstacle_guard_apply(
+        &guard, 1.0f, 1.0f, true, 75U, 0U, &left, &right
+    ));
+    assert(left == 0.5f && right == 0.5f);
+}
+
+static void test_obstacle_guard_rejects_invalid_input(void) {
+    redbot_obstacle_guard_t guard;
+    assert(!redbot_obstacle_guard_init(&guard, 100U, 75U, 50U, 300U));
+    assert(!redbot_obstacle_guard_init(&guard, 100U, 50U, 75U, 0U));
+    assert(redbot_obstacle_guard_init(&guard, 100U, 50U, 75U, 300U));
+
+    float left = 2.0f;
+    float right = 3.0f;
+    assert(!redbot_obstacle_guard_apply(
+        &guard, NAN, 0.0f, true, 100U, 0U, &left, &right
+    ));
+    assert(left == 2.0f && right == 3.0f);
+    assert(!redbot_obstacle_guard_apply(
+        &guard, 1.0f, 0.0f, true, 100U, 0U, NULL, &right
+    ));
 }
 
 static void test_hcsr04_pulse_conversion_and_range(void) {
@@ -684,6 +746,8 @@ static void test_pid_rejects_negative_gains(void) {
 int main(void) {
     test_hbridge_mapping();
     test_wheel_target_normalization();
+    test_obstacle_guard_profile_and_hysteresis();
+    test_obstacle_guard_rejects_invalid_input();
     test_hcsr04_pulse_conversion_and_range();
     test_mpu6050_initialization_and_samples();
     test_imu_packet();

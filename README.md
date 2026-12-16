@@ -21,9 +21,10 @@ The initial software boundary is:
 The PC server MVP is implemented in `server/` with a FastAPI API, dashboard,
 SQLite storage, and a simulated robot. The Zero agent reports state, retains
 accepted tasks locally, and carries robot state, capabilities, LED targets,
-and task traffic over Zenoh. The
-dashboard and administrative API remain HTTP/WebSocket services. The agent
-does not execute tasks or issue motor commands.
+and task traffic over Zenoh. It executes only the opt-in, bounded
+`forward_until_obstacle` task when the robot config declares open-loop drive
+and front-range capabilities. The dashboard and administrative API remain
+HTTP/WebSocket services; other task types are not executed.
 
 The Zero 2 W remains the intended host target. An original Zero W can be used
 for interim development with an ARMv6-compatible 32-bit OS and Python 3.11 or
@@ -137,11 +138,13 @@ The geometry values above are illustrative; replace them with measurements
 for the assembled robot. This command prints the planned command key and
 calculated wheel targets. It does not open a network or serial connection,
 use GPIO, or control motors. The server agent is separate from this dry-run:
-it retains accepted tasks and does not execute them. It requires the binary
-Pico UART and reports button state/count, bumpers, and front range from the
-Pico's 50 Hz snapshots. It also reports health from the Pico's task telemetry
-and the Zero host, Pico firmware, and Pico board versions; motion remains
-unknown.
+it can execute only the explicitly enabled forward obstacle-guarded task.
+See [MOTION_TASKS.md](docs/MOTION_TASKS.md) for its configuration, limits, and
+server API. The agent requires the binary Pico UART and reports button
+state/count, bumpers, and front range from the Pico's 50 Hz snapshots. It also
+reports health from the Pico's task telemetry and the Zero host, Pico
+firmware, and Pico board versions; measured motion remains unknown without
+encoders.
 
 Configure the Zero W serial port before connecting it to the Pico:
 

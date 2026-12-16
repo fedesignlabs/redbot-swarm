@@ -47,6 +47,7 @@ add_executable(redbot_pico2_bench_controller
     ../src/hbridge.c
     ../src/hcsr04.c
     ../src/mpu6050.c
+    ../src/obstacle_guard.c
     ../src/packet_protocol.c
     ../src/watchdog.c
 )

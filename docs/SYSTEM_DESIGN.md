@@ -217,7 +217,14 @@ bench drive, and 2 requests unsupported closed-loop control. Open-loop mode
 normalizes each target against 5 rad/s, saturating larger magnitudes at full
 duty. GP10/GP11 drive ENA/ENB with 20 kHz PWM; GP12/GP13 and GP18/GP19 set
 direction. Outputs start low and the 800 ms motor watchdog stops both channels
-when wheel commands stop arriving. For
+when wheel commands stop arriving. A separate obstacle guard caps positive
+wheel targets from fresh HC-SR04 range data: it tapers speed between the
+configured slow and stop distances, latches forward motion off at the stop
+distance, and resumes only after the clear distance. It reevaluates at 100 Hz,
+independently of incoming command frames. Invalid or older-than-300-ms range
+data blocks forward motion; reverse targets remain available for backing
+away. This is an open-loop speed limit, not closed-loop wheel control or a
+safety-rated obstacle detector. Boot alone never starts the wheels. For
 `TEL_SAFETY_IO`, bits 0 and 1 of `bumper_mask` indicate front and rear,
 `button_pressed` is 0 or 1,
 `button_count` is little-endian, `motor_paused` reports whether an active

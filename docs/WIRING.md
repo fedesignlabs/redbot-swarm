@@ -224,8 +224,13 @@ little-endian f32 wheel targets and an open-loop bench mode. It maps 5 rad/s to
 full PWM, saturates larger targets, and stops both channels when no valid
 wheel-target command arrives for 800 ms. Outputs start low; the
 `redbot-uart-test` diagnostic sends active targets and a final zero target.
-Keep motor power disconnected during initial controller checks. No motor is
-connected for this bring-up, so only firmware/build behavior can be verified.
+For positive wheel targets, a range supervisor tapers the requested speed
+linearly from 100 mm to zero at 50 mm. After stopping, it resumes only when a
+fresh reading reaches 75 mm; invalid or older-than-300-ms readings block
+forward motion. Reverse targets remain available. The supervisor does not
+start motion at boot, and the host must keep refreshing its target. Keep motor
+power disconnected during initial controller checks. No motor is connected
+for this bring-up, so only firmware/build behavior can be verified.
 
 Join Pico ground and L298N logic/input ground as the signal reference. Power
 the motors from a separately sized motor supply connected to the L298N motor
