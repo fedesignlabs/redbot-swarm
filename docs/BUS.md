@@ -15,7 +15,9 @@ shows sensor-axis values and approximate tilt. See [wiring](WIRING.md#gy-521-mpu
 Once per second it sends its firmware version and FreeRTOS task health; the
 agent publishes the versions in `RobotInfo` and derives the robot's `health`
 from that report and the UART error counters.
-The image keeps motor outputs disabled; no motor commands are accepted.
+The image accepts guarded open-loop wheel commands. Motion tasks are opt-in
+on the Zero; see [MOTION_TASKS.md](MOTION_TASKS.md) for limitations and
+hardware precautions.
 
 The remote path is a systemd-supervised SSH local forward to a loopback-only
 Zenoh router. There is no direct-LAN Zenoh or HTTP robot transport mode.
@@ -258,8 +260,8 @@ There is no `REDBOT_HIGH_RATE_TELEMETRY` CMake option: snapshots are always
 emitted at 50 Hz, while range sampling remains 10 Hz. Flash the matching
 firmware before starting the agent; an older agent logs and discards the
 firmware's version and health packets once per second. **Keep motors
-disconnected or unpowered**; the bench controller does not enable motor
-outputs.
+disconnected or unpowered** during telemetry acceptance; the bench controller
+can enable motor outputs when it receives wheel commands.
 
 ## Acceptance on hardware
 
@@ -300,8 +302,13 @@ outputs.
 The optional director runs inside the Fleet Server and subscribes directly to
 one robot's `swarm/robot/{id}/telemetry/bench` stream. Start the server with
 `--director-robot robot-01`, or set `REDBOT_DIRECTOR_ROBOT_ID` before starting
-it. Omit both to leave the director disabled. Use a robot with a working
-front range sensor and LEDs; keep the bench controller's motors unpowered.
+it. Alternatively, start or stop it in the dashboard without restarting the
+server. Dashboard start requires an online robot reporting both `leds` and
+`front_range`; only one director can run at a time. Dashboard changes last until
+the server restarts: a configured command-line or environment auto-start takes
+effect again on restart. Omit both auto-start settings to start with no
+director. Use a robot with a working front range sensor and LEDs; keep motors
+unpowered for this experiment.
 
 Each new valid HC-SR04 result sets all four LEDs to the same brightness:
 20 mm or closer maps to 255, 2000 mm or farther maps to 0, and intermediate
@@ -316,10 +323,19 @@ indicators.
 
 LED targets are saved in the server's existing store and published over Zenoh,
 so the agent's recovery query sees the same target. Failed saves or publications
-are logged and retried; an expired target is replaced by off. Dashboard LED
-changes and the director share this target: the latest write wins, and the next
-new range result can overwrite a manual setting. There is no ownership or
-priority mechanism yet.
+are logged and retried; an expired target is replaced by off. While a director
+is active, manual LED requests for its robot are rejected; stop the director
+first. Stop requests an off target and reports a failure if it cannot be saved
+or published. Delivery and physical LED output are not acknowledged.
+
+The dashboard task selector lists the supported forward motion task, checks
+reported robot capabilities and exposes its bounded parameters. The server
+validates those parameters again. The advanced custom-task option preserves
+the generic task interface; unsupported tasks are rejected by the Zero.
+Select listed tasks by name rather than entering them as custom tasks, so the
+dashboard applies their capability checks and motion confirmation.
+Cancellation is not an emergency stop and can be delayed until a disconnected
+robot reconnects. See [MOTION_TASKS.md](MOTION_TASKS.md).
 
 For each new valid range result, the server prints the robot ID, snapshot
 index, range, brightness, `range_age_at_snapshot_ms`, and

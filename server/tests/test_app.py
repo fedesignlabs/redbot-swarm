@@ -6,6 +6,7 @@ from importlib.metadata import version
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import zenoh
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -125,6 +126,9 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual(client.get("/").status_code, 200)
         self.assertEqual(client.get("/healthz").status_code, 401)
         self.assertEqual(client.get("/api/robots").status_code, 401)
+        self.assertEqual(client.get("/api/directors").status_code, 401)
+        self.assertEqual(client.get("/api/task-types").status_code, 401)
+        self.assertEqual(client.post("/api/directors/stop", json={}).status_code, 401)
         self.assertEqual(client.get("/api/robots/robot-01/leds").status_code, 401)
         self.assertEqual(
             client.put(
@@ -151,6 +155,84 @@ class ServerApiTests(unittest.TestCase):
         )
         self.assertEqual(authenticated.status_code, 200)
         self.assertEqual(authenticated.json(), [])
+
+    def test_director_lifecycle_and_led_ownership(self) -> None:
+        client = self.client
+        self.assertIsNone(client.get("/api/directors").json()["active"])
+        request = {"director_id": "range_to_led", "robot_id": "robot-01"}
+        self.assertEqual(client.post("/api/directors/start", json=request).status_code, 409)
+        self.report_state(client)
+        self.assertEqual(client.post("/api/directors/start", json=request).status_code, 409)
+        client.app.state.store.set_robot_info("robot-01", ["leds", "front_range"], {})
+        self.assertEqual(client.post(
+            "/api/directors/start", json={**request, "director_id": "missing"}
+        ).status_code, 422)
+        director = Mock(robot_id="robot-01")
+        director.status.return_value = {"status": "active", "error": None}
+        client.app.state.director_manager._factory = Mock(return_value=director)
+        started = client.post("/api/directors/start", json=request)
+        self.assertEqual(started.status_code, 200)
+        self.assertEqual(started.json()["active"], {
+            "id": "range_to_led", "robot_id": "robot-01",
+            "status": "active", "error": None,
+        })
+        self.assertEqual(client.post("/api/directors/start", json=request).status_code, 409)
+        levels = dict.fromkeys(("left_a", "left_b", "right_a", "right_b"), 10)
+        self.assertEqual(client.put("/api/robots/robot-01/leds", json=levels).status_code, 409)
+        self.assertEqual(client.put("/api/robots/robot-02/leds", json=levels).status_code, 200)
+        self.assertEqual(client.post("/api/directors/stop").status_code, 422)
+        stopped = client.post("/api/directors/stop", json={})
+        self.assertEqual(stopped.status_code, 200)
+        self.assertIsNone(stopped.json()["active"])
+        director.close.assert_called_once()
+        self.assertEqual(client.put("/api/robots/robot-01/leds", json=levels).status_code, 200)
+        self.assertEqual(client.post("/api/directors/stop", json={}).status_code, 409)
+
+    def test_director_stop_failure_is_reported_and_releases_ownership(self) -> None:
+        director = Mock(robot_id="robot-01")
+        director.status.return_value = {"status": "error", "error": "bus unavailable"}
+        director.close.side_effect = RuntimeError("LED off failed")
+        manager = self.client.app.state.director_manager
+        manager._factory = Mock(return_value=director)
+        manager.start("range_to_led", "robot-01")
+        self.assertEqual(self.client.get("/api/directors").json()["active"]["status"], "error")
+        response = self.client.post("/api/directors/stop", json={})
+        self.assertEqual(response.status_code, 503)
+        state = self.client.get("/api/directors").json()
+        self.assertIsNone(state["active"])
+        self.assertEqual(state["error"], "LED off failed")
+
+    def test_director_start_failure_is_reported_without_claiming_leds(self) -> None:
+        self.report_state(self.client)
+        store = self.client.app.state.store
+        store.set_robot_info("robot-01", ["leds", "front_range"], {})
+        self.client.app.state.director_manager._factory = Mock(
+            side_effect=zenoh.ZError("router down")
+        )
+        response = self.client.post("/api/directors/start", json={
+            "director_id": "range_to_led", "robot_id": "robot-01",
+        })
+        self.assertEqual(response.status_code, 503)
+        self.assertIsNone(self.client.get("/api/directors").json()["active"])
+
+    def test_task_catalog_and_forward_parameter_validation(self) -> None:
+        catalog = self.client.get("/api/task-types").json()
+        self.assertEqual([task["id"] for task in catalog], ["forward_until_obstacle"])
+        self.assertEqual(catalog[0]["capabilities"], ["drive_open_loop", "front_range"])
+        for parameters in (
+            {"speed_m_s": 0}, {"speed_m_s": 0.06},
+            {"max_duration_s": 61}, {"unexpected": 1},
+        ):
+            with self.subTest(parameters=parameters):
+                self.assertEqual(self.client.post(
+                    "/api/robots/robot-01/tasks",
+                    json={"task_type": "forward_until_obstacle", "parameters": parameters},
+                ).status_code, 422)
+        self.assertEqual(self.client.post(
+            "/api/robots/robot-01/tasks",
+            json={"task_type": "forward_until_obstacle",
+                  "parameters": {"speed_m_s": 0.05, "max_duration_s": 60}},
+        ).status_code, 201)
 
     def test_authenticated_dashboard_assets_remain_local_and_private_data_is_gated(self) -> None:
         client = self.make_client(

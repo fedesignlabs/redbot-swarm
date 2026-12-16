@@ -101,6 +101,25 @@ class DirectorTests(unittest.TestCase):
             self.director._receive(sample)
         self.output.assert_not_called()
 
+    def test_close_reports_failure_to_send_off(self):
+        self.output.side_effect = sqlite3.OperationalError("locked")
+        with self.assertLogs("redbot_swarm_server.director", level="ERROR"):
+            with self.assertRaisesRegex(RuntimeError, "LED off"):
+                self.director.close()
+        self.output.side_effect = None
+
+    def test_status_reports_worker_and_publication_failures(self):
+        self.director._thread.is_alive.return_value = True
+        self.output.side_effect = sqlite3.OperationalError("locked")
+        with self.assertLogs("redbot_swarm_server.director", level="ERROR"):
+            self.receive(1, 100, distance=20)
+        self.assertEqual(self.director.status(), {"status": "error", "error": "locked"})
+        self.output.side_effect = None
+        self.director._check()
+        self.assertEqual(self.director.status(), {"status": "active", "error": None})
+        self.director._thread.is_alive.return_value = False
+        self.assertEqual(self.director.status()["status"], "error")
+
 
 if __name__ == "__main__":
     unittest.main()

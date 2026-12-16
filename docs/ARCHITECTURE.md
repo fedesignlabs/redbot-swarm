@@ -55,7 +55,7 @@ flowchart TB
             bumpers --> pico_fw
         end
 
-        zero_agent <-->|"UART1: binary LED commands;<br/>50 Hz sensor snapshots"| pico_fw
+        zero_agent <-->|"UART1: LED and wheel commands;<br/>50 Hz sensor snapshots"| pico_fw
     end
 
     operator -->|"HTML / REST"| api
@@ -65,8 +65,8 @@ flowchart TB
 
 The Zero owns robot-to-server communication, local task persistence, UART
 coordination, and the button-driven buzzer. The Pico bench controller owns LED
-output and button, bumper, and range sampling; its motor outputs remain
-disabled. The server stores each robot's latest reported state and task queue.
+and guarded open-loop motor output, plus button, bumper, and range sampling.
+The server stores each robot's latest reported state and task queue.
 
 Zenoh with Protobuf is the only robot-to-server transport. The server bridge
 and simulator use a loopback-only router; remote Zero traffic reaches it
@@ -91,7 +91,9 @@ the router endpoint and defaults to `tcp/127.0.0.1:7447`.
 
 The opt-in range-to-LED director runs in the server process, consumes one
 robot's Zenoh bench snapshots, and publishes persisted LED targets through the
-server bridge. See [BUS.md](BUS.md#range-to-led-director-experiment) for the
+server bridge. The authenticated dashboard can start or stop it and select
+supported robot tasks; the director owns the selected robot's LEDs until
+stopped. See [BUS.md](BUS.md#range-to-led-director-experiment) for the
 mapping, freshness handling, and measurement limits.
 
 The Zero agent in `host/src/redbot_swarm/agent.py` uses Zenoh for state,
@@ -170,7 +172,7 @@ flowchart TB
     end
 
     subgraph PICO["Pico 2 / 2 W bench firmware"]
-        uart_rx["UART1 RX<br/>binary LED command"]
+        uart_rx["UART1 RX<br/>binary LED and wheel commands"]
         snapshot["50 Hz snapshots"]
         leds["Four LEDs"]
         range_sensor["HC-SR04<br/>GP20 TRIG / GP21 ECHO"]
@@ -208,8 +210,8 @@ validated by the helper in `host/src/redbot_swarm/remote/keys.py`.
 
 This velocity command is a motion-level interface, distinct from the server's
 generic task envelope. The MVP persists task type and parameters and tracks
-queued, accepted, running, completed, and failed states. Hardware-supported
-task types and their parameter schemas still need to be defined.
+queued, accepted, running, completed, failed, and cancelled states. The
+supported forward task and its parameter bounds are in [MOTION_TASKS.md](MOTION_TASKS.md).
 
 The dashboard stores each robot's desired LED levels through
 `PUT /api/robots/{robot_id}/leds`; the server publishes the target on
@@ -219,12 +221,12 @@ Robot state and capabilities travel only on the bus.
 
 The current inter-board link is 3.3 V binary UART: the Zero uses
 `/dev/serial0`, and the Pico uses UART1 on GP8 (TX) and GP9 (RX), at 460800
-baud, 8N1. The Zero sends binary LED commands and receives COBS/CRC16-framed
+baud, 8N1. The Zero sends binary LED and wheel commands and receives COBS/CRC16-framed
 telemetry, including a 50 Hz sensor snapshot. Snapshots carry a boot ID,
 wrapping sequence index, uptime, button and bumper inputs, and the most recent
 10 Hz range result with its age. Button, bumper, and range data older than one
-second are reported as unknown. The bench firmware leaves motor outputs
-disabled; the agent has no wheel-target command path.
+second are reported as unknown. The bench firmware applies an obstacle guard
+and watchdog to wheel targets.
 
 ### Interface catalogue
 
@@ -234,7 +236,7 @@ disabled; the agent has no wheel-target command path.
 | Browser | `POST /api/robots/{id}/tasks` | Queue a task | Implemented with a generic task type and parameters |
 | Browser | `PUT /api/robots/{id}/leds` | Set desired brightness for four Pico LEDs | Implemented; saves and publishes the target over Zenoh |
 | Zero agent | `swarm/robot/{id}/state`, `swarm/robot/{id}/info` | Heartbeat, health, capabilities, and software versions | Protobuf over Zenoh; state includes button, bumpers, range, and health from Pico task telemetry; motion remains `unknown` |
-| Zero agent | `swarm/robot/{id}/task/next`, `swarm/robot/{id}/task/status` | Claim and acknowledge tasks | Zenoh queryables; accepted tasks are retained locally and not executed |
+| Zero agent | `swarm/robot/{id}/task/next`, `swarm/robot/{id}/task/status` | Claim and acknowledge tasks | Zenoh queryables; executes the opt-in forward task and retains local state |
 | Zero agent | `swarm/robot/{id}/cmd/leds` | Receive desired LED levels | Zenoh query/subscription; binary LED frame sent to Pico |
 | Pico → Zero | Binary `TEL_SNAPSHOT` on UART1 | Sensor snapshot stream | COBS/CRC16, 460800 8N1; 50 Hz snapshots, 10 Hz range sampling |
 | Pico → Zero | Binary `TEL_INFO_ACK` and `TEL_HEALTH` on UART1 | Firmware version and task health | 1 Hz each; see [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md#32-message-catalogue) |
