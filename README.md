@@ -56,6 +56,10 @@ only UART mode; the separate bench firmware keeps motor outputs disabled and
 range sampling at 10 Hz. See [BUS.md](docs/BUS.md) for deployment, security,
 hardware acceptance, and rollback procedures.
 
+To opt into a Zenoh-only range-to-LED director for one robot, start the server
+with `--director-robot robot-01`. See the [experiment guide](docs/BUS.md#range-to-led-director-experiment)
+for its brightness mapping, stale behavior, and latency measurement limits.
+
 ## Develop
 
 The [CI workflow](.github/workflows/ci.yml) runs the host, server, and firmware

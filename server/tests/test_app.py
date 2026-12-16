@@ -20,7 +20,12 @@ class ServerApiTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         self.database_path = Path(self.temp_dir.name) / "server.sqlite3"
-        self.bus_factory = Mock(side_effect=lambda store, endpoint: Mock())
+        def make_bus(store, endpoint):
+            bus = Mock()
+            bus.set_led_levels.side_effect = store.set_led_levels
+            return bus
+
+        self.bus_factory = Mock(side_effect=make_bus)
         self.bus_patch = patch(
             "redbot_swarm_server.app.ServerBus",
             self.bus_factory,
@@ -61,6 +66,20 @@ class ServerApiTests(unittest.TestCase):
             self.client.app.state.store,
             "tcp/127.0.0.1:7447",
         )
+
+    def test_director_is_opt_in_and_stopped_with_server(self) -> None:
+        with patch("redbot_swarm_server.app.RangeLedDirector") as factory:
+            with TestClient(create_app(
+                self.database_path, director_robot_id="robot-01"
+            )) as client:
+                factory.assert_called_once_with(
+                    "robot-01", "tcp/127.0.0.1:7447",
+                    client.app.state.bus.set_led_levels,
+                )
+            factory.return_value.close.assert_called_once()
+
+        with self.assertRaises(ValueError):
+            create_app(self.database_path, director_robot_id="invalid robot")
 
     def test_websocket_authenticates_and_streams_robot_changes(self) -> None:
         client = self.make_client(self.database_path, auth_token="test-token")

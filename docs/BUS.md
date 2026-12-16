@@ -295,6 +295,43 @@ outputs.
 7. Verify button/buzzer behavior, range freshness, agent/tunnel logs, and a
    reboot recovery. Do not energize motors using this bench image.
 
+## Range-to-LED director experiment
+
+The optional director runs inside the Fleet Server and subscribes directly to
+one robot's `swarm/robot/{id}/telemetry/bench` stream. Start the server with
+`--director-robot robot-01`, or set `REDBOT_DIRECTOR_ROBOT_ID` before starting
+it. Omit both to leave the director disabled. Use a robot with a working
+front range sensor and LEDs; keep the bench controller's motors unpowered.
+
+Each new valid HC-SR04 result sets all four LEDs to the same brightness:
+20 mm or closer maps to 255, 2000 mm or farther maps to 0, and intermediate
+distances are linearly interpolated. The director ignores repeated and
+out-of-order snapshots. Invalid or missing range data turns the LEDs off; a
+valid reading expires one second after its reported age, checked every 100 ms.
+This freshness estimate does not include network transit time. The director
+also requests off at startup while waiting for data and on orderly shutdown.
+After a crash or network interruption, delivery of an off command cannot be
+guaranteed: LEDs retain their last received level. These LEDs are not safety
+indicators.
+
+LED targets are saved in the server's existing store and published over Zenoh,
+so the agent's recovery query sees the same target. Failed saves or publications
+are logged and retried; an expired target is replaced by off. Dashboard LED
+changes and the director share this target: the latest write wins, and the next
+new range result can overwrite a manual setting. There is no ownership or
+priority mechanism yet.
+
+For each new valid range result, the server prints the robot ID, snapshot
+index, range, brightness, `range_age_at_snapshot_ms`, and
+`receive_to_publish_ms`. The latter measures elapsed time on the server from
+callback receipt until the Zenoh publish call returns, including persistence;
+it is not a delivery or LED acknowledgement. Snapshot age is measured on the
+Pico at snapshot creation, not on server receipt. Neither value measures
+network transit, UART application, or sensor-to-light latency. Use synchronized
+instrumentation or an external optical measurement for end-to-end latency.
+Snapshots arrive at 50 Hz but repeat the latest approximately 10 Hz range
+result; the director acts once per distinct result.
+
 ## Rollback
 
 There is no setting that switches the agent back to HTTP/ASCII or disables

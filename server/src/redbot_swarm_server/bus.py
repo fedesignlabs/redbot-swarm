@@ -45,6 +45,7 @@ class ServerBus:
     def __init__(self, store: ServerStore, endpoint: str) -> None:
         self.store = store
         self._callback_lock = Lock()
+        self._led_lock = Lock()
         self._closed = False
         self._session = open_bus(endpoint)
         try:
@@ -121,13 +122,14 @@ class ServerBus:
             key = robot_key(robot_id, "cmd/leds")
             if str(query.key_expr) != key:
                 raise ValueError("LED query must name one robot")
-            levels = self.store.get_led_levels(robot_id)
-            if levels is not None:
-                message = led_message(robot_id, LedLevels(**levels))
-                query.reply(
-                    key, message.SerializeToString(),
-                    encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
-                )
+            with self._led_lock:
+                levels = self.store.get_led_levels(robot_id)
+                if levels is not None:
+                    message = led_message(robot_id, LedLevels(**levels))
+                    query.reply(
+                        key, message.SerializeToString(),
+                        encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
+                    )
         except (ValueError, sqlite3.Error, zenoh.ZError):
             LOGGER.exception("Could not reply to LED bus query")
 
@@ -216,7 +218,10 @@ class ServerBus:
 
     def set_led_levels(self, robot_id: str, levels: dict[str, int]) -> None:
         message = led_message(robot_id, LedLevels(**levels))
-        self._session.put(
-            robot_key(robot_id, "cmd/leds"), message.SerializeToString(),
-            encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
-        )
+        key = robot_key(robot_id, "cmd/leds")
+        with self._led_lock:
+            self.store.set_led_levels(robot_id, levels)
+            self._session.put(
+                key, message.SerializeToString(),
+                encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
+            )

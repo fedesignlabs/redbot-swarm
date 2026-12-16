@@ -26,10 +26,24 @@ from redbot_swarm.robot_config import RobotConfig
 from redbot_swarm.telemetry_monitor import SnapshotMonitor
 from redbot_swarm.uart import PicoUartLink
 from redbot_swarm_server.bus import ServerBus, software_versions
+from redbot_swarm_server.director import RangeLedDirector
 from redbot_swarm_server.store import ServerStore
 
 
 class BusContractTests(unittest.TestCase):
+    def test_led_target_remains_saved_if_publication_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            store = ServerStore(Path(temp) / "leds.sqlite3")
+            bridge = ServerBus.__new__(ServerBus)
+            bridge.store = store
+            bridge._led_lock = threading.Lock()
+            bridge._session = Mock()
+            bridge._session.put.side_effect = zenoh.ZError("disconnected")
+            levels = {"left_a": 1, "left_b": 2, "right_a": 3, "right_b": 4}
+            with self.assertRaises(zenoh.ZError):
+                bridge.set_led_levels("robot-01", levels)
+            self.assertEqual(store.get_led_levels("robot-01"), levels)
+
     def test_software_versions_are_optional_and_validated(self) -> None:
         self.assertEqual(
             software_versions(RobotInfo(host_version="0.2.0", firmware_board="pico2_w")),
@@ -333,6 +347,40 @@ class ZenohIntegrationTests(unittest.TestCase):
         self.agent = AgentBus(RobotConfig("robot-01", ("leds",), self.endpoint))
         received.clear()
         self.eventually(poll, lambda: LedLevels(**target) in received)
+
+    def test_director_routes_snapshots_to_persisted_leds_and_expires(self) -> None:
+        director = RangeLedDirector(
+            "robot-01", self.endpoint, self.bridge.set_led_levels
+        )
+        self.addCleanup(director.close)
+        sequence = 0
+
+        def publish():
+            nonlocal sequence
+            sequence += 1
+            message = BenchSnapshot(
+                schema_version=SCHEMA_VERSION, robot_id="robot-01", boot_id=123,
+                snapshot_index=sequence, uptime_ms=sequence * 100,
+                range_status="ok", range_age_ms=0, range_mm=20,
+            )
+            self.agent._session.put(
+                robot_key("robot-01", "telemetry/bench"),
+                message.SerializeToString(),
+            )
+
+        bright = dict.fromkeys(("left_a", "left_b", "right_a", "right_b"), 255)
+        self.eventually(publish, lambda: self.store.get_led_levels("robot-01") == bright)
+        received = []
+
+        def poll():
+            levels = self.agent.poll_led_levels()
+            if levels is not None:
+                received.append(levels)
+
+        self.eventually(poll, lambda: LedLevels(**bright) in received)
+        dark = dict.fromkeys(bright, 0)
+        self.eventually(lambda: None, lambda: self.store.get_led_levels("robot-01") == dark)
+        self.eventually(poll, lambda: LedLevels(**dark) in received)
 
     def test_router_restart_recovers_state_publication(self) -> None:
         self.eventually(

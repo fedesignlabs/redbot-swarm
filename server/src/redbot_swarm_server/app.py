@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse
 from redbot_swarm.remote.keys import velocity_command_key
 
 from redbot_swarm_server.bus import ServerBus
+from redbot_swarm_server.director import RangeLedDirector
 from redbot_swarm_server.models import (
     LedLevels,
     LedLevelsResponse,
@@ -65,6 +66,7 @@ def create_app(
     stale_after_seconds: float = DEFAULT_STALE_AFTER_SECONDS,
     auth_token: str | None = None,
     zenoh_endpoint: str | None = None,
+    director_robot_id: str | None = None,
 ) -> FastAPI:
     if stale_after_seconds < 0:
         raise ValueError("stale_after_seconds must be zero or greater")
@@ -85,15 +87,27 @@ def create_app(
         or os.environ.get("REDBOT_ZENOH_ENDPOINT")
         or "tcp/127.0.0.1:7447"
     )
+    director_id = director_robot_id or os.environ.get("REDBOT_DIRECTOR_ROBOT_ID")
+    if director_id is not None:
+        velocity_command_key(director_id)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.bus = await asyncio.to_thread(ServerBus, store, endpoint)
+        director = None
         try:
+            if director_id is not None:
+                director = await asyncio.to_thread(
+                    RangeLedDirector, director_id, endpoint, app.state.bus.set_led_levels
+                )
             yield
         finally:
-            if app.state.bus is not None:
-                await asyncio.to_thread(app.state.bus.close)
+            try:
+                if director is not None:
+                    await asyncio.to_thread(director.close)
+            finally:
+                if app.state.bus is not None:
+                    await asyncio.to_thread(app.state.bus.close)
 
     app = FastAPI(
         title="RedBot Swarm Server MVP",
@@ -182,7 +196,7 @@ def create_app(
     )
     def set_led_levels(robot_id: str, levels: LedLevels) -> dict[str, Any]:
         _validate_robot_id(robot_id)
-        saved = store.set_led_levels(robot_id, levels.model_dump())
+        saved = levels.model_dump()
         import zenoh
 
         try:

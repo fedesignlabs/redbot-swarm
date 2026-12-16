@@ -23,6 +23,10 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path("server/data/redbot_server.sqlite3"),
     )
+    parser.add_argument(
+        "--director-robot",
+        help="enable the range-to-LED director for this robot ID",
+    )
     return parser
 
 
@@ -35,6 +39,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             "LAN binding requires REDBOT_SERVER_TOKEN with at least 32 characters"
         )
     os.environ["REDBOT_SERVER_DB"] = str(args.database)
+    if args.director_robot is not None:
+        from redbot_swarm.remote.keys import velocity_command_key
+
+        try:
+            velocity_command_key(args.director_robot)
+        except ValueError as exc:
+            parser.error(str(exc))
+        os.environ["REDBOT_DIRECTOR_ROBOT_ID"] = args.director_robot
 
     import uvicorn
 

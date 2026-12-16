@@ -89,6 +89,11 @@ Its `ServerBus` bridge is mandatory and communicates with the loopback-only
 Zenoh router. The simulator also uses Zenoh. `REDBOT_ZENOH_ENDPOINT` selects
 the router endpoint and defaults to `tcp/127.0.0.1:7447`.
 
+The opt-in range-to-LED director runs in the server process, consumes one
+robot's Zenoh bench snapshots, and publishes persisted LED targets through the
+server bridge. See [BUS.md](BUS.md#range-to-led-director-experiment) for the
+mapping, freshness handling, and measurement limits.
+
 The Zero agent in `host/src/redbot_swarm/agent.py` uses Zenoh for state,
 capability announcements, LED commands, and task polling/status. It persists
 the accepted task in local SQLite. The agent requires `REDBOT_ROBOT_CONFIG`
