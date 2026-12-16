@@ -44,9 +44,11 @@ add_subdirectory("${FREERTOS_PICO_PORT}" freertos)
 add_executable(redbot_pico2_bench_controller
     main.c
     ../src/bench_protocol.c
+    ../src/hbridge.c
     ../src/hcsr04.c
     ../src/mpu6050.c
     ../src/packet_protocol.c
+    ../src/watchdog.c
 )
 find_package(Git QUIET)
 set(REDBOT_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")

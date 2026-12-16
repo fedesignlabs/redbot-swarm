@@ -9,7 +9,11 @@
 #define REDBOT_BENCH_HEALTH_PAYLOAD_SIZE 40U
 
 enum {
+    REDBOT_BENCH_CMD_WHEEL_VEL = 0x02,
     REDBOT_BENCH_CMD_LEDS = 0x03,
+    REDBOT_BENCH_DRIVE_DISABLED = 0,
+    REDBOT_BENCH_DRIVE_OPEN_LOOP = 1,
+    REDBOT_BENCH_DRIVE_CLOSED_LOOP = 2,
     REDBOT_BENCH_TEL_INFO_ACK = 0x81,
     REDBOT_BENCH_TEL_IMU = 0x83,
     REDBOT_BENCH_TEL_SAFETY_IO = 0x84,
@@ -36,6 +40,7 @@ typedef struct {
     bool button;
     bool front;
     bool rear;
+    bool motor_paused;
     uint16_t button_count;
     uint8_t range_status;
     uint16_t range_mm;
@@ -71,6 +76,12 @@ redbot_bench_rx_result_t redbot_bench_receiver_feed(
     redbot_packet_t *packet
 );
 bool redbot_bench_read_leds(const redbot_packet_t *packet, uint8_t levels[4]);
+bool redbot_bench_read_wheel_targets(
+    const redbot_packet_t *packet,
+    float *left_rad_s,
+    float *right_rad_s,
+    uint8_t *control_mode
+);
 bool redbot_bench_imu_packet(
     const redbot_mpu6050_sample_t *sample,
     uint8_t sequence,

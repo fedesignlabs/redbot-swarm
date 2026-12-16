@@ -183,12 +183,12 @@ samples range at 10 Hz and the agent reports range, bumpers, and the persisted
 Zero-side button press count. The dashboard's Sensors column displays the
 latest reported values.
 
-The older [Pico 2 W controller project](firmware/pico2w_led_test/) and
-standalone `redbot-uart-test` remain available for isolated, explicitly
-supervised motor experiments. They use the legacy ASCII protocol and are not
-compatible with the Zero agent's required binary UART mode. Keep the wheels
-raised, verify a separate motor-disable path, and never run a standalone tool
-while the agent owns `/dev/serial0`.
+The [Pico 2 W controller project](firmware/pico2_controller/) supports
+open-loop L298N output through binary wheel-target packets; the Zero agent
+still does not send motor commands. Use `redbot-uart-test` only for isolated,
+explicitly supervised bench experiments. Keep motor power disconnected during
+initial bring-up, verify a separate motor-disable path before attaching
+motors, and never run a standalone tool while the agent owns `/dev/serial0`.
 
 The LED subsystem can be set independently from the Zero. This command lights
 only the left A LED at full brightness; omitted levels default to zero. The

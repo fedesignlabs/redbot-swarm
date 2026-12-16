@@ -126,8 +126,11 @@ feedback and task execution remain unimplemented.
 Supported task types and fields depend on the robot's eventual sensors and
 localization support.
 
-The required binary bench controller keeps motors disabled. It sends snapshots
-at 50 Hz and repeats the latest 10 Hz range result with its age. See
+The binary bench controller keeps motor outputs low at startup and after its
+800 ms watchdog expires; it supports explicitly requested open-loop bench
+wheel targets, while the Zero agent still does not send motion commands. It
+sends snapshots at 50 Hz and repeats the latest 10 Hz range result with its
+age. See
 [BUS.md](BUS.md) for deployment and acceptance.
 
 ### Software layers and processes
@@ -178,7 +181,7 @@ flowchart TB
 The host package requires Zenoh, Protobuf, and PySerial; the optional `pi`
 extra adds GPIO Zero and lgpio for the buzzer. `redbot-agent` is the sole owner
 of `/dev/serial0`, forwards sensor state over Zenoh, and sends LED levels to
-the Pico. `redbot-uart-test` is an isolated legacy ASCII motor diagnostic;
+the Pico. `redbot-uart-test` is an isolated binary motor diagnostic;
 `redbot-led-test` can communicate with either firmware when explicitly given
 the matching UART protocol. Stop the agent before running either tool. The
 agent and supervised SSH tunnel run under Raspberry Pi `systemd`; the PC server
@@ -285,12 +288,12 @@ right_rad_s = (v + w * b / 2) / r
 
 Geometry is configuration, not assumed hardware truth. The implementation is
 in `host/src/redbot_swarm/motion/kinematics.py`; the dry-run command and the
-standalone legacy UART motor test use it. The agent does not yet accept motion
-commands; this formula is for a future interface. The separate legacy ASCII
-controller maps wheel targets linearly to open-loop PWM, with 5 rad/s as the
-full-duty scale and saturation beyond it. That is a bench-test mapping, not
-calibrated speed control; replace it with encoder-based control when encoders
-are available.
+standalone UART motor diagnostic use it. The Zero agent does not yet accept
+motion commands, but the diagnostic can send wheel targets to the Pico's
+open-loop bench mode. The Pico maps wheel targets linearly to PWM, with
+5 rad/s as the full-duty scale and saturation beyond it. That is a bench-test
+mapping, not calibrated speed control; replace it with encoder-based control
+when encoders are available.
 
 ### Legacy open-loop motor controller
 

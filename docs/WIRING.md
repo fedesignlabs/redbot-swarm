@@ -80,13 +80,13 @@ GP8 and GP9 reserved for the Zero-to-Pico link.
 On the Zero W, enable the serial hardware and disable the serial login
 console; the host device is `/dev/serial0`. See the Raspberry Pi setup steps in
 the [README](../README.md). The configured `redbot-agent` owns this device
-when enabled, sending motor wheel-target frames and receiving the Pico's
-debounced button, bumper, and range telemetry. It mirrors the button state to
-the Zero-side buzzer. The standalone `redbot-uart-test` sends only motor
-targets, while `redbot-led-test` sends only LED levels. Only one process may
-own the UART at a time.
+when enabled, sending binary LED commands and receiving the Pico's debounced
+button, bumper, range, and IMU telemetry. It mirrors the button state to the
+Zero-side buzzer but does not yet send motor commands. The standalone
+`redbot-uart-test` sends binary motor targets, while `redbot-led-test` sends
+only LED levels. Only one process may own the UART at a time.
 
-The existing ASCII controller uses the following messages. The Zero sends
+The legacy ASCII controller uses the following messages. The Zero sends
 `W,<left_rad_s>,<right_rad_s>\n` frames for open-loop motor
 output and `L,<left_a>,<left_b>,<right_a>,<right_b>\n` frames for independent
 LED brightness (0-255). Valid W frames refresh the 800 ms motor watchdog;
@@ -219,6 +219,14 @@ The firmware uses PWM on ENA/ENB at 20 kHz and direction inputs IN1-IN4.
 Ensure ENA and ENB are pulled low while the Pico is resetting; add external
 pull-down resistors if the module does not provide them.
 
+The static FreeRTOS controller accepts binary `CMD_WHEEL_VEL` packets with two
+little-endian f32 wheel targets and an open-loop bench mode. It maps 5 rad/s to
+full PWM, saturates larger targets, and stops both channels when no valid
+wheel-target command arrives for 800 ms. Outputs start low; the
+`redbot-uart-test` diagnostic sends active targets and a final zero target.
+Keep motor power disconnected during initial controller checks. No motor is
+connected for this bring-up, so only firmware/build behavior can be verified.
+
 Join Pico ground and L298N logic/input ground as the signal reference. Power
 the motors from a separately sized motor supply connected to the L298N motor
 supply input; never power motors from Pico GPIO or the Pico 3.3 V rail. Check
@@ -259,8 +267,9 @@ independent disable path have been verified.
   shifter before GP21.
 - Cross UART TX/RX and connect the Zero and Pico grounds; do not connect their
   power rails through the UART wiring.
-- The current agent-compatible bench firmware leaves motor outputs disabled.
-  Keep motors disconnected or unpowered when using it.
+- The current agent-compatible bench firmware starts with motor outputs low,
+  but a valid open-loop wheel-target command activates ENA/ENB. Keep motor
+  power disconnected and motors unattached during this bring-up.
 - The older ASCII controller and standalone motor test are separate
   diagnostics, not the agent's UART protocol.
 - The agent owns `/dev/serial0`; do not run two serial clients at once.
@@ -269,8 +278,8 @@ independent disable path have been verified.
 - Tie grounds together only as required by the verified power and signal design.
 - Verify regulator voltage and polarity before connecting either computer.
 - Provide a hardware path to disable the motor driver independently of software.
-- Start with a low duty limit and confirm that a stale/lost command stops both
-  wheels.
+- Start with a low wheel target and confirm that a stale/lost command stops
+  both wheels before attaching motors.
 
 Once the exact motor and encoder parts are known, verify this proposed pin map
 and add encoder wiring rather than assuming a calibrated speed response.

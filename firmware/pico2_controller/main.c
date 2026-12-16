@@ -8,9 +8,11 @@
 #include "pico/stdlib.h"
 #include "pico/rand.h"
 #include "redbot/bench_protocol.h"
+#include "redbot/hbridge.h"
 #include "redbot/hcsr04.h"
 #include "redbot/mpu6050.h"
 #include "redbot/packet_protocol.h"
+#include "redbot/watchdog.h"
 #include "redbot_version.h"
 
 #include <stdbool.h>
@@ -42,11 +44,14 @@ enum {
     IMU_I2C_TIMEOUT_US = 3000,
     IMU_REPORT_INTERVAL_MS = 5000,
     STATUS_REPORT_INTERVAL_MS = 1000,
+    MOTOR_PWM_WRAP = 6249,
+    MOTOR_WATCHDOG_MS = 800,
     DEBUG_MESSAGE_SIZE = 128,
 };
 
 static const uint led_pins[] = {0, 2, 3, 4};
-static const uint motor_pins[] = {10, 11, 12, 13, 18, 19};
+static const uint motor_enable_pins[] = {10, 11};
+static const uint motor_direction_pins[] = {12, 13, 18, 19};
 static QueueHandle_t uart_rx_queue;
 static QueueHandle_t imu_report_queue;
 static TaskHandle_t task_handles[REDBOT_BENCH_TASK_COUNT];
@@ -73,6 +78,7 @@ typedef struct {
 } imu_report_t;
 
 static redbot_bench_sensors_t sensors = {
+    .motor_paused = true,
     .range_status = REDBOT_BENCH_RANGE_TIMEOUT,
 };
 
@@ -99,13 +105,36 @@ void vApplicationStackOverflowHook(TaskHandle_t task, char *name) {
     fail("FreeRTOS task stack overflow");
 }
 
-static void initialize_outputs(void) {
-    for (size_t i = 0; i < sizeof(motor_pins) / sizeof(motor_pins[0]); ++i) {
-        gpio_init(motor_pins[i]);
-        gpio_put(motor_pins[i], false);
-        gpio_set_dir(motor_pins[i], GPIO_OUT);
+static void initialize_motor_outputs(void) {
+    for (size_t i = 0;
+         i < sizeof(motor_direction_pins) / sizeof(motor_direction_pins[0]);
+         ++i) {
+        gpio_init(motor_direction_pins[i]);
+        gpio_put(motor_direction_pins[i], false);
+        gpio_set_dir(motor_direction_pins[i], GPIO_OUT);
+    }
+    for (size_t i = 0;
+         i < sizeof(motor_enable_pins) / sizeof(motor_enable_pins[0]); ++i) {
+        gpio_init(motor_enable_pins[i]);
+        gpio_put(motor_enable_pins[i], false);
+        gpio_set_dir(motor_enable_pins[i], GPIO_OUT);
     }
 
+    pwm_config motor_config = pwm_get_default_config();
+    pwm_config_set_wrap(&motor_config, MOTOR_PWM_WRAP);
+    pwm_config_set_clkdiv(&motor_config, 1.0f);
+    const uint motor_slice = pwm_gpio_to_slice_num(motor_enable_pins[0]);
+    pwm_init(motor_slice, &motor_config, false);
+    for (size_t i = 0;
+         i < sizeof(motor_enable_pins) / sizeof(motor_enable_pins[0]); ++i) {
+        gpio_set_function(motor_enable_pins[i], GPIO_FUNC_PWM);
+        pwm_set_gpio_level(motor_enable_pins[i], 0);
+    }
+    pwm_set_enabled(motor_slice, true);
+}
+
+static void initialize_outputs(void) {
+    initialize_motor_outputs();
     bool initialized[NUM_PWM_SLICES] = {false};
     for (size_t i = 0; i < sizeof(led_pins) / sizeof(led_pins[0]); ++i) {
         const uint gpio = led_pins[i];
@@ -125,6 +154,68 @@ static void initialize_outputs(void) {
             pwm_set_enabled(slice, true);
         }
     }
+}
+
+static void set_motor_paused(bool paused) {
+    taskENTER_CRITICAL();
+    sensors.motor_paused = paused;
+    taskEXIT_CRITICAL();
+}
+
+static void stop_motor_outputs(void) {
+    for (size_t i = 0;
+         i < sizeof(motor_enable_pins) / sizeof(motor_enable_pins[0]); ++i) {
+        pwm_set_gpio_level(motor_enable_pins[i], 0);
+    }
+    for (size_t i = 0;
+         i < sizeof(motor_direction_pins) / sizeof(motor_direction_pins[0]);
+         ++i) {
+        gpio_put(motor_direction_pins[i], false);
+    }
+    set_motor_paused(true);
+}
+
+static void set_motor_channel(
+    uint enable_pin,
+    uint input_a_pin,
+    uint input_b_pin,
+    const redbot_hbridge_output_t *output
+) {
+    pwm_set_gpio_level(enable_pin, 0);
+    gpio_put(input_a_pin, output->input_a);
+    gpio_put(input_b_pin, output->input_b);
+    const uint16_t level = (uint16_t)(
+        output->pwm_duty * (float)MOTOR_PWM_WRAP + 0.5f
+    );
+    pwm_set_gpio_level(enable_pin, level);
+}
+
+static bool apply_wheel_targets(float left_rad_s, float right_rad_s) {
+    float left_command;
+    float right_command;
+    redbot_hbridge_output_t left_output;
+    redbot_hbridge_output_t right_output;
+    if (!redbot_hbridge_normalize_wheel_target(
+            left_rad_s, 5.0f, &left_command) ||
+        !redbot_hbridge_normalize_wheel_target(
+            right_rad_s, 5.0f, &right_command) ||
+        !redbot_hbridge_map_command(left_command, &left_output) ||
+        !redbot_hbridge_map_command(right_command, &right_output)) {
+        return false;
+    }
+
+    set_motor_channel(
+        motor_enable_pins[0], motor_direction_pins[0],
+        motor_direction_pins[1], &left_output
+    );
+    set_motor_channel(
+        motor_enable_pins[1], motor_direction_pins[2],
+        motor_direction_pins[3], &right_output
+    );
+    set_motor_paused(
+        left_output.pwm_duty == 0.0f && right_output.pwm_duty == 0.0f
+    );
+    return true;
 }
 
 static void uart_rx_irq(void) {
@@ -222,6 +313,11 @@ static void uart_task(void *argument) {
     (void)argument;
     redbot_bench_receiver_t receiver = {0};
     redbot_bench_health_t health = {0};
+    redbot_watchdog_t motor_watchdog;
+    if (!redbot_watchdog_init(&motor_watchdog, MOTOR_WATCHDOG_MS)) {
+        fail("Could not initialize motor watchdog");
+    }
+    bool motor_outputs_stopped = true;
     bool led_host_control = false;
     uint8_t sequence = 0;
     char imu_debug_message[DEBUG_MESSAGE_SIZE + 2U] = {0};
@@ -298,7 +394,38 @@ static void uart_task(void *argument) {
                 ++health.rx_invalid_frames;
                 uart_puts(uart0, "Invalid or overlong UART packet\r\n");
             } else if (result == REDBOT_BENCH_RX_PACKET) {
-                if (redbot_bench_read_leds(&packet, levels)) {
+                float left_rad_s;
+                float right_rad_s;
+                uint8_t control_mode;
+                if (redbot_bench_read_wheel_targets(
+                        &packet, &left_rad_s, &right_rad_s, &control_mode)) {
+                    if (control_mode == REDBOT_BENCH_DRIVE_DISABLED) {
+                        stop_motor_outputs();
+                        motor_outputs_stopped = true;
+                        if (!redbot_watchdog_refresh(
+                                &motor_watchdog,
+                                to_ms_since_boot(get_absolute_time()))) {
+                            fail("Could not refresh motor watchdog");
+                        }
+                    } else if (control_mode == REDBOT_BENCH_DRIVE_OPEN_LOOP) {
+                        if (!apply_wheel_targets(left_rad_s, right_rad_s)) {
+                            fail("Could not apply wheel targets");
+                        }
+                        motor_outputs_stopped =
+                            left_rad_s == 0.0f && right_rad_s == 0.0f;
+                        if (!redbot_watchdog_refresh(
+                                &motor_watchdog,
+                                to_ms_since_boot(get_absolute_time()))) {
+                            fail("Could not refresh motor watchdog");
+                        }
+                    } else {
+                        ++health.rx_unsupported;
+                        uart_puts(
+                            uart0,
+                            "Closed-loop motor command is not supported\r\n"
+                        );
+                    }
+                } else if (redbot_bench_read_leds(&packet, levels)) {
                     for (size_t i = 0; i < 4U; ++i) {
                         pwm_set_gpio_level(led_pins[i], levels[i]);
                     }
@@ -310,6 +437,16 @@ static void uart_task(void *argument) {
             }
         }
         const TickType_t now = xTaskGetTickCount();
+        bool motor_expired;
+        if (!redbot_watchdog_expired(
+                &motor_watchdog, to_ms_since_boot(get_absolute_time()),
+                &motor_expired)) {
+            fail("Could not check motor watchdog");
+        }
+        if (motor_expired && !motor_outputs_stopped) {
+            stop_motor_outputs();
+            motor_outputs_stopped = true;
+        }
         const uint32_t demo_duration_ms =
             (demo_step == 0U || demo_step == 7U) ? 1000U : 1800U;
         if (!led_host_control &&
@@ -542,7 +679,7 @@ int main(void) {
     gpio_set_function(DEBUG_RX, UART_FUNCSEL_NUM(uart0, DEBUG_RX));
     uart_init(uart0, 115200);
     uart_puts(uart0, "RedBot static FreeRTOS controller " REDBOT_FIRMWARE_VERSION
-                     "; motors disabled\r\n");
+                     "; motor outputs default disabled\r\n");
     gpio_set_function(HOST_TX, UART_FUNCSEL_NUM(uart1, HOST_TX));
     gpio_set_function(HOST_RX, UART_FUNCSEL_NUM(uart1, HOST_RX));
     uart_init(uart1, 460800);
