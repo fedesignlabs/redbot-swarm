@@ -110,7 +110,8 @@ class ServerStore:
 
                 CREATE TABLE IF NOT EXISTS robot_info (
                     robot_id TEXT PRIMARY KEY,
-                    capabilities_json TEXT NOT NULL
+                    capabilities_json TEXT NOT NULL,
+                    software_json TEXT NOT NULL DEFAULT '{}'
                 );
 
                 CREATE INDEX IF NOT EXISTS tasks_by_robot_created
@@ -119,22 +120,38 @@ class ServerStore:
                     ON tasks(robot_id, status, created_at);
                 """
             )
+            columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(robot_info)")
+            }
+            if "software_json" not in columns:
+                connection.execute(
+                    "ALTER TABLE robot_info ADD COLUMN "
+                    "software_json TEXT NOT NULL DEFAULT '{}'"
+                )
 
-    def set_robot_info(self, robot_id: str, capabilities: list[str]) -> None:
+    def set_robot_info(
+        self, robot_id: str, capabilities: list[str], software: dict[str, str]
+    ) -> None:
         with self._connection() as connection:
             connection.execute(
                 """
-                INSERT INTO robot_info (robot_id, capabilities_json) VALUES (?, ?)
+                INSERT INTO robot_info (robot_id, capabilities_json, software_json)
+                VALUES (?, ?, ?)
                 ON CONFLICT(robot_id) DO UPDATE SET
-                    capabilities_json = excluded.capabilities_json
+                    capabilities_json = excluded.capabilities_json,
+                    software_json = excluded.software_json
                 """,
-                (robot_id, _encode_json(capabilities)),
+                (robot_id, _encode_json(capabilities), _encode_json(software)),
             )
 
     def get_robot_info(self, robot_id: str) -> dict[str, Any] | None:
         with self._connection() as connection:
             row = connection.execute(
-                "SELECT capabilities_json FROM robot_info WHERE robot_id = ?",
+                """
+                SELECT capabilities_json, software_json FROM robot_info
+                WHERE robot_id = ?
+                """,
                 (robot_id,),
             ).fetchone()
         if row is None:
@@ -142,6 +159,7 @@ class ServerStore:
         return {
             "robot_id": robot_id,
             "capabilities": _decode_json(row["capabilities_json"]),
+            "software": _decode_json(row["software_json"]),
         }
 
     def report_state(self, robot_id: str, report: dict[str, Any]) -> str:
@@ -232,7 +250,11 @@ class ServerStore:
         now = utc_now()
         with self._connection() as connection:
             robot_rows = connection.execute(
-                "SELECT * FROM robots ORDER BY robot_id"
+                """
+                SELECT robots.*, robot_info.software_json FROM robots
+                LEFT JOIN robot_info ON robot_info.robot_id = robots.robot_id
+                ORDER BY robots.robot_id
+                """
             ).fetchall()
 
             robots = []
@@ -263,6 +285,11 @@ class ServerStore:
                         "motion": _decode_json(row["motion_json"]),
                         "health": _decode_json(row["health_json"]),
                         "sensors": _decode_json(row["sensors_json"]),
+                        "software": (
+                            _decode_json(row["software_json"])
+                            if row["software_json"] is not None
+                            else {}
+                        ),
                         "active_task_id": row["active_task_id"],
                         "latest_task": (
                             _task_from_row(latest_task_row)

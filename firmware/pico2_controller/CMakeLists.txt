@@ -48,7 +48,21 @@ add_executable(redbot_pico2_bench_controller
     ../src/mpu6050.c
     ../src/packet_protocol.c
 )
-target_include_directories(redbot_pico2_bench_controller PRIVATE ../include)
+find_package(Git QUIET)
+set(REDBOT_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+add_custom_target(redbot_firmware_version
+    COMMAND "${CMAKE_COMMAND}"
+        "-DSOURCE_DIR=${CMAKE_CURRENT_LIST_DIR}"
+        "-DOUTPUT=${REDBOT_GENERATED_DIR}/redbot_version.h"
+        "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
+        -P "${CMAKE_CURRENT_LIST_DIR}/cmake/redbot_version.cmake"
+    BYPRODUCTS "${REDBOT_GENERATED_DIR}/redbot_version.h"
+    VERBATIM
+)
+add_dependencies(redbot_pico2_bench_controller redbot_firmware_version)
+target_include_directories(redbot_pico2_bench_controller PRIVATE
+    ../include "${REDBOT_GENERATED_DIR}"
+)
 target_link_libraries(redbot_pico2_bench_controller PRIVATE
     pico_stdlib pico_rand hardware_i2c hardware_irq hardware_pwm hardware_uart FreeRTOS-Kernel-Heap4
 )

@@ -96,8 +96,11 @@ and a binary UART device; there is no HTTP transport, bearer token, UART-mode
 selector, or telemetry opt-in. The 460800-baud link publishes Pico snapshots
 at 50 Hz while range measurements remain 10 Hz. The agent reports the
 button, bumper, and front-range state, and drives the Zero GPIO17 buzzer from
-the Pico button. Motor outputs remain disabled and task execution is not
-implemented, so motion and health remain `unknown`.
+the Pico button. It derives robot health from the Pico's once-per-second
+FreeRTOS task-health report and both ends' UART error counters, and announces
+the Zero host, Pico firmware, and Pico board versions in `RobotInfo`. Motor
+outputs remain disabled and task execution is not implemented, so motion
+remains `unknown`.
 
 The deployed Zero runs `redbot-agent.service` alongside the supervised
 `redbot-zenoh-tunnel@<user>.service`. The tunnel uses a dedicated forwarding
@@ -218,11 +221,12 @@ disabled; the agent has no wheel-target command path.
 | Browser | `GET /`, `GET /api/robots`, `GET /api/robots/live` | Dashboard snapshots | Implemented; HTTP/WebSocket auth uses the server bearer token when configured |
 | Browser | `POST /api/robots/{id}/tasks` | Queue a task | Implemented with a generic task type and parameters |
 | Browser | `PUT /api/robots/{id}/leds` | Set desired brightness for four Pico LEDs | Implemented; saves and publishes the target over Zenoh |
-| Zero agent | `swarm/robot/{id}/state`, `swarm/robot/{id}/info` | Heartbeat and capabilities | Protobuf over Zenoh; state includes button, bumpers, and range; motion/health remain `unknown` |
+| Zero agent | `swarm/robot/{id}/state`, `swarm/robot/{id}/info` | Heartbeat, health, capabilities, and software versions | Protobuf over Zenoh; state includes button, bumpers, range, and health from Pico task telemetry; motion remains `unknown` |
 | Zero agent | `swarm/robot/{id}/task/next`, `swarm/robot/{id}/task/status` | Claim and acknowledge tasks | Zenoh queryables; accepted tasks are retained locally and not executed |
 | Zero agent | `swarm/robot/{id}/cmd/leds` | Receive desired LED levels | Zenoh query/subscription; binary LED frame sent to Pico |
 | Pico → Zero | Binary `TEL_SNAPSHOT` on UART1 | Sensor snapshot stream | COBS/CRC16, 460800 8N1; 50 Hz snapshots, 10 Hz range sampling |
-| Admin | `GET /healthz` | Liveness check | Bearer-protected when a token is configured |
+| Pico → Zero | Binary `TEL_INFO_ACK` and `TEL_HEALTH` on UART1 | Firmware version and task health | 1 Hz each; see [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md#32-message-catalogue) |
+| Admin | `GET /healthz` | Liveness check and server version | Bearer-protected when a token is configured |
 
 LAN HTTP requests use `Authorization: Bearer <token>` for dashboard/admin
 access. The Zero does not receive or use this credential. Device-facing HTTP

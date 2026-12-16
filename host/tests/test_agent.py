@@ -9,7 +9,7 @@ import types
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from redbot_swarm.agent import (
     AgentStateStore,
@@ -25,7 +25,9 @@ from redbot_swarm.uart import (
     TEL_SAFETY_IO,
     TEL_SNAPSHOT,
     BenchSnapshot,
+    FirmwareInfo,
     ImuSample,
+    PicoHealth,
     PicoUartLink,
 )
 
@@ -34,12 +36,20 @@ class FakePicoUartLink:
     def __init__(self, frames: list[str] | None = None) -> None:
         self.frames = frames or []
         self.sent_led_levels: list[LedLevels] = []
+        self.invalid_frames = 0
+        self.decode_errors = 0
 
     def set_snapshot_handler(self, handler) -> None:
         self.snapshot_handler = handler
 
     def set_imu_handler(self, handler) -> None:
         self.imu_handler = handler
+
+    def set_info_handler(self, handler) -> None:
+        self.info_handler = handler
+
+    def set_health_handler(self, handler) -> None:
+        self.health_handler = handler
 
     def read_frames(self) -> list[str]:
         frames, self.frames = self.frames, []
@@ -154,6 +164,101 @@ class ZeroAgentTests(unittest.TestCase):
             agent._report_state()
         self.assertEqual(
             bus.report_state.call_args.args[0]["sensors"]["imu"], {"status": "unknown"}
+        )
+
+    def test_health_reports_pico_task_heap_link_and_staleness(self) -> None:
+        bus = Mock()
+        uart = FakePicoUartLink()
+        agent = self.make_agent(bus=bus, uart=uart)
+
+        def report(now: float) -> dict:
+            with patch("redbot_swarm.agent.time.monotonic", return_value=now):
+                agent._report_state()
+            return bus.report_state.call_args.args[0]["health"]
+
+        def receive(now: float, **changes) -> None:
+            fields = {
+                "uptime_ms": 5000, "free_heap_bytes": 20000,
+                "min_free_heap_bytes": 18000, "rx_invalid_frames": 1,
+                "rx_overflows": 0, "rx_unsupported": 0,
+                "stack_free_words": (300, 150, 180, 260),
+                "task_age_ms": (1, 10, 95, 4999),
+            }
+            fields.update(changes)
+            with patch("redbot_swarm.agent.time.monotonic", return_value=now):
+                uart.health_handler(PicoHealth(**fields))
+
+        self.assertEqual(report(100.0), {
+            "status": "unknown",
+            "reasons": ["Pico health telemetry not received"],
+            "host": {"uart_invalid_frames": 0, "uart_decode_errors": 0},
+        })
+        # Errors counted before the first report are a baseline, not recent.
+        receive(100.0)
+        health = report(100.5)
+        self.assertEqual((health["status"], health["reasons"]), ("ok", []))
+        self.assertEqual(health["pico"]["uptime_s"], 5.0)
+        self.assertEqual(
+            health["pico"]["tasks"]["imu"], {"stack_free_words": 260, "age_ms": 4999}
+        )
+
+        uart.decode_errors = 1
+        receive(101.0, min_free_heap_bytes=1000,
+                stack_free_words=(300, 150, 10, 260),
+                task_age_ms=(1, 10, 95, 13000))
+        health = report(101.5)
+        self.assertEqual(health["status"], "degraded")
+        self.assertEqual(health["reasons"], [
+            "Pico range task stack low (10 words free)",
+            "Pico imu task late (13000 ms)",
+            "Pico heap low (1000 bytes minimum free)",
+            "UART link errors in the last 10 s",
+        ])
+        self.assertEqual(health["host"]["uart_decode_errors"], 1)
+
+        receive(111.5)
+        self.assertEqual(report(111.6)["status"], "ok")
+        receive(112.0, rx_overflows=1)
+        self.assertEqual(
+            report(112.5)["reasons"], ["UART link errors in the last 10 s"]
+        )
+        health = report(115.1)
+        self.assertEqual(
+            (health["status"], health["reasons"]),
+            ("unknown", ["Pico health telemetry stale"]),
+        )
+        self.assertNotIn("pico", health)
+
+    def test_firmware_info_is_forwarded_once_and_cleared_on_pico_reboot(self) -> None:
+        bus = Mock()
+        uart = FakePicoUartLink()
+        agent = self.make_agent(bus=bus, uart=uart)
+        info = FirmwareInfo(1, "pico2_w", "v0.2.0")
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
+            uart.snapshot_handler(BenchSnapshot(
+                7, 1, 20, False, False, False, 0, 0, "timeout", None,
+            ))
+            uart.info_handler(info)
+            uart.info_handler(info)
+            uart.health_handler(PicoHealth(
+                5000, 20000, 18000, 0, 0, 0, (300, 150, 180, 260), (1, 10, 95, 4999),
+            ))
+            uart.snapshot_handler(BenchSnapshot(
+                7, 2, 40, False, False, False, 0, 0, "timeout", None,
+            ))
+            self.assertEqual(
+                bus.set_firmware_info.call_args_list, [call("v0.2.0", "pico2_w")]
+            )
+            uart.snapshot_handler(BenchSnapshot(
+                8, 1, 20, False, False, False, 0, 0, "timeout", None,
+            ))
+            agent._report_state()
+        self.assertEqual(
+            bus.set_firmware_info.call_args_list,
+            [call("v0.2.0", "pico2_w"), call("", "")],
+        )
+        self.assertEqual(
+            bus.report_state.call_args.args[0]["health"]["status"], "unknown"
         )
 
     def test_safety_and_range_packets_do_not_override_snapshot_state(self) -> None:

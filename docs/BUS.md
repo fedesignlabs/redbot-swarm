@@ -12,6 +12,9 @@ This is the only agent UART mode and the only telemetry rate configuration.
 The FreeRTOS image also sends GY-521 IMU samples or sensor errors every five
 seconds; the agent includes scaled readings in robot state and the dashboard
 shows sensor-axis values and approximate tilt. See [wiring](WIRING.md#gy-521-mpu-6050-imu).
+Once per second it sends its firmware version and FreeRTOS task health; the
+agent publishes the versions in `RobotInfo` and derives the robot's `health`
+from that report and the UART error counters.
 The image keeps motor outputs disabled; no motor commands are accepted.
 
 The remote path is a systemd-supervised SSH local forward to a loopback-only
@@ -253,15 +256,19 @@ cmake --build firmware\build\pico2w-bench --parallel
 
 There is no `REDBOT_HIGH_RATE_TELEMETRY` CMake option: snapshots are always
 emitted at 50 Hz, while range sampling remains 10 Hz. Flash the matching
-firmware before starting the agent. **Keep motors disconnected or unpowered**;
-the bench controller does not enable motor outputs.
+firmware before starting the agent; an older agent logs and discards the
+firmware's version and health packets once per second. **Keep motors
+disconnected or unpowered**; the bench controller does not enable motor
+outputs.
 
 ## Acceptance on hardware
 
 1. Reboot the Zero without opening a manual SSH tunnel. Confirm both systemd
    services are active and the SSH tunnel listens only on `127.0.0.1:7447`.
 2. Verify the robot appears online in the dashboard and its configured
-   capabilities are present. Confirm HTTP robot state/task endpoints are not
+   capabilities are present. Confirm Health is OK and the Software line shows
+   the installed Zero host version, the flashed firmware's `git describe`
+   version, and the Pico board. Confirm HTTP robot state/task endpoints are not
    used; the Zero has neither `REDBOT_SERVER_URL` nor `REDBOT_AGENT_TOKEN`.
 3. Use the dashboard to set all four LED targets; verify the Pico LEDs and
    persisted target after restarting the agent.
@@ -282,6 +289,9 @@ the bench controller does not enable motor outputs.
    misses instead of treating them as accepted; record Zero CPU use alongside
    the throughput. A range timeout counts as a result. The gap counter includes
    missed scheduled slots and cannot distinguish UART loss from Zenoh loss.
+   Health must remain OK throughout; record any degraded reasons and the
+   Pico's minimum free heap and stack values from the dashboard's advanced
+   details.
 7. Verify button/buzzer behavior, range freshness, agent/tunnel logs, and a
    reboot recovery. Do not energize motors using this bench image.
 
@@ -304,8 +314,11 @@ poll and status as Zenoh queryables; it always replies to a task poll, with an
 absent task when the queue is empty, so silence means the server is
 unreachable. Task parameters travel as JSON text (`parameters_json`) so
 integers survive unchanged. Receivers check schema version, key/payload
-identity, and a 64 KiB payload bound. Capabilities and desired LED state
-persist on the server. State reports determine robot freshness.
+identity, and a 64 KiB payload bound. Capabilities, reported software
+versions, and desired LED state persist on the server. `RobotInfo` version
+fields are empty until reported, and the robot's `software` object in
+`GET /api/robots` omits unreported versions. `GET /healthz` returns the server
+package version. State reports determine robot freshness.
 
 Generated Python is checked in so runtime installations need no compiler.
 To regenerate with the pinned code generator (use Python 3.11):

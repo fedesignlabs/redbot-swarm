@@ -15,7 +15,15 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from redbot_swarm.buzzer import BuzzerError, GpioBuzzer
 from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
 from redbot_swarm.robot_config import RobotConfig
-from redbot_swarm.uart import BenchSnapshot, ImuSample, PicoUartLink, UARTError
+from redbot_swarm.uart import (
+    PICO_TASKS,
+    BenchSnapshot,
+    FirmwareInfo,
+    ImuSample,
+    PicoHealth,
+    PicoUartLink,
+    UARTError,
+)
 
 if TYPE_CHECKING:
     from redbot_swarm.bus import AgentBus
@@ -25,6 +33,12 @@ BUTTON_STATE_STALE_AFTER_SECONDS = 1.0
 BUMPER_STATE_STALE_AFTER_SECONDS = 1.0
 RANGE_STATE_STALE_AFTER_SECONDS = 1.0
 IMU_STATE_STALE_AFTER_SECONDS = 12.0
+HEALTH_STATE_STALE_AFTER_SECONDS = 3.0
+LINK_ERROR_WINDOW_SECONDS = 10.0
+MIN_FREE_STACK_WORDS = 32
+MIN_FREE_HEAP_BYTES = 2048
+# Each Pico task checks in once per loop; the IMU task loops every 5 s.
+PICO_TASK_LATE_AFTER_MS = {"uart": 250, "inputs": 250, "range": 1000, "imu": 12000}
 DEFAULT_BUZZER_GPIO = 17
 T = TypeVar("T")
 
@@ -226,8 +240,15 @@ class ZeroAgent:
         ) = state_store.load_button_state()
         uart_link.set_snapshot_handler(self._publish_snapshot)
         uart_link.set_imu_handler(self._receive_imu)
+        uart_link.set_info_handler(self._receive_info)
+        uart_link.set_health_handler(self._receive_health)
         self._imu_received_at: float | None = None
         self._imu_sample: ImuSample | None = None
+        self._firmware_info: FirmwareInfo | None = None
+        self._pico_health: PicoHealth | None = None
+        self._pico_health_received_at: float | None = None
+        self._link_error_counters: tuple[int, ...] | None = None
+        self._link_errors_at: float | None = None
         self._snapshot_boot_id: int | None = None
         self._button_state_received_at: float | None = None
         self._bumper_state_received_at: float | None = None
@@ -251,10 +272,17 @@ class ZeroAgent:
     def _publish_snapshot(self, snapshot: BenchSnapshot) -> None:
         self.bus.publish_snapshot(snapshot)
         now = time.monotonic()
+        firmware_cleared = False
         with self._sensor_lock:
             if self._snapshot_boot_id is not None and snapshot.boot_id != self._snapshot_boot_id:
                 self._imu_sample = None
                 self._imu_received_at = None
+                self._pico_health = None
+                self._pico_health_received_at = None
+                self._link_error_counters = None
+                self._link_errors_at = None
+                firmware_cleared = self._firmware_info is not None
+                self._firmware_info = None
             self._snapshot_boot_id = snapshot.boot_id
             if snapshot.button_pressed != self._persisted_button_pressed:
                 self._persisted_button_count = self.state_store.record_button_state(
@@ -272,6 +300,9 @@ class ZeroAgent:
             )
             self._range_status = snapshot.range_status
             self._range_distance_mm = snapshot.range_mm
+        if firmware_cleared:
+            # The reflashed image may not report a version; never show a stale one.
+            self.bus.set_firmware_info("", "")
         if self.buzzer is not None:
             self.buzzer.set_active(snapshot.button_pressed)
         self._last_snapshot_at = now
@@ -296,6 +327,94 @@ class ZeroAgent:
             self._imu_sample = sample
             self._imu_received_at = time.monotonic()
 
+    def _receive_info(self, info: FirmwareInfo) -> None:
+        with self._sensor_lock:
+            changed = info != self._firmware_info
+            self._firmware_info = info
+        if changed:
+            self.bus.set_firmware_info(info.version, info.board)
+
+    def _receive_health(self, health: PicoHealth) -> None:
+        now = time.monotonic()
+        counters = (
+            health.rx_invalid_frames,
+            health.rx_overflows,
+            health.rx_unsupported,
+            self.uart_link.invalid_frames,
+            self.uart_link.decode_errors,
+        )
+        with self._sensor_lock:
+            previous = self._link_error_counters
+            # The first report is the baseline, so frames cut short when the
+            # agent or Pico starts mid-stream do not count as recent errors.
+            if previous is not None and any(
+                current > earlier for current, earlier in zip(counters, previous)
+            ):
+                self._link_errors_at = now
+            self._link_error_counters = counters
+            self._pico_health = health
+            self._pico_health_received_at = now
+
+    def _health_report(
+        self,
+        now: float,
+        health: PicoHealth | None,
+        received_at: float | None,
+        link_errors_at: float | None,
+    ) -> dict[str, Any]:
+        host = {
+            "uart_invalid_frames": self.uart_link.invalid_frames,
+            "uart_decode_errors": self.uart_link.decode_errors,
+        }
+        if health is None or received_at is None:
+            return {
+                "status": "unknown",
+                "reasons": ["Pico health telemetry not received"],
+                "host": host,
+            }
+        if now - received_at > HEALTH_STATE_STALE_AFTER_SECONDS:
+            return {
+                "status": "unknown",
+                "reasons": ["Pico health telemetry stale"],
+                "host": host,
+            }
+
+        reasons = []
+        tasks = {}
+        for name, free_words, age_ms in zip(
+            PICO_TASKS, health.stack_free_words, health.task_age_ms
+        ):
+            tasks[name] = {"stack_free_words": free_words, "age_ms": age_ms}
+            if free_words < MIN_FREE_STACK_WORDS:
+                reasons.append(f"Pico {name} task stack low ({free_words} words free)")
+            if age_ms > PICO_TASK_LATE_AFTER_MS[name]:
+                reasons.append(f"Pico {name} task late ({age_ms} ms)")
+        if health.min_free_heap_bytes < MIN_FREE_HEAP_BYTES:
+            reasons.append(
+                f"Pico heap low ({health.min_free_heap_bytes} bytes minimum free)"
+            )
+        if (
+            link_errors_at is not None
+            and now - link_errors_at <= LINK_ERROR_WINDOW_SECONDS
+        ):
+            reasons.append(
+                f"UART link errors in the last {LINK_ERROR_WINDOW_SECONDS:g} s"
+            )
+        return {
+            "status": "degraded" if reasons else "ok",
+            "reasons": reasons,
+            "pico": {
+                "uptime_s": health.uptime_ms / 1000.0,
+                "free_heap_bytes": health.free_heap_bytes,
+                "min_free_heap_bytes": health.min_free_heap_bytes,
+                "tasks": tasks,
+                "uart_rx_invalid_frames": health.rx_invalid_frames,
+                "uart_rx_overflows": health.rx_overflows,
+                "uart_rx_unsupported": health.rx_unsupported,
+            },
+            "host": host,
+        }
+
     def _report_state(self, *, service_buzzer: bool = True) -> None:
         task_id = (
             self.active_task["task_id"]
@@ -315,6 +434,9 @@ class ZeroAgent:
             button_press_count = self._persisted_button_count
             imu_received_at = self._imu_received_at
             imu_sample = self._imu_sample
+            pico_health = self._pico_health
+            pico_health_received_at = self._pico_health_received_at
+            link_errors_at = self._link_errors_at
         if (
             button_pressed is None
             or button_received_at is None
@@ -378,7 +500,9 @@ class ZeroAgent:
         report = {
             "mode": "task_accepted" if task_id is not None else "idle",
             "motion": {"status": "unknown"},
-            "health": {"status": "unknown"},
+            "health": self._health_report(
+                now, pico_health, pico_health_received_at, link_errors_at
+            ),
             "sensors": sensors,
             "active_task_id": task_id,
         }

@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 import hmac
+from importlib.metadata import PackageNotFoundError, version
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,13 @@ from redbot_swarm_server.store import (
 
 DEFAULT_STALE_AFTER_SECONDS = 5.0
 _DASHBOARD_PATH = Path(__file__).parent / "static" / "index.html"
+
+
+def server_version() -> str:
+    try:
+        return version("redbot-swarm-server")
+    except PackageNotFoundError:
+        return "unknown"
 
 
 def _validate_robot_id(robot_id: str) -> None:
@@ -89,6 +97,7 @@ def create_app(
 
     app = FastAPI(
         title="RedBot Swarm Server MVP",
+        version=server_version(),
         docs_url=None if configured_token else "/docs",
         redoc_url=None if configured_token else "/redoc",
         openapi_url=None if configured_token else "/openapi.json",
@@ -104,7 +113,7 @@ def create_app(
 
     @app.get("/healthz", dependencies=[Depends(require_auth)])
     def health_check() -> dict[str, str]:
-        return {"status": "ok"}
+        return {"status": "ok", "version": app.version}
 
     @app.get(
         "/api/robots",

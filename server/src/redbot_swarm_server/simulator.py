@@ -113,7 +113,7 @@ class SimulatedRobot:
                     "task_progress": self.progress,
                     "linear_m_s": 0.05 if self.active_task is not None else 0.0,
                 },
-                "health": {"status": "nominal"},
+                "health": {"status": "ok", "reasons": []},
                 "sensors": {
                     "simulated": True,
                     "battery_percent": 82.0,
@@ -217,6 +217,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         from redbot_swarm.bus import AgentBus
 
         with AgentBus(config) as bus:
+            bus.set_firmware_info("simulated", "simulator")
             SimulatedRobot(
                 bus,
                 args.robot_id,

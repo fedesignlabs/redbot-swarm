@@ -189,13 +189,14 @@ experiment with **Zephyr** in the future, firmware is split into two layers:
 | `0x04` | `CMD_SERVO` | Zero → Pico | On change | `channel (u8)`, `pulse_us (u16)` |
 | `0x05` | `CFG_DRIVE` | Zero → Pico | On connect | PID gains (`kp, ki, kd`), `ticks_per_rev`, `undervoltage_mv`, `overcurrent_ma`, `watchdog_ms` |
 | `0x06` | `CMD_CLEAR_FAULT` | Zero → Pico | On demand | `fault_mask_to_clear (u16)` |
-| `0x81` | `TEL_INFO_ACK` | Pico → Zero | Boot / ack | Protocol version, firmware git hash, detected I2C devices bitmask, acked `seq` |
+| `0x81` | `TEL_INFO_ACK` | Pico → Zero | 1 Hz (current bench firmware) | `protocol_version (u8)`, `board (u8)`, `firmware_version (1–48 B ASCII)` |
 | `0x82` | `TEL_ODOM_RAW` | Pico → Zero | 50 Hz | `dt_us (u32)`, `left_ticks (i32)`, `right_ticks (i32)`, `left_rad_s (f32)`, `right_rad_s (f32)` |
 | `0x83` | `TEL_IMU` | Pico → Zero | 0.2 Hz | `status (u8)`, `accel_xyz_raw (3x i16)`, `gyro_xyz_raw (3x i16)` |
 | `0x84` | `TEL_SAFETY_IO` | Pico → Zero | 10 Hz + edge | `bumper_mask (u8)`, `button_pressed (u8)`, `button_count (u16)`, `motor_paused (u8)`, `fault_mask (u16)` |
 | `0x85` | `TEL_RANGE` | Pico → Zero | 10 Hz | `front_status (u8)`, `front_mm (u16)`, `aux_tof_mm (u16)` |
-| `0x86` | `TEL_POWER_DIAG` | Pico → Zero | 5 Hz | `bus_mv (u16)`, `current_ma (i16)`, `rx_crc_errors (u16)`, `rx_seq_drops (u16)` |
+| `0x86` | `TEL_POWER_DIAG` | Pico → Zero | 5 Hz | `bus_mv (u16)`, `current_ma (i16)`, `rx_seq_drops (u16)` |
 | `0x87` | `TEL_SNAPSHOT` | Pico → Zero | 50 Hz (required by the current bench firmware) | `uptime_ms (u32)`, `input_mask (u8)`, `front_status (u8)`, `front_mm (u16)`, `range_age_ms (u32)`, `boot_id (u64)`, `snapshot_index (u32)`, `button_count (u16)` |
+| `0x88` | `TEL_HEALTH` | Pico → Zero | 1 Hz | `uptime_ms`, `free_heap_bytes`, `min_free_heap_bytes`, `rx_invalid_frames`, `rx_overflows`, `rx_unsupported` (6x u32), `stack_free_words (4x u16)`, `task_age_ms (4x u16)` |
 
 `TEL_SNAPSHOT` is emitted by every static bench firmware build. Its input mask
 uses bits 0, 1, and 2 for the front bumper, rear bumper, and button.
@@ -208,9 +209,10 @@ random per-boot identifier. The snapshot index advances for every scheduled
 packet sequence; this sequence is independent of the existing safety/range
 packet sequence. The button count wraps at 16 bits.
 
-The static bench controller implements `CMD_LEDS`, `TEL_IMU`, `TEL_SAFETY_IO`,
-`TEL_RANGE`, and `TEL_SNAPSHOT`. For `TEL_SAFETY_IO`, bits 0 and 1 of
-`bumper_mask` indicate front and rear, `button_pressed` is 0 or 1,
+The static bench controller implements `CMD_LEDS`, `TEL_INFO_ACK`, `TEL_IMU`,
+`TEL_SAFETY_IO`, `TEL_RANGE`, `TEL_SNAPSHOT`, and `TEL_HEALTH`. For
+`TEL_SAFETY_IO`, bits 0 and 1 of `bumper_mask` indicate front and rear,
+`button_pressed` is 0 or 1,
 `button_count` is little-endian, `motor_paused` is always 1, and `fault_mask`
 is currently 0 because fault reporting is not implemented; it must not be
 interpreted as a health check. For `TEL_RANGE`, status 0 means valid
@@ -218,7 +220,8 @@ millimetres, 1 means timeout, and 2 means out of range; the unavailable
 auxiliary ToF field is `0xFFFF`. Safety and range packets are emitted at 10 Hz
 and on debounced button or bumper changes. The Zero agent uses this binary
 protocol to send LED commands and derives reported sensor state from
-snapshots and IMU packets; it validates the redundant safety and range packets without
+snapshots and IMU packets, and health and versions from info and health
+packets; it validates the redundant safety and range packets without
 applying them and does not support motor commands. Other catalogue entries
 describe future work.
 
@@ -230,6 +233,34 @@ uncalibrated and sampled every five seconds. The Zero reports the scaled
 values under `sensors.imu` in its normal robot state; missing IMU packets for
 more than 12 seconds produce `unknown`, and an error packet produces `error`.
 The dashboard's gravity-based sensor tilt is not a chassis pose or heading.
+
+`TEL_INFO_ACK` and `TEL_HEALTH` are sent once per second, in that order, on the
+safety/range packet sequence. `TEL_INFO_ACK` carries UART protocol version 1,
+the board (0 unknown, 1 Pico 2, 2 Pico 2 W), and the build's
+`git describe --tags --always --dirty` output (`unknown` without Git) as 1–48
+printable ASCII characters without spaces. The original design's detected I2C
+device bitmask and command acknowledgement are not implemented. The Zero
+rejects other protocol versions and publishes the firmware version and board
+in `RobotInfo`, alongside its own installed package version; a Pico reboot
+clears the firmware fields until the next info packet. `TEL_HEALTH` is a
+40-byte payload: six little-endian u32 values (uptime, current and
+minimum-ever free FreeRTOS heap bytes, and counts of invalid, overflowed, and
+unsupported received frames), then four u16 stack high-water marks in words
+and four u16 check-in ages in milliseconds. Each array covers the UART, input,
+range, and IMU tasks in that order; each task checks in once per loop, and
+ages saturate at 65535 ms. The invalid count includes frames cut short by an
+overflow and replaces the CRC error count planned for `TEL_POWER_DIAG`, which
+is not implemented.
+
+The Zero reports `health` as `unknown` until a health packet arrives and when
+none has arrived for 3 seconds. Otherwise it is `degraded`, with one reason per
+problem, if a task has fewer than 32 free stack words, a task has not checked in
+within its limit (UART and inputs 250 ms, range 1000 ms, IMU 12000 ms), the
+minimum-ever free heap is below 2048 bytes, or any Pico or Zero UART error
+counter increased within the last 10 seconds; otherwise it is `ok`. The Zero
+counts invalid frames and undecodable packets. The first health packet after an
+agent start or Pico reboot sets the counter baseline. Health does not cover
+snapshot sequence gaps, motor faults, or power.
 
 ---
 
@@ -412,7 +443,7 @@ plugging debug cables into every robot:
   robot is stationary/disarmed, `redbot-daemon` stops `CMD_WHEEL_VEL`, verifies
   the image SHA-256 digest, runs `openocd` (`linuxgpiod` SWD adapter) to flash
   and verify the Pico 2 / 2 W, releases `RUN`, and confirms the expected
-  `firmware_git_hash` in `TEL_INFO_ACK` before returning `GPIO23/24/25` to
+  `firmware_version` in `TEL_INFO_ACK` before returning `GPIO23/24/25` to
   high-Z.
 - **Host OTA updates:** Server-dispatched package/version rollouts update the
   Zero `host/` environment and C++ binaries cleanly via a minimal maintenance

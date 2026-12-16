@@ -23,6 +23,22 @@ from redbot_swarm_server.store import (
 
 LOGGER = logging.getLogger(__name__)
 MAX_ERROR_REPLY_CHARACTERS = 256
+MAX_SOFTWARE_VERSION_CHARACTERS = 64
+SOFTWARE_FIELDS = ("host_version", "firmware_version", "firmware_board")
+
+
+def software_versions(message: RobotInfo) -> dict[str, str]:
+    software = {}
+    for field in SOFTWARE_FIELDS:
+        value = getattr(message, field)
+        if not value:
+            continue
+        if len(value) > MAX_SOFTWARE_VERSION_CHARACTERS or any(
+            not "!" <= character <= "~" for character in value
+        ):
+            raise ValueError(f"invalid {field}")
+        software[field] = value
+    return software
 
 
 class ServerBus:
@@ -82,7 +98,9 @@ class ServerBus:
             robot_id = str(sample.key_expr).split("/")[2]
             message = decode_message(RobotInfo, sample.payload.to_bytes(), robot_id)
             capabilities = validate_capabilities(list(message.capabilities))
-            self.store.set_robot_info(robot_id, list(capabilities))
+            self.store.set_robot_info(
+                robot_id, list(capabilities), software_versions(message)
+            )
         except (DecodeError, ValueError) as exc:
             LOGGER.warning("Discarded invalid robot info from bus: %s", exc)
         except sqlite3.Error:

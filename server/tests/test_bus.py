@@ -13,11 +13,11 @@ from unittest.mock import Mock, patch
 
 import zenoh
 from google.protobuf.message import DecodeError
-from redbot.v1.robot_pb2 import BenchSnapshot, RobotState, TaskStatusUpdate
+from redbot.v1.robot_pb2 import BenchSnapshot, RobotInfo, RobotState, TaskStatusUpdate
 from redbot_swarm.agent import AgentStateStore, AgentUnavailableError, ZeroAgent
 from redbot_swarm.bus import (
     AgentBus, MAX_MESSAGE_BYTES, SCHEMA_VERSION, decode_message,
-    open_bus, robot_key, state_report,
+    host_version, open_bus, robot_key, state_report,
 )
 from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
 from redbot_swarm.models import LedLevels
@@ -25,11 +25,23 @@ from redbot_swarm.protocol import UartPacket, encode_packet
 from redbot_swarm.robot_config import RobotConfig
 from redbot_swarm.telemetry_monitor import SnapshotMonitor
 from redbot_swarm.uart import PicoUartLink
-from redbot_swarm_server.bus import ServerBus
+from redbot_swarm_server.bus import ServerBus, software_versions
 from redbot_swarm_server.store import ServerStore
 
 
 class BusContractTests(unittest.TestCase):
+    def test_software_versions_are_optional_and_validated(self) -> None:
+        self.assertEqual(
+            software_versions(RobotInfo(host_version="0.2.0", firmware_board="pico2_w")),
+            {"host_version": "0.2.0", "firmware_board": "pico2_w"},
+        )
+        for info in (
+            RobotInfo(firmware_version="v0.2.0 dirty"),
+            RobotInfo(host_version="1" * 65),
+        ):
+            with self.subTest(info=info), self.assertRaises(ValueError):
+                software_versions(info)
+
     def test_rejects_wrong_version_malformed_and_oversized_messages(self) -> None:
         message = RobotState(schema_version=2, robot_id="robot-01", mode="idle")
         for payload, error in (
@@ -170,6 +182,56 @@ class ZenohIntegrationTests(unittest.TestCase):
         link._port.incoming = encode_packet(UartPacket(0x83, 2, bytes([1]) + bytes(12)))
         link.read_frames()
         self.eventually(robot._report_state, lambda: imu_state() == {"status": "error"})
+
+    def test_uart_firmware_info_and_health_reach_server(self) -> None:
+        class FakeSerialPort:
+            def __init__(self, **kwargs):
+                self.incoming = b""
+
+            def read(self, size):
+                result, self.incoming = self.incoming[:size], self.incoming[size:]
+                return result
+
+            def close(self):
+                pass
+
+        serial_module = types.SimpleNamespace(
+            Serial=FakeSerialPort, SerialException=OSError,
+            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+        )
+        with patch.dict(sys.modules, {"serial": serial_module}):
+            link = PicoUartLink("/dev/ttyTEST", protocol="binary")
+        self.addCleanup(link.close)
+        store = AgentStateStore(Path(self.temp.name) / "agent.sqlite3", "robot-01")
+        robot = ZeroAgent("robot-01", store, 1.0, link, self.agent)
+
+        def report_status() -> None:
+            # Resend like the Pico's 1 Hz status so health never goes stale.
+            link._port.incoming = encode_packet(
+                UartPacket(0x81, 1, b"\x01\x02v0.2.0-1-g7b20b34")
+            ) + encode_packet(UartPacket(0x88, 2, struct.pack(
+                "<6I8H", 5000, 20000, 18000, 0, 0, 0,
+                300, 150, 180, 260, 1, 10, 95, 4999,
+            )))
+            link.read_frames()
+            robot._report_state()
+
+        def reported():
+            robots = self.store.list_robots(5)
+            return (robots[0]["software"], robots[0]["health"]["status"]) if robots else None
+
+        self.eventually(report_status, lambda: reported() == ({
+            "host_version": host_version(),
+            "firmware_version": "v0.2.0-1-g7b20b34",
+            "firmware_board": "pico2_w",
+        }, "ok"))
+        health = self.store.list_robots(5)[0]["health"]
+        self.assertEqual(
+            health["pico"]["tasks"]["imu"], {"stack_free_words": 260, "age_ms": 4999}
+        )
+        self.assertEqual(
+            self.store.get_robot_info("robot-01")["software"]["firmware_board"], "pico2_w"
+        )
 
     def test_uart_snapshot_reaches_zenoh_without_state_database_writes(self) -> None:
         class FakeSerialPort:
@@ -390,7 +452,7 @@ class ZenohIntegrationTests(unittest.TestCase):
     def test_zero_agent_accepts_a_task_over_the_bus_without_url_or_token(self) -> None:
         created = self.store.create_task("robot-01", "patrol", {"zone": "north"})
         agent_store = AgentStateStore(Path(self.temp.name) / "agent.sqlite3", "robot-01")
-        uart = Mock()
+        uart = Mock(invalid_frames=0, decode_errors=0)
         uart.read_frames.return_value = []
         zero_agent = ZeroAgent("robot-01", agent_store, 1.0, uart, self.agent)
 

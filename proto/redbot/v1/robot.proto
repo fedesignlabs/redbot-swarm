@@ -8,6 +8,10 @@ message RobotInfo {
   uint32 schema_version = 1;
   string robot_id = 2;
   repeated string capabilities = 3;
+  // Empty when not reported, for example before the Pico sends TEL_INFO_ACK.
+  string host_version = 4;
+  string firmware_version = 5;
+  string firmware_board = 6;
 }
 
 message RobotState {

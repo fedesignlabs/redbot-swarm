@@ -139,7 +139,9 @@ calculated wheel targets. It does not open a network or serial connection,
 use GPIO, or control motors. The server agent is separate from this dry-run:
 it retains accepted tasks and does not execute them. It requires the binary
 Pico UART and reports button state/count, bumpers, and front range from the
-Pico's 50 Hz snapshots, while motion and health remain unknown.
+Pico's 50 Hz snapshots. It also reports health from the Pico's task telemetry
+and the Zero host, Pico firmware, and Pico board versions; motion remains
+unknown.
 
 Configure the Zero W serial port before connecting it to the Pico:
 
@@ -259,9 +261,10 @@ The separate [Pico 2/2 W bench controller](firmware/pico2_controller/) uses
 FreeRTOS and COBS/CRC16 UART at 460800 baud. **Keep motors physically
 disconnected or unpowered**: this image holds the motor-control pins low and
 does not support motor commands. It provides the four LEDs, debounced button
-and bumpers, and HC-SR04 readings. The IMU, current monitor, and encoder
-drivers are not yet implemented. The original ASCII controller remains available.
-CRC/sequence counters and task-health telemetry are also not yet reported.
+and bumpers, HC-SR04 readings, MPU-6050 samples, and a once-per-second
+firmware version and FreeRTOS task-health report. The current monitor and
+encoder drivers are not yet implemented, and sequence-drop counters are not
+yet reported. The original ASCII controller remains available.
 
 Install the Pico SDK/toolchain as above, and obtain FreeRTOS-Kernel V11.2.0
 with its Community-Supported-Ports submodule. Set `FREERTOS_KERNEL_PATH` to
@@ -273,8 +276,11 @@ cmake -S firmware\pico2_controller -B firmware\build\pico2w-bench -G Ninja -DPIC
 cmake --build firmware\build\pico2w-bench --parallel
 ```
 
-Use `-DPICO_BOARD=pico2` for a Pico 2. Open `firmware\pico2_controller` as its
-own VS Code folder to use its **Compile Project** and **Flash** tasks, which
+Use `-DPICO_BOARD=pico2` for a Pico 2. Each build embeds the output of
+`git describe --tags --always --dirty` (or `unknown` without Git) as the
+firmware version that the Zero reports, so rebuild after committing or tagging.
+Open `firmware\pico2_controller` as its own VS Code folder to use its
+**Compile Project** and **Flash** tasks, which
 build in `firmware\pico2_controller\build`. VS Code only reads environment
 variables at startup, so set `FREERTOS_KERNEL_PATH` as a persistent user
 environment variable and restart VS Code; after one successful configure, the
@@ -293,7 +299,10 @@ restart `redbot-agent.service` after flashing. Keep motors disconnected or
 unpowered, because this bench image does not accept motor commands. For a
 standalone LED check, stop the agent and pass `--uart-protocol binary` to
 `redbot-led-test`. Returning to an older ASCII deployment requires a
-coordinated software and firmware rollback, not a setting change.
+coordinated software and firmware rollback, not a setting change. Update the
+agent and firmware together: an older agent logs and discards this firmware's
+version and health packets, and a newer agent reports unknown health and no
+firmware version for older firmware.
 
 ### VS Code Run and Debug
 
