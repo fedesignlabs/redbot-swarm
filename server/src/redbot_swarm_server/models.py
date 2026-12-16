@@ -3,7 +3,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, FiniteFloat
 
-TaskStatus = Literal["queued", "accepted", "running", "completed", "failed"]
+TaskStatus = Literal[
+    "queued", "accepted", "running", "completed", "failed", "cancelled"
+]
 
 
 class RobotStateReport(BaseModel):

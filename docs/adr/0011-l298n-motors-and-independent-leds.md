@@ -12,8 +12,9 @@ without being coupled to motor commands or the motor watchdog.
 
 ## Decision
 
-- Keep the Zero-to-Pico UART1 link and existing
-  `W,<left_rad_s>,<right_rad_s>\n` wheel-target frame.
+- Keep the Zero-to-Pico UART1 link and left/right wheel targets. The current
+  static controller carries them in binary `CMD_WHEEL_VEL` packets; the
+  newline-delimited `W,<left_rad_s>,<right_rad_s>\n` form is legacy-only.
 - Drive L298N channel A from Pico GP10 PWM (ENA), GP12 (IN1), and GP13 (IN2);
   drive channel B from GP11 PWM (ENB), GP18 (IN3), and GP19 (IN4).
 - Until encoder feedback is implemented, map 5 rad/s to full PWM duty and
@@ -45,7 +46,8 @@ without being coupled to motor commands or the motor watchdog.
 - Remove ENA/ENB jumpers before wiring Pico PWM and verify the exact module's
   power and 3.3 V logic requirements. The proposed GPIO map must be checked
   against the physical board. Keep ENA/ENB pulled low during Pico reset.
-- A stale W frame stops both motor channels after 800 ms. L frames do not
-  refresh the motor watchdog, and watchdog expiry does not clear LED levels.
+- A stale wheel-target command stops both motor channels after 800 ms. LED
+  commands do not refresh the motor watchdog, and watchdog expiry does not
+  clear LED levels.
 - The standalone Zero tools `redbot-uart-test` and `redbot-led-test` control
   motors and LEDs separately; only one process may own the UART at a time.

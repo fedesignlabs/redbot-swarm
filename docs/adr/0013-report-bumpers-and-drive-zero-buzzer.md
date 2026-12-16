@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-10
+- Updated: 2026-12-15, for active-high bumper wiring and forward-task behavior.
 
 ## Context
 
@@ -13,10 +14,11 @@ leave the buzzer sounding indefinitely.
 
 ## Decision
 
-- Connect active-low front and rear bumper switches to Pico GP1 and GP15,
-  respectively, with internal pull-ups and 30 ms debounce.
+- Connect active-high front and rear bumper switches to Pico GP1 and GP15,
+  respectively, with internal pull-downs and 30 ms debounce.
 - Send bumper state as `C,<front>,<rear>\n` every 250 ms and on a debounced
-  state change; 1 means pressed. Bumper telemetry does not itself stop motors.
+  state change; 1 means pressed. The later binary controller uses snapshots,
+  and the Zero stops its forward task on a pressed front bumper.
 - Continue using `B,1\n` and `B,0\n` for the GP14 button. The Zero drives an
   active buzzer on BCM GPIO17 while the button is pressed and turns it off on
   release or after button telemetry becomes stale.
@@ -37,8 +39,9 @@ leave the buzzer sounding indefinitely.
 
 ## Consequences
 
-- Connect bumper switches between GP1/GP15 and ground; verify the switch
-  topology and pull-up behavior before use.
+- Connect normally-open bumper switches between GP1/GP15 and 3V3_OUT;
+  verify the switch topology and pull-down behavior before use. A disconnected
+  switch reads unpressed, so it is not a fail-safe emergency stop.
 - Connect the buzzer to Zero BCM GPIO17 through a transistor or MOSFET driver;
   do not exceed the Pi GPIO current limit.
 - Install the host package with both `uart` and `pi` extras when deploying the

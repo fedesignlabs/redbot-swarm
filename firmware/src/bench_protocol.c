@@ -1,6 +1,16 @@
 #include "redbot/bench_protocol.h"
 
+#include <math.h>
 #include <string.h>
+
+_Static_assert(sizeof(float) == sizeof(uint32_t), "UART wheel targets require f32");
+
+static uint32_t read_u32_le(const uint8_t *source) {
+    return (uint32_t)source[0] |
+        ((uint32_t)source[1] << 8) |
+        ((uint32_t)source[2] << 16) |
+        ((uint32_t)source[3] << 24);
+}
 
 bool redbot_bench_receiver_discard(redbot_bench_receiver_t *receiver) {
     if (receiver == NULL) {
@@ -58,6 +68,36 @@ bool redbot_bench_read_leds(const redbot_packet_t *packet, uint8_t levels[4]) {
     return true;
 }
 
+bool redbot_bench_read_wheel_targets(
+    const redbot_packet_t *packet,
+    float *left_rad_s,
+    float *right_rad_s,
+    uint8_t *control_mode
+) {
+    if (packet == NULL || left_rad_s == NULL || right_rad_s == NULL ||
+        control_mode == NULL ||
+        packet->message_type != REDBOT_BENCH_CMD_WHEEL_VEL ||
+        packet->payload_length != 9U ||
+        packet->payload[8] > REDBOT_BENCH_DRIVE_CLOSED_LOOP) {
+        return false;
+    }
+
+    const uint32_t left_bits = read_u32_le(&packet->payload[0]);
+    const uint32_t right_bits = read_u32_le(&packet->payload[4]);
+    float left;
+    float right;
+    memcpy(&left, &left_bits, sizeof(left));
+    memcpy(&right, &right_bits, sizeof(right));
+    if (!isfinite(left) || !isfinite(right)) {
+        return false;
+    }
+
+    *left_rad_s = left;
+    *right_rad_s = right;
+    *control_mode = packet->payload[8];
+    return true;
+}
+
 bool redbot_bench_imu_packet(
     const redbot_mpu6050_sample_t *sample,
     uint8_t sequence,
@@ -103,7 +143,7 @@ bool redbot_bench_safety_packet(
             sensors->button ? 1U : 0U,
             (uint8_t)sensors->button_count,
             (uint8_t)(sensors->button_count >> 8),
-            1U, 0U, 0U,
+            sensors->motor_paused ? 1U : 0U, 0U, 0U,
         },
     };
     *packet = result;

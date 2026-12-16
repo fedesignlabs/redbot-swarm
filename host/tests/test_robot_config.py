@@ -17,6 +17,48 @@ class RobotConfigTests(unittest.TestCase):
             config = RobotConfig.load(path)
         self.assertEqual(config.robot_id, "robot-01")
         self.assertEqual(config.capabilities, ("leds", "front_range"))
+        self.assertIsNone(config.wheel_radius_m)
+
+    def test_drive_capability_requires_front_range_and_wheel_radius(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "robot.toml"
+            path.write_text(
+                'robot_id = "robot-01"\n'
+                'capabilities = ["front_range", "drive_open_loop"]\n'
+                '[drive]\nwheel_radius_m = 0.03\n'
+                '[zenoh]\nendpoint = "tcp/127.0.0.1:7447"\n',
+                encoding="utf-8",
+            )
+            config = RobotConfig.load(path)
+        self.assertEqual(config.wheel_radius_m, 0.03)
+
+        for content in (
+            'capabilities = ["drive_open_loop"]\n',
+            'capabilities = ["front_range", "drive_open_loop"]\n',
+        ):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "robot.toml"
+                path.write_text(
+                    'robot_id = "robot-01"\n'
+                    + content
+                    + '[zenoh]\nendpoint = "tcp/127.0.0.1:7447"\n',
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ValueError):
+                    RobotConfig.load(path)
+
+    def test_rejects_invalid_wheel_radius(self) -> None:
+        for radius in ("0", "-0.03", "nan", "inf", '"not-a-number"'):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "robot.toml"
+                path.write_text(
+                    'robot_id = "robot-01"\ncapabilities = ["front_range"]\n'
+                    f'[drive]\nwheel_radius_m = {radius}\n'
+                    '[zenoh]\nendpoint = "tcp/127.0.0.1:7447"\n',
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ValueError):
+                    RobotConfig.load(path)
 
     def test_rejects_unsafe_endpoints(self) -> None:
         for endpoint in (

@@ -19,6 +19,7 @@ from redbot_swarm.uart import (
     decode_info,
     decode_snapshot,
     decode_imu,
+    encode_binary_wheel_targets,
     encode_led_levels,
     encode_wheel_targets,
     parse_button_state_frame,
@@ -35,6 +36,15 @@ class WheelTargetFrameTests(unittest.TestCase):
             b"W,1.25,-0.75\n",
         )
 
+    def test_encodes_binary_wheel_targets_in_open_loop_mode(self) -> None:
+        packet = decode_packet(
+            encode_binary_wheel_targets(WheelTargets(1.25, -0.75), 7)
+        )
+        self.assertEqual(
+            packet,
+            UartPacket(0x02, 7, struct.pack("<ffB", 1.25, -0.75, 1)),
+        )
+
     def test_rejects_nonfinite_wheel_targets(self) -> None:
         for targets in (
             WheelTargets(math.nan, 0.0),
@@ -43,6 +53,10 @@ class WheelTargetFrameTests(unittest.TestCase):
             with self.subTest(targets=targets):
                 with self.assertRaises(ValueError):
                     encode_wheel_targets(targets)
+
+    def test_rejects_binary_wheel_targets_outside_f32_range(self) -> None:
+        with self.assertRaises(ValueError):
+            encode_binary_wheel_targets(WheelTargets(1e39, 0.0), 0)
 
     def test_encodes_led_levels_as_ascii_line(self) -> None:
         self.assertEqual(
@@ -330,17 +344,20 @@ class PicoUartLinkTests(unittest.TestCase):
         with patch.dict(sys.modules, {"serial": serial_module}):
             link = PicoUartLink("/dev/ttyTEST", protocol="binary")
             link.send_led_levels(LedLevels(255, 0, 127, 64))
+            link.send_wheel_targets(WheelTargets(1.25, -0.75))
             frames = []
             while link._port.incoming:
                 frames.extend(link.read_frames())
             self.assertEqual(frames, ["B,1", "C,0,1", "R,234"])
-            with self.assertRaises(UARTError):
-                link.send_wheel_targets(WheelTargets(0.0, 0.0))
 
         self.assertEqual(link._port.kwargs["baudrate"], 460800)
         self.assertEqual(
             decode_packet(link._port.writes[0]),
             UartPacket(0x03, 0, b"\xff\x00\x7f\x40"),
+        )
+        self.assertEqual(
+            decode_packet(link._port.writes[1]),
+            UartPacket(0x02, 1, struct.pack("<ffB", 1.25, -0.75, 1)),
         )
 
     def test_binary_bench_mode_discards_invalid_telemetry(self) -> None:
@@ -387,19 +404,20 @@ class UartTestCommandTests(unittest.TestCase):
                 self.kwargs = kwargs
                 self.writes = []
                 self.flushed = False
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc_value, traceback):
-                return False
+                self.closed = False
 
             def write(self, data: bytes) -> int:
                 self.writes.append(data)
                 return len(data)
 
+            def read(self, size: int) -> bytes:
+                return b""
+
             def flush(self) -> None:
                 self.flushed = True
+
+            def close(self) -> None:
+                self.closed = True
 
         def open_serial(**kwargs):
             port_holder["port"] = FakeSerialPort(**kwargs)
@@ -456,20 +474,31 @@ class UartTestCommandTests(unittest.TestCase):
 
         self.assertEqual(result, 0)
         self.assertEqual(
-            port.writes,
-            [b"W,2,2\n", b"W,2,2\n", b"W,0,0\n"],
+            [decode_packet(frame) for frame in port.writes],
+            [
+                UartPacket(0x02, 0, struct.pack("<ffB", 2.0, 2.0, 1)),
+                UartPacket(0x02, 1, struct.pack("<ffB", 2.0, 2.0, 1)),
+                UartPacket(0x02, 2, struct.pack("<ffB", 0.0, 0.0, 1)),
+            ],
         )
-        self.assertEqual(port.kwargs["baudrate"], 115200)
+        self.assertEqual(port.kwargs["baudrate"], 460800)
         self.assertEqual(port.kwargs["bytesize"], 8)
         self.assertEqual(port.kwargs["parity"], "N")
         self.assertEqual(port.kwargs["stopbits"], 1)
         self.assertTrue(port.flushed)
+        self.assertTrue(port.closed)
 
     def test_sends_zero_after_keyboard_interrupt(self) -> None:
         result, port, stderr = self._run_test_command(interrupt=True)
 
         self.assertEqual(result, 0)
-        self.assertEqual(port.writes, [b"W,2,2\n", b"W,0,0\n"])
+        self.assertEqual(
+            [decode_packet(frame) for frame in port.writes],
+            [
+                UartPacket(0x02, 0, struct.pack("<ffB", 2.0, 2.0, 1)),
+                UartPacket(0x02, 1, struct.pack("<ffB", 0.0, 0.0, 1)),
+            ],
+        )
         self.assertIn("Interrupted", stderr)
 
 
