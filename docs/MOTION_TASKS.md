@@ -7,6 +7,10 @@ guard to taper speed near an obstacle, and stops when the front range reaches
 the task's duration limit. Turning, battery cutoffs, and general `wander`
 behavior are not implemented.
 
+The active-high bumper inputs read unpressed if a switch is disconnected.
+Verify both press and release with motor power disconnected before driving;
+the bumpers are not an emergency stop.
+
 ## Enable motion on the Zero
 
 Motion is opt-in. Do not add the `drive_open_loop` capability until the motor

@@ -571,13 +571,13 @@ int main(void) {
     initialize_debounced_input(
         &front_bumper,
         FRONT_BUMPER_GPIO,
-        true,
+        false,
         now_ms
     );
     initialize_debounced_input(
         &rear_bumper,
         REAR_BUMPER_GPIO,
-        true,
+        false,
         now_ms
     );
     send_button_state(button.stable_pressed);
@@ -620,13 +620,13 @@ int main(void) {
         const bool front_bumper_changed = update_debounced_input(
             &front_bumper,
             FRONT_BUMPER_GPIO,
-            true,
+            false,
             now_ms
         );
         const bool rear_bumper_changed = update_debounced_input(
             &rear_bumper,
             REAR_BUMPER_GPIO,
-            true,
+            false,
             now_ms
         );
         if (button_changed) {

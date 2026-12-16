@@ -342,10 +342,12 @@ The Zero converts valid readings to `sensors.front_range_m`; timeout,
 out-of-range, and stale values carry an explicit status instead of being
 reported as zero distance.
 
-The front and rear bumper inputs on GP1/GP15 are active-low, debounced, and
-reported as `sensors.bumpers`; they do not currently stop the motors. The Zero
-drives an active buzzer on BCM GPIO17 while the Pico's GP14 button is pressed.
-If button telemetry becomes stale, the Zero silences the buzzer.
+The front and rear bumper inputs on GP1/GP15 are active-high, debounced, and
+reported as `sensors.bumpers`. A pressed front bumper stops the Zero's forward
+task; the inputs are not a hardware emergency stop and a disconnected switch
+reads unpressed. The Zero drives an active buzzer on BCM GPIO17 while the
+Pico's GP14 button is pressed. If button telemetry becomes stale, the Zero
+silences the buzzer.
 
 ## Scale-out conventions
 

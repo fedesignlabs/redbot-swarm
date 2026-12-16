@@ -17,6 +17,7 @@
 #include "redbot_version.h"
 
 #include <stdbool.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -52,6 +53,7 @@ enum {
     OBSTACLE_RESUME_MM = 75,
     OBSTACLE_MAX_RANGE_AGE_MS = 300,
     DEBUG_MESSAGE_SIZE = 128,
+    DEBUG_QUEUE_LENGTH = 16,
 };
 
 static const uint led_pins[] = {0, 2, 3, 4};
@@ -59,6 +61,8 @@ static const uint motor_enable_pins[] = {10, 11};
 static const uint motor_direction_pins[] = {12, 13, 18, 19};
 static QueueHandle_t uart_rx_queue;
 static QueueHandle_t imu_report_queue;
+static QueueHandle_t debug_queue;
+static uint32_t debug_dropped;
 static TaskHandle_t task_handles[REDBOT_BENCH_TASK_COUNT];
 static volatile uint32_t task_seen_ms[REDBOT_BENCH_TASK_COUNT];
 static volatile bool uart_rx_overflow;
@@ -78,17 +82,65 @@ typedef struct {
 
 typedef struct {
     bool valid;
+    bool initialization_failed;
     redbot_mpu6050_sample_t sample;
-    char message[DEBUG_MESSAGE_SIZE];
 } imu_report_t;
+
+typedef struct {
+    float left_rad_s;
+    float right_rad_s;
+    uint8_t range_status;
+    uint16_t range_mm;
+    uint32_t range_age_ms;
+    bool range_sampled;
+} guarded_targets_t;
 
 static redbot_bench_sensors_t sensors = {
     .motor_paused = true,
     .range_status = REDBOT_BENCH_RANGE_TIMEOUT,
 };
 
+static void debug_log(const char *format, ...) {
+    static char message[DEBUG_MESSAGE_SIZE];
+    va_list arguments;
+    va_start(arguments, format);
+    const int length = vsnprintf(message, sizeof(message) - 2U, format, arguments);
+    va_end(arguments);
+    if (length < 0 || (size_t)length >= sizeof(message) - 2U) {
+        ++debug_dropped;
+        return;
+    }
+    message[length] = '\r';
+    message[length + 1] = '\n';
+    message[length + 2] = '\0';
+    if (xQueueSend(debug_queue, message, 0) != pdTRUE) {
+        ++debug_dropped;
+    }
+}
+
+static void debug_drain(void) {
+    static char message[DEBUG_MESSAGE_SIZE];
+    static size_t offset;
+    static size_t length;
+    if (offset >= length &&
+        xQueueReceive(debug_queue, message, 0) == pdTRUE) {
+        offset = 0;
+        length = strlen(message);
+    }
+    for (size_t i = 0; i < 32U && offset < length &&
+         uart_is_writable(uart0); ++i) {
+        uart_putc_raw(uart0, message[offset++]);
+    }
+    if (debug_dropped > 0U && uxQueueSpacesAvailable(debug_queue) > 0U) {
+        const uint32_t dropped = debug_dropped;
+        debug_dropped = 0U;
+        debug_log("Debug: %lu messages dropped", (unsigned long)dropped);
+    }
+}
+
 static void fail(const char *message) {
     (void)save_and_disable_interrupts();
+    uart_puts(uart0, "FATAL: ");
     uart_puts(uart0, message);
     uart_puts(uart0, "\r\n");
     for (;;) {
@@ -227,38 +279,51 @@ static bool apply_guarded_wheel_targets(
     redbot_obstacle_guard_t *guard,
     float requested_left_rad_s,
     float requested_right_rad_s,
-    bool *outputs_stopped
+    guarded_targets_t *targets
 ) {
     const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
-    bool range_valid;
-    uint16_t range_mm;
-    uint32_t range_age_ms;
     taskENTER_CRITICAL();
-    range_valid = range_sampled &&
-        sensors.range_status == REDBOT_BENCH_RANGE_OK;
-    range_mm = sensors.range_mm;
-    range_age_ms = range_sampled
+    targets->range_sampled = range_sampled;
+    targets->range_status = sensors.range_status;
+    targets->range_mm = sensors.range_mm;
+    targets->range_age_ms = range_sampled
         ? now_ms - range_sampled_at_ms
         : UINT32_MAX;
     taskEXIT_CRITICAL();
 
-    float safe_left_rad_s;
-    float safe_right_rad_s;
     if (!redbot_obstacle_guard_apply(
             guard,
             requested_left_rad_s,
             requested_right_rad_s,
-            range_valid,
-            range_mm,
-            range_age_ms,
-            &safe_left_rad_s,
-            &safe_right_rad_s) ||
-        !apply_wheel_targets(safe_left_rad_s, safe_right_rad_s)) {
+            targets->range_sampled &&
+                targets->range_status == REDBOT_BENCH_RANGE_OK,
+            targets->range_mm,
+            targets->range_age_ms,
+            &targets->left_rad_s,
+            &targets->right_rad_s) ||
+        !apply_wheel_targets(targets->left_rad_s, targets->right_rad_s)) {
         return false;
     }
-    *outputs_stopped =
-        safe_left_rad_s == 0.0f && safe_right_rad_s == 0.0f;
     return true;
+}
+
+static const char *range_status_name(uint8_t status) {
+    switch (status) {
+        case REDBOT_BENCH_RANGE_OK: return "ok";
+        case REDBOT_BENCH_RANGE_TIMEOUT: return "timeout";
+        case REDBOT_BENCH_RANGE_OUT_OF_RANGE: return "out_of_range";
+        default: return "unknown";
+    }
+}
+
+static int motor_duty_tenths_percent(float target_rad_s) {
+    if (target_rad_s > 5.0f) {
+        target_rad_s = 5.0f;
+    } else if (target_rad_s < -5.0f) {
+        target_rad_s = -5.0f;
+    }
+    const float duty = target_rad_s * 200.0f;
+    return (int)(duty < 0.0f ? duty - 0.5f : duty + 0.5f);
 }
 
 static void uart_rx_irq(void) {
@@ -372,15 +437,22 @@ static void uart_task(void *argument) {
     bool motor_outputs_stopped = true;
     bool motor_command_active = false;
     bool motor_target_changed = false;
+    bool motor_diagnostic_pending = false;
     float requested_left_rad_s = 0.0f;
     float requested_right_rad_s = 0.0f;
     bool led_host_control = false;
+    uint8_t last_led_levels[4] = {0};
     uint8_t sequence = 0;
-    char imu_debug_message[DEBUG_MESSAGE_SIZE + 2U] = {0};
-    size_t imu_debug_length = 0;
-    size_t imu_debug_offset = 0;
+    int imu_status = -1;
+    int last_range_status = -1;
+    int last_guard_status = -1;
+    int last_left_duty = 0;
+    int last_right_duty = 0;
+    redbot_bench_sensors_t previous_inputs = {0};
+    bool inputs_reported = false;
     TickType_t last_telemetry = xTaskGetTickCount();
     TickType_t last_motor_update = last_telemetry;
+    TickType_t last_motor_diagnostic = last_telemetry;
     TickType_t last_snapshot = last_telemetry;
     TickType_t last_status = last_telemetry;
     uint32_t snapshot_index = 0;
@@ -406,8 +478,7 @@ static void uart_task(void *argument) {
     for (;;) {
         check_in(REDBOT_BENCH_TASK_UART);
         imu_report_t imu_report;
-        if (imu_debug_offset >= imu_debug_length &&
-            xQueueReceive(imu_report_queue, &imu_report, 0) == pdTRUE) {
+        if (xQueueReceive(imu_report_queue, &imu_report, 0) == pdTRUE) {
             redbot_packet_t packet;
             if (!redbot_bench_imu_packet(
                     imu_report.valid ? &imu_report.sample : NULL,
@@ -416,16 +487,20 @@ static void uart_task(void *argument) {
             }
             send_packet(&packet);
             ++sequence;
-            memcpy(imu_debug_message, imu_report.message, sizeof(imu_report.message));
-            imu_debug_length = strlen(imu_debug_message);
-            imu_debug_message[imu_debug_length++] = '\r';
-            imu_debug_message[imu_debug_length++] = '\n';
-            imu_debug_offset = 0;
+            const int new_status = imu_report.valid
+                ? 0 : imu_report.initialization_failed ? 1 : 2;
+            if (new_status != imu_status) {
+                if (new_status == 0) {
+                    debug_log("IMU: ready");
+                } else if (new_status == 1) {
+                    debug_log("ERROR: MPU-6050 initialization failed; retrying");
+                } else {
+                    debug_log("ERROR: MPU-6050 read failed; retrying");
+                }
+                imu_status = new_status;
+            }
         }
-        for (size_t i = 0; i < 16U && imu_debug_offset < imu_debug_length &&
-             uart_is_writable(uart0); ++i) {
-            uart_putc_raw(uart0, imu_debug_message[imu_debug_offset++]);
-        }
+        debug_drain();
         if (uart_rx_overflow) {
             taskENTER_CRITICAL();
             uart_rx_overflow = false;
@@ -435,7 +510,7 @@ static void uart_task(void *argument) {
                 fail("Could not reset UART receiver");
             }
             ++health.rx_overflows;
-            uart_puts(uart0, "UART RX overflow; discarding through delimiter\r\n");
+            debug_log("ERROR: UART RX overflow; discarding through delimiter");
         }
 
         uint8_t value;
@@ -449,7 +524,7 @@ static void uart_task(void *argument) {
                 redbot_bench_receiver_feed(&receiver, value, &packet);
             if (result == REDBOT_BENCH_RX_INVALID) {
                 ++health.rx_invalid_frames;
-                uart_puts(uart0, "Invalid or overlong UART packet\r\n");
+                debug_log("ERROR: invalid or overlong UART packet");
             } else if (result == REDBOT_BENCH_RX_PACKET) {
                 float left_rad_s;
                 float right_rad_s;
@@ -457,16 +532,30 @@ static void uart_task(void *argument) {
                 if (redbot_bench_read_wheel_targets(
                         &packet, &left_rad_s, &right_rad_s, &control_mode)) {
                     if (control_mode == REDBOT_BENCH_DRIVE_DISABLED) {
+                        if (motor_command_active || !motor_outputs_stopped) {
+                            debug_log("CMD: motor outputs disabled");
+                        }
                         stop_motor_outputs();
                         motor_outputs_stopped = true;
                         motor_command_active = false;
                         motor_target_changed = false;
+                        motor_diagnostic_pending = false;
+                        last_guard_status = -1;
                         if (!redbot_watchdog_refresh(
                                 &motor_watchdog,
                                 to_ms_since_boot(get_absolute_time()))) {
                             fail("Could not refresh motor watchdog");
                         }
                     } else if (control_mode == REDBOT_BENCH_DRIVE_OPEN_LOOP) {
+                        if (!motor_command_active ||
+                            left_rad_s != requested_left_rad_s ||
+                            right_rad_s != requested_right_rad_s) {
+                            debug_log(
+                                "CMD: wheel targets left=%.2f right=%.2f rad/s",
+                                (double)left_rad_s, (double)right_rad_s
+                            );
+                            motor_diagnostic_pending = true;
+                        }
                         requested_left_rad_s = left_rad_s;
                         requested_right_rad_s = right_rad_s;
                         motor_command_active = true;
@@ -478,19 +567,26 @@ static void uart_task(void *argument) {
                         }
                     } else {
                         ++health.rx_unsupported;
-                        uart_puts(
-                            uart0,
-                            "Closed-loop motor command is not supported\r\n"
-                        );
+                        debug_log("ERROR: closed-loop motor command is unsupported");
                     }
                 } else if (redbot_bench_read_leds(&packet, levels)) {
+                    if (!led_host_control ||
+                        memcmp(last_led_levels, levels, sizeof(levels)) != 0) {
+                        debug_log(
+                            "CMD: LED levels %u %u %u %u",
+                            (unsigned)levels[0], (unsigned)levels[1],
+                            (unsigned)levels[2], (unsigned)levels[3]
+                        );
+                        memcpy(last_led_levels, levels, sizeof(levels));
+                    }
                     for (size_t i = 0; i < 4U; ++i) {
                         pwm_set_gpio_level(led_pins[i], levels[i]);
                     }
                     led_host_control = true;
                 } else {
                     ++health.rx_unsupported;
-                    uart_puts(uart0, "Unsupported UART command\r\n");
+                    debug_log("ERROR: unsupported or malformed UART command type=0x%02x",
+                              (unsigned)packet.message_type);
                 }
             }
         }
@@ -502,12 +598,17 @@ static void uart_task(void *argument) {
             fail("Could not check motor watchdog");
         }
         if (motor_expired) {
+            if (motor_command_active) {
+                debug_log("Motor: command watchdog expired; outputs stopped");
+            }
             if (!motor_outputs_stopped) {
                 stop_motor_outputs();
                 motor_outputs_stopped = true;
             }
             motor_command_active = false;
             motor_target_changed = false;
+            motor_diagnostic_pending = false;
+            last_guard_status = -1;
         }
         if (motor_target_changed ||
             now - last_motor_update >= pdMS_TO_TICKS(10)) {
@@ -517,12 +618,57 @@ static void uart_task(void *argument) {
             const float control_right_rad_s = motor_command_active
                 ? requested_right_rad_s
                 : 0.0f;
+            guarded_targets_t targets;
             if (!apply_guarded_wheel_targets(
                     &obstacle_guard,
                     control_left_rad_s,
                     control_right_rad_s,
-                    &motor_outputs_stopped)) {
+                    &targets)) {
                 fail("Could not apply guarded wheel targets");
+            }
+            motor_outputs_stopped =
+                targets.left_rad_s == 0.0f && targets.right_rad_s == 0.0f;
+            if (motor_command_active) {
+                int guard_status = 0;
+                if (control_left_rad_s > 0.0f || control_right_rad_s > 0.0f) {
+                    if (!targets.range_sampled ||
+                        targets.range_status != REDBOT_BENCH_RANGE_OK ||
+                        targets.range_age_ms > OBSTACLE_MAX_RANGE_AGE_MS) {
+                        guard_status = 3;
+                    } else if (obstacle_guard.stopped) {
+                        guard_status = 2;
+                    } else if (targets.left_rad_s != control_left_rad_s ||
+                               targets.right_rad_s != control_right_rad_s) {
+                        guard_status = 1;
+                    }
+                }
+                const int left_duty = motor_duty_tenths_percent(targets.left_rad_s);
+                const int right_duty = motor_duty_tenths_percent(targets.right_rad_s);
+                if (motor_diagnostic_pending || guard_status != last_guard_status ||
+                    ((left_duty != last_left_duty || right_duty != last_right_duty) &&
+                     now - last_motor_diagnostic >= pdMS_TO_TICKS(1000))) {
+                    static const char *const guard_names[] = {
+                        "not limiting", "slowing", "obstacle", "range invalid/stale"
+                    };
+                    debug_log(
+                        "Motor: applied left=%.2f right=%.2f rad/s; duty=%.1f%%/%.1f%%",
+                        (double)targets.left_rad_s, (double)targets.right_rad_s,
+                        (double)left_duty / 10.0, (double)right_duty / 10.0
+                    );
+                    debug_log(
+                        "Guard: %s; range=%s %u mm age=%lu ms",
+                        guard_names[guard_status],
+                        targets.range_sampled
+                            ? range_status_name(targets.range_status) : "not sampled",
+                        (unsigned)targets.range_mm,
+                        (unsigned long)targets.range_age_ms
+                    );
+                    last_guard_status = guard_status;
+                    last_left_duty = left_duty;
+                    last_right_duty = right_duty;
+                    last_motor_diagnostic = now;
+                    motor_diagnostic_pending = false;
+                }
             }
             last_motor_update = now;
             motor_target_changed = false;
@@ -541,7 +687,33 @@ static void uart_task(void *argument) {
         taskENTER_CRITICAL();
         const bool changed = safety_changed;
         safety_changed = false;
+        const redbot_bench_sensors_t current_inputs = sensors;
+        const bool current_range_sampled = range_sampled;
         taskEXIT_CRITICAL();
+        if (!inputs_reported || changed) {
+            if (!inputs_reported || current_inputs.button != previous_inputs.button) {
+                debug_log("Input: button %s",
+                          current_inputs.button ? "pressed" : "released");
+            }
+            if (!inputs_reported || current_inputs.front != previous_inputs.front) {
+                debug_log("Input: front bumper %s",
+                          current_inputs.front ? "pressed" : "released");
+            }
+            if (!inputs_reported || current_inputs.rear != previous_inputs.rear) {
+                debug_log("Input: rear bumper %s",
+                          current_inputs.rear ? "pressed" : "released");
+            }
+            previous_inputs = current_inputs;
+            inputs_reported = true;
+        }
+        if (current_range_sampled &&
+            current_inputs.range_status != last_range_status) {
+            debug_log("Range: %s%s",
+                      range_status_name(current_inputs.range_status),
+                      current_inputs.range_status == REDBOT_BENCH_RANGE_OK
+                          ? "" : "; forward motion blocked");
+            last_range_status = current_inputs.range_status;
+        }
         if (changed || now - last_telemetry >= pdMS_TO_TICKS(100)) {
             send_telemetry(&sequence);
             last_telemetry = now;
@@ -600,26 +772,12 @@ static void imu_task(void *argument) {
             }
         }
         if (!ready) {
-            snprintf(report.message, sizeof(report.message),
-                     "MPU-6050 initialization failed; retrying in 5 seconds");
+            report.initialization_failed = true;
         } else {
             if (!redbot_mpu6050_read(&bus, &report.sample)) {
                 ready = false;
-                snprintf(report.message, sizeof(report.message),
-                         "MPU-6050 read failed; retrying initialization");
             } else {
                 report.valid = true;
-                const int length = snprintf(
-                    report.message, sizeof(report.message),
-                    "MPU-6050 accel_raw=%d,%d,%d gyro_raw=%d,%d,%d",
-                    (int)report.sample.accel[0], (int)report.sample.accel[1],
-                    (int)report.sample.accel[2], (int)report.sample.gyro[0],
-                    (int)report.sample.gyro[1], (int)report.sample.gyro[2]
-                );
-                if (length < 0 || (size_t)length >= sizeof(report.message)) {
-                    snprintf(report.message, sizeof(report.message),
-                             "Could not format MPU-6050 sample");
-                }
             }
         }
         if (xQueueSend(imu_report_queue, &report, portMAX_DELAY) != pdTRUE) {
@@ -659,14 +817,14 @@ static void input_task(void *argument) {
     (void)argument;
     input_state_t button, front, rear;
     setup_input(BUTTON, false, &button);
-    setup_input(FRONT_BUMPER, true, &front);
-    setup_input(REAR_BUMPER, true, &rear);
+    setup_input(FRONT_BUMPER, false, &front);
+    setup_input(REAR_BUMPER, false, &rear);
     for (;;) {
         check_in(REDBOT_BENCH_TASK_INPUTS);
         const uint32_t now_ms = to_ms_since_boot(get_absolute_time());
         const bool button_changed = update_input(BUTTON, false, &button, now_ms);
-        const bool front_changed = update_input(FRONT_BUMPER, true, &front, now_ms);
-        const bool rear_changed = update_input(REAR_BUMPER, true, &rear, now_ms);
+        const bool front_changed = update_input(FRONT_BUMPER, false, &front, now_ms);
+        const bool rear_changed = update_input(REAR_BUMPER, false, &rear, now_ms);
         taskENTER_CRITICAL();
         sensors.button = button.stable;
         sensors.front = front.stable;
@@ -766,8 +924,10 @@ int main(void) {
     uart_set_format(uart1, 8, 1, UART_PARITY_NONE);
     uart_rx_queue = xQueueCreate(256, sizeof(uint8_t));
     imu_report_queue = xQueueCreate(1, sizeof(imu_report_t));
+    debug_queue = xQueueCreate(DEBUG_QUEUE_LENGTH, DEBUG_MESSAGE_SIZE);
     if (uart_rx_queue == NULL || imu_report_queue == NULL ||
-        xTaskCreate(uart_task, "uart", 512, NULL, 3,
+        debug_queue == NULL ||
+        xTaskCreate(uart_task, "uart", 768, NULL, 3,
                     &task_handles[REDBOT_BENCH_TASK_UART]) != pdPASS ||
         xTaskCreate(input_task, "inputs", 256, NULL, 2,
                     &task_handles[REDBOT_BENCH_TASK_INPUTS]) != pdPASS ||
