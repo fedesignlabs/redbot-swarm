@@ -55,18 +55,20 @@
       .imu-axis meter { width: 100%; }
       .imu-axis output { text-align: right; font-variant-numeric: tabular-nums; }
       .led-row { display: flex; gap: .5rem; margin-top: .5rem; flex-wrap: wrap; }
-      button, input, textarea { font: inherit; }
-      button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible {
+      button, input, select, textarea { font: inherit; }
+      button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
         outline: 3px solid #135ba1; outline-offset: 2px;
       }
       .led-row button { flex: 1; min-width: 95px; background: #edf0f3; color: #536271; border: 1px solid #c5d0da; border-radius: .35rem; padding: .5rem; }
       form { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); align-items: end; }
       label { display: grid; gap: .25rem; font-weight: 600; }
-      input, textarea { width: 100%; border: 1px solid #8a9baa; border-radius: .3rem; padding: .55rem; }
+      input, select, textarea { width: 100%; border: 1px solid #8a9baa; border-radius: .3rem; padding: .55rem; }
       input[type="range"] { padding: 0; }
       textarea { min-height: 3rem; }
       #led-form { grid-template-columns: minmax(0, 1fr); }
       form button { background: #135ba1; color: white; border: 0; border-radius: .3rem; padding: .6rem; cursor: pointer; }
+      button:disabled { opacity: .55; cursor: not-allowed; }
+      #task-parameters { display: contents; }
       pre { margin: .5rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
       details { margin-top: 1rem; }
       summary { cursor: pointer; font-weight: 600; }
@@ -90,9 +92,10 @@
     </header>
     <main>
       <section class="panel notice">
-        The Zero agent retains accepted tasks but does not execute them. Bumpers
-        report contact but do not stop motors; use an independent hardware
-        motor-disable path. Use a trusted LAN only; do not expose this server to the Internet.
+        Forward motion is open-loop and requires configured drive capability,
+        fresh range and bumper data. Cancellation may be delayed while disconnected;
+        it is not an emergency stop. Use an independent hardware motor-disable path.
+        Use a trusted LAN only; do not expose this server to the Internet.
       </section>
 
       <section class="panel">
@@ -203,8 +206,11 @@
           <button type="submit">Set LED levels</button>
         </form>
         <p id="led-message" class="muted" aria-live="polite"></p>
+        <p id="led-ownership" class="muted"></p>
         <p class="section-label">Latest task</p>
         <p id="task-detail"></p>
+        <button id="cancel-task" type="button" hidden>Cancel task</button>
+        <p id="cancel-message" aria-live="polite"></p>
         <details>
           <summary>Advanced details</summary>
           <p id="advanced-status" class="muted" hidden>Last reported data; current state is unavailable.</p>
@@ -215,13 +221,28 @@
       </section>
 
       <section class="panel">
+        <h2>Director</h2>
+        <form id="director-form">
+          <label>Director<select name="director_id" required></select></label>
+          <label>Robot<select name="robot_id" required></select></label>
+          <button type="submit">Start director</button>
+          <button id="director-stop" type="button">Stop director</button>
+        </form>
+        <p id="director-status" role="status">Loading director status…</p>
+        <p id="director-message" aria-live="polite"></p>
+      </section>
+
+      <section class="panel">
         <h2>Issue task</h2>
         <form id="task-form">
           <label>Robot ID<input name="robot_id" value="sim-01" required maxlength="64"></label>
-          <label>Task type<input name="task_type" value="patrol" required maxlength="64"></label>
-          <label>Parameters (JSON object)<textarea name="parameters">{}</textarea></label>
+          <label>Task<select name="task_type" required><option value="">Loading tasks…</option></select></label>
+          <div id="task-parameters"></div>
+          <label id="custom-task-label" hidden>Custom task type<input name="custom_task_type" maxlength="64"></label>
+          <label id="custom-parameters-label" hidden>Parameters (JSON object)<textarea name="parameters">{}</textarea></label>
           <button type="submit">Queue task</button>
         </form>
+        <p id="task-availability" class="muted"></p>
         <p id="message" aria-live="polite"></p>
       </section>
     </main>
@@ -233,6 +254,14 @@
       const message = document.getElementById("message");
       const apiTokenInput = document.getElementById("api-token");
       const taskForm = document.getElementById("task-form");
+      const taskAvailability = document.getElementById("task-availability");
+      const taskParameters = document.getElementById("task-parameters");
+      const directorForm = document.getElementById("director-form");
+      const directorStatus = document.getElementById("director-status");
+      const directorMessage = document.getElementById("director-message");
+      const directorStop = document.getElementById("director-stop");
+      const cancelTask = document.getElementById("cancel-task");
+      const cancelMessage = document.getElementById("cancel-message");
       const ledForm = document.getElementById("led-form");
       const ledMessage = document.getElementById("led-message");
       const ledFields = ["left_a", "left_b", "right_a", "right_b"];
@@ -248,6 +277,12 @@
       let liveSocket = null;
       let liveRetry = null;
       let serverVersion = "";
+      let taskTypes = [];
+      let directorState = null;
+      let directorBusy = false;
+      let robotInfo = null;
+      let robotInfoId = null;
+      let robotInfoRequestId = 0;
       const imuAxes = {};
       for (const [kind, limit] of [["accel", 2], ["gyro", 250]]) {
         imuAxes[kind] = {};
@@ -269,13 +304,177 @@
         }
       }
       apiTokenInput.value = sessionStorage.getItem(tokenStorageKey) || "";
-      taskForm.elements.robot_id.addEventListener("input", () => { taskRobotEdited = true; });
+      taskForm.elements.robot_id.addEventListener("input", () => {
+        taskRobotEdited = true;
+        refreshRobotInfo();
+      });
 
       function apiFetch(url, options = {}) {
         const headers = {...(options.headers || {})};
         const token = apiTokenInput.value.trim();
         if (token) headers.Authorization = `Bearer ${token}`;
         return fetch(url, {...options, headers});
+      }
+
+      function updateLedOwnership() {
+        const owned = directorState?.active?.robot_id === selectedRobotId;
+        ledForm.querySelector('button[type="submit"]').disabled = !directorState || owned;
+        document.getElementById("led-ownership").textContent = !directorState
+          ? "Director status unavailable; manual LED control is disabled."
+          : owned
+          ? "The director controls these LEDs. Stop it to set them manually."
+          : "";
+      }
+
+      function renderDirector() {
+        const active = directorState?.active;
+        const ready = directorState !== null && !directorBusy;
+        directorForm.querySelector('button[type="submit"]').disabled =
+          !ready || !!active || !directorForm.elements.robot_id.value;
+        directorStop.disabled = !ready || !active;
+        directorForm.elements.director_id.disabled = !ready || !!active;
+        directorForm.elements.robot_id.disabled = !ready || !!active;
+        if (directorState) {
+          const detail = active
+            ? `${active.id} on ${active.robot_id}: ${active.status}${active.error ? ` — ${active.error}` : ""}`
+            : `No director running${directorState.error ? ` — ${directorState.error}` : ""}`;
+          const restart = directorState.auto_start_robot_id
+            ? ` Auto-start is configured for ${directorState.auto_start_robot_id}; it returns after server restart.`
+            : " Starts and stops apply until the server restarts.";
+          directorStatus.textContent = detail + restart;
+        }
+        updateLedOwnership();
+      }
+
+      function updateDirectorRobots() {
+        const select = directorForm.elements.robot_id;
+        const previous = select.value;
+        select.replaceChildren(...robots.map(robot => {
+          const option = document.createElement("option");
+          option.value = robot.robot_id;
+          option.textContent = `${robot.robot_id}${robot.online ? "" : " (offline)"}`;
+          return option;
+        }));
+        if (robots.some(robot => robot.robot_id === previous)) select.value = previous;
+        else if (selectedRobotId) select.value = selectedRobotId;
+        renderDirector();
+      }
+
+      async function loadDirectors() {
+        try {
+          const response = await apiFetch("/api/directors");
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+          directorState = result;
+          const select = directorForm.elements.director_id;
+          const previous = select.value;
+          select.replaceChildren(...result.available.map(director => {
+            const option = document.createElement("option");
+            option.value = director.id;
+            option.textContent = director.name;
+            return option;
+          }));
+          if (result.available.some(director => director.id === previous)) select.value = previous;
+          renderDirector();
+        } catch (error) {
+          directorState = null;
+          directorStatus.textContent = `Director status unavailable: ${error.message}`;
+          renderDirector();
+        }
+      }
+
+      function updateTaskAvailability() {
+        const task = taskTypes.find(item => item.id === taskForm.elements.task_type.value);
+        const submit = taskForm.querySelector('button[type="submit"]');
+        if (!task) {
+          submit.disabled = taskForm.elements.task_type.value !== "custom";
+          taskAvailability.textContent = taskForm.elements.task_type.value === "custom"
+            ? "Custom tasks may not be supported by this robot." : "";
+          return;
+        }
+        const robotId = taskForm.elements.robot_id.value.trim();
+        const robot = robots.find(item => item.robot_id === robotId);
+        let reason = "";
+        if (!serverAvailable || !robot?.online) reason = "Select an online robot.";
+        else if (robotInfoId !== robotId || !robotInfo) reason = "Robot capabilities are unavailable.";
+        else {
+          const missing = task.capabilities.filter(capability => !robotInfo.capabilities.includes(capability));
+          if (missing.length) reason = `Missing capabilities: ${missing.join(", ")}.`;
+        }
+        submit.disabled = !!reason;
+        taskAvailability.textContent = reason || "Robot reports the required capabilities. Verify the drive and safety hardware before running.";
+      }
+
+      async function refreshRobotInfo() {
+        const robotId = taskForm.elements.robot_id.value.trim();
+        const requestId = ++robotInfoRequestId;
+        robotInfo = null;
+        robotInfoId = robotId;
+        updateTaskAvailability();
+        if (!robotId) return;
+        try {
+          const response = await apiFetch(`/api/robots/${encodeURIComponent(robotId)}/info`);
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+          if (!Array.isArray(result.capabilities)) throw new Error("invalid capabilities");
+          if (requestId === robotInfoRequestId) robotInfo = result;
+        } catch (error) {
+          if (requestId === robotInfoRequestId) {
+            taskAvailability.textContent = `Could not load robot capabilities: ${error.message}`;
+            return;
+          }
+        }
+        if (requestId === robotInfoRequestId) updateTaskAvailability();
+      }
+
+      function renderTaskFields() {
+        const selected = taskForm.elements.task_type.value;
+        const task = taskTypes.find(item => item.id === selected);
+        const custom = selected === "custom";
+        document.getElementById("custom-task-label").hidden = !custom;
+        document.getElementById("custom-parameters-label").hidden = !custom;
+        taskForm.elements.custom_task_type.required = custom;
+        taskParameters.replaceChildren();
+        for (const parameter of task?.parameters || []) {
+          const label = document.createElement("label");
+          label.textContent = `${parameter.label} (${parameter.exclusive_minimum ? ">" : "≥"} ${parameter.minimum}, ≤ ${parameter.maximum})`;
+          const input = document.createElement("input");
+          input.type = "number";
+          input.name = parameter.name;
+          input.min = parameter.minimum;
+          input.max = parameter.maximum;
+          input.step = "any";
+          input.value = parameter.default;
+          input.required = true;
+          label.append(input);
+          taskParameters.append(label);
+        }
+        updateTaskAvailability();
+      }
+
+      async function loadTaskTypes() {
+        try {
+          const response = await apiFetch("/api/task-types");
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+          taskTypes = result;
+          const select = taskForm.elements.task_type;
+          const previous = select.value;
+          select.replaceChildren(...result.map(task => {
+            const option = document.createElement("option");
+            option.value = task.id;
+            option.textContent = task.name;
+            return option;
+          }));
+          const custom = document.createElement("option");
+          custom.value = "custom";
+          custom.textContent = "Custom task (advanced)";
+          select.append(custom);
+          if ([...select.options].some(option => option.value === previous)) select.value = previous;
+          renderTaskFields();
+        } catch (error) {
+          message.textContent = `Could not load task types: ${error.message}`;
+        }
       }
 
       function showServerConnected() {
@@ -472,6 +671,8 @@
         button.addEventListener("click", () => {
           selectedRobotId = robotId;
           taskForm.elements.robot_id.value = robotId;
+          directorForm.elements.robot_id.value = robotId;
+          refreshRobotInfo();
           renderRobots();
         });
         robotList.append(button);
@@ -479,6 +680,7 @@
       }
 
       function renderRobots() {
+        const previousTaskRobot = taskForm.elements.robot_id.value;
         const ids = new Set(robots.map(robot => robot.robot_id));
         for (const [id, card] of cards) {
           if (!ids.has(id)) {
@@ -509,6 +711,9 @@
           card.health.textContent = healthText(robot);
           card.task.textContent = taskText(robot);
         }
+        updateDirectorRobots();
+        if (previousTaskRobot !== taskForm.elements.robot_id.value) refreshRobotInfo();
+        else updateTaskAvailability();
         const selected = robots.find(robot => robot.robot_id === selectedRobotId);
         robotDetail.hidden = !selected;
         if (!selected) {
@@ -527,6 +732,11 @@
         document.getElementById("advanced-status").hidden = serverAvailable && selected.online;
         document.getElementById("detail-task").textContent = `Task: ${taskText(selected)}`;
         document.getElementById("task-detail").textContent = taskText(selected);
+        const cancellable = selected.active_task_id ||
+          (selected.latest_task?.status === "queued" ? selected.latest_task.task_id : null);
+        cancelTask.hidden = !cancellable;
+        cancelTask.disabled = !serverAvailable;
+        cancelTask.dataset.taskId = cancellable || "";
         document.getElementById("range-reading").textContent = rangeReading(selected);
         document.getElementById("front-bumper").textContent = bumperReading(selected, "front");
         document.getElementById("rear-bumper").textContent = bumperReading(selected, "rear");
@@ -575,16 +785,87 @@
         ledLevelsRequestId += 1;
         loadServerVersion();
         refreshRobots();
+        refreshRobotInfo();
+        loadTaskTypes();
+        loadDirectors();
         connectLiveRobots();
+      });
+
+      taskForm.elements.task_type.addEventListener("change", renderTaskFields);
+      directorForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        directorBusy = true;
+        renderDirector();
+        try {
+          const response = await apiFetch("/api/directors/start", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({
+              director_id: directorForm.elements.director_id.value,
+              robot_id: directorForm.elements.robot_id.value,
+            }),
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+          directorState = result;
+          directorMessage.textContent = "Director started.";
+        } catch (error) {
+          directorMessage.textContent = `Director was not started: ${error.message}`;
+        } finally {
+          directorBusy = false;
+          await loadDirectors();
+        }
+      });
+
+      directorStop.addEventListener("click", async () => {
+        directorBusy = true;
+        renderDirector();
+        try {
+          const response = await apiFetch("/api/directors/stop", {
+            method: "POST", headers: {"Content-Type": "application/json"}, body: "{}",
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+          directorState = result;
+          directorMessage.textContent = "Director stopped; LED off requested.";
+        } catch (error) {
+          directorMessage.textContent = `Could not stop director cleanly: ${error.message}`;
+        } finally {
+          directorBusy = false;
+          await loadDirectors();
+        }
       });
 
       taskForm.addEventListener("submit", async (event) => {
         event.preventDefault();
         const form = new FormData(event.currentTarget);
-        const robotId = form.get("robot_id");
+        const robotId = String(form.get("robot_id")).trim();
+        const selected = form.get("task_type");
+        const task = taskTypes.find(item => item.id === selected);
+        const taskType = selected === "custom" ? String(form.get("custom_task_type")).trim() : selected;
         let parameters;
         try {
-          parameters = JSON.parse(form.get("parameters") || "{}");
+          if (selected === "custom" && taskTypes.some(item => item.id === taskType)) {
+            throw new Error("Select the listed task to use its safety checks.");
+          }
+          if (task) {
+            await refreshRobotInfo();
+            if (taskForm.elements.robot_id.value.trim() !== robotId ||
+                taskForm.querySelector('button[type="submit"]').disabled) {
+              throw new Error(taskAvailability.textContent || "Robot selection changed.");
+            }
+            parameters = {};
+            for (const parameter of task.parameters) {
+              const value = Number(form.get(parameter.name));
+              if (!Number.isFinite(value) || value > parameter.maximum ||
+                  (parameter.exclusive_minimum ? value <= parameter.minimum : value < parameter.minimum)) {
+                throw new Error(`${parameter.label} is outside the permitted range.`);
+              }
+              parameters[parameter.name] = value;
+            }
+          } else {
+            parameters = JSON.parse(form.get("parameters") || "{}");
+          }
           if (parameters === null || Array.isArray(parameters) || typeof parameters !== "object") {
             throw new Error("Parameters must be a JSON object.");
           }
@@ -592,11 +873,14 @@
           message.textContent = `Invalid parameters: ${error.message}`;
           return;
         }
+        if (task && !window.confirm(
+          `Queue ${task.name} for ${robotId}? This may move the robot. Cancellation is not an emergency stop.`
+        )) return;
         try {
           const response = await apiFetch(`/api/robots/${encodeURIComponent(robotId)}/tasks`, {
             method: "POST",
             headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({task_type: form.get("task_type"), parameters}),
+            body: JSON.stringify({task_type: taskType, parameters}),
           });
           const result = await response.json();
           if (!response.ok) {
@@ -607,6 +891,26 @@
           await refreshRobots();
         } catch (error) {
           message.textContent = `Task was not queued: ${error.message}`;
+        }
+      });
+
+      cancelTask.addEventListener("click", async () => {
+        const robotId = selectedRobotId;
+        const taskId = cancelTask.dataset.taskId;
+        if (!robotId || !taskId) return;
+        cancelTask.disabled = true;
+        try {
+          const response = await apiFetch(
+            `/api/robots/${encodeURIComponent(robotId)}/tasks/${encodeURIComponent(taskId)}/cancel`,
+            {method: "POST"},
+          );
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+          cancelMessage.textContent = "Cancellation requested; a disconnected robot may continue until it reconnects.";
+          await refreshRobots();
+        } catch (error) {
+          cancelMessage.textContent = `Task cancellation failed: ${error.message}`;
+          cancelTask.disabled = false;
         }
       });
 
@@ -658,10 +962,17 @@
 
       loadServerVersion();
       refreshRobots();
+      refreshRobotInfo();
+      loadTaskTypes();
+      loadDirectors();
       connectLiveRobots();
       window.setInterval(() => {
         if (!liveSocket || liveSocket.readyState !== WebSocket.OPEN) refreshRobots();
       }, 1000);
+      window.setInterval(() => {
+        refreshRobotInfo();
+        loadDirectors();
+      }, 5000);
     </script>
   </body>
 </html>

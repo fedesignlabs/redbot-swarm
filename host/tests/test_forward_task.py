@@ -14,7 +14,7 @@ class ForwardTaskParameterTests(unittest.TestCase):
 
     def test_rejects_unsafe_or_misspelled_parameters(self) -> None:
         for values in (
-            {"speed_m_s": 0.051},
+            {"speed_m_s": 0.251}, # this should point to where the max speed is defined
             {"speed_m_s": 0.0},
             {"max_duration_s": 60.1},
             {"max_duration_s": True},

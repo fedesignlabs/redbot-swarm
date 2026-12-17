@@ -10,10 +10,19 @@ from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import HTMLResponse
+from redbot_swarm.motion.forward_task import (
+    DEFAULT_FORWARD_DURATION_S, DEFAULT_FORWARD_SPEED_M_S, FORWARD_TASK_TYPE,
+    MAX_FORWARD_DURATION_S, MAX_FORWARD_SPEED_M_S, ForwardTaskParameters,
+)
 from redbot_swarm.remote.keys import velocity_command_key
 
 from redbot_swarm_server.bus import ServerBus
+from redbot_swarm_server.director import (
+    DIRECTOR_ID, DirectorConflictError, DirectorManager, RangeLedDirector,
+)
 from redbot_swarm_server.models import (
+    DirectorStart,
+    DirectorStop,
     LedLevels,
     LedLevelsResponse,
     RobotView,
@@ -67,6 +76,7 @@ def create_app(
     stale_after_seconds: float = DEFAULT_STALE_AFTER_SECONDS,
     auth_token: str | None = None,
     zenoh_endpoint: str | None = None,
+    director_robot_id: str | None = None,
 ) -> FastAPI:
     if stale_after_seconds < 0:
         raise ValueError("stale_after_seconds must be zero or greater")
@@ -87,15 +97,27 @@ def create_app(
         or os.environ.get("REDBOT_ZENOH_ENDPOINT")
         or "tcp/127.0.0.1:7447"
     )
+    director_id = director_robot_id or os.environ.get("REDBOT_DIRECTOR_ROBOT_ID")
+    if director_id is not None:
+        velocity_command_key(director_id)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.bus = await asyncio.to_thread(ServerBus, store, endpoint)
+        manager = DirectorManager(
+            endpoint, app.state.bus.set_led_levels, RangeLedDirector, director_id
+        )
+        app.state.director_manager = manager
         try:
+            if director_id is not None:
+                await asyncio.to_thread(manager.start, DIRECTOR_ID, director_id)
             yield
         finally:
-            if app.state.bus is not None:
-                await asyncio.to_thread(app.state.bus.close)
+            try:
+                await asyncio.to_thread(manager.close)
+            finally:
+                if app.state.bus is not None:
+                    await asyncio.to_thread(app.state.bus.close)
 
     app = FastAPI(
         title="RedBot Swarm Server MVP",
@@ -107,6 +129,7 @@ def create_app(
     )
     app.state.store = store
     app.state.bus = None
+    app.state.director_manager = None
     require_auth = _auth_dependency(configured_token)
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
@@ -168,6 +191,64 @@ def create_app(
             raise HTTPException(status_code=404, detail="robot info not received")
         return info
 
+    @app.get("/api/directors", dependencies=[Depends(require_auth)])
+    def directors() -> dict[str, Any]:
+        return app.state.director_manager.status()
+
+    @app.post("/api/directors/start", dependencies=[Depends(require_auth)])
+    def start_director(request: DirectorStart) -> dict[str, Any]:
+        _validate_robot_id(request.robot_id)
+        if request.director_id != DIRECTOR_ID:
+            raise HTTPException(status_code=422, detail="unknown director")
+        robot = next(
+            (item for item in store.list_robots(stale_after_seconds)
+             if item["robot_id"] == request.robot_id),
+            None,
+        )
+        info = store.get_robot_info(request.robot_id)
+        if robot is None or not robot["online"]:
+            raise HTTPException(status_code=409, detail="robot is offline or unknown")
+        if info is None or not {"leds", "front_range"}.issubset(info["capabilities"]):
+            raise HTTPException(
+                status_code=409, detail="robot must report leds and front_range capabilities"
+            )
+        import zenoh
+
+        try:
+            app.state.director_manager.start(request.director_id, request.robot_id)
+        except DirectorConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except zenoh.ZError as exc:
+            raise HTTPException(status_code=503, detail="director could not connect to Zenoh") from exc
+        return app.state.director_manager.status()
+
+    @app.post("/api/directors/stop", dependencies=[Depends(require_auth)])
+    def stop_director(request: DirectorStop) -> dict[str, Any]:
+        import zenoh
+
+        try:
+            app.state.director_manager.stop()
+        except DirectorConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (RuntimeError, zenoh.ZError) as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return app.state.director_manager.status()
+
+    @app.get("/api/task-types", dependencies=[Depends(require_auth)])
+    def task_types() -> list[dict[str, Any]]:
+        return [{
+            "id": FORWARD_TASK_TYPE,
+            "name": "Forward until obstacle",
+            "capabilities": ["drive_open_loop", "front_range"],
+            "parameters": [
+                {"name": "speed_m_s", "label": "Speed (m/s)", "default": DEFAULT_FORWARD_SPEED_M_S,
+                 "minimum": 0.0, "exclusive_minimum": True, "maximum": MAX_FORWARD_SPEED_M_S},
+                {"name": "max_duration_s", "label": "Maximum duration (seconds)",
+                 "default": DEFAULT_FORWARD_DURATION_S, "minimum": 1.0,
+                 "exclusive_minimum": False, "maximum": MAX_FORWARD_DURATION_S},
+            ],
+        }]
+
     @app.get(
         "/api/robots/{robot_id}/leds",
         response_model=LedLevelsResponse,
@@ -184,11 +265,13 @@ def create_app(
     )
     def set_led_levels(robot_id: str, levels: LedLevels) -> dict[str, Any]:
         _validate_robot_id(robot_id)
-        saved = store.set_led_levels(robot_id, levels.model_dump())
+        saved = levels.model_dump()
         import zenoh
 
         try:
-            app.state.bus.set_led_levels(robot_id, saved)
+            app.state.director_manager.set_manual_led_levels(robot_id, saved)
+        except DirectorConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except zenoh.ZError as exc:
             raise HTTPException(
                 status_code=503,
@@ -210,6 +293,11 @@ def create_app(
                 status_code=422,
                 detail="task_type must not be blank",
             )
+        if task_type == FORWARD_TASK_TYPE:
+            try:
+                ForwardTaskParameters.parse(request.parameters)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         try:
             return store.create_task(
                 robot_id,

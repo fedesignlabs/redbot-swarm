@@ -51,6 +51,13 @@ class ServerCliTests(unittest.TestCase):
             port=8123,
         )
 
+    def test_director_robot_is_passed_to_server_and_validated(self) -> None:
+        with patch.dict(os.environ, {}, clear=True), patch("uvicorn.run"):
+            self.assertEqual(main(["--director-robot", "robot-01"]), 0)
+            self.assertEqual(os.environ["REDBOT_DIRECTOR_ROBOT_ID"], "robot-01")
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                main(["--director-robot", "not a robot"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,7 +15,9 @@ shows sensor-axis values and approximate tilt. See [wiring](WIRING.md#gy-521-mpu
 Once per second it sends its firmware version and FreeRTOS task health; the
 agent publishes the versions in `RobotInfo` and derives the robot's `health`
 from that report and the UART error counters.
-The image keeps motor outputs disabled; no motor commands are accepted.
+The image accepts guarded open-loop wheel commands. Motion tasks are opt-in
+on the Zero; see [MOTION_TASKS.md](MOTION_TASKS.md) for limitations and
+hardware precautions.
 
 The remote path is a systemd-supervised SSH local forward to a loopback-only
 Zenoh router. There is no direct-LAN Zenoh or HTTP robot transport mode.
@@ -258,8 +260,8 @@ There is no `REDBOT_HIGH_RATE_TELEMETRY` CMake option: snapshots are always
 emitted at 50 Hz, while range sampling remains 10 Hz. Flash the matching
 firmware before starting the agent; an older agent logs and discards the
 firmware's version and health packets once per second. **Keep motors
-disconnected or unpowered**; the bench controller does not enable motor
-outputs.
+disconnected or unpowered** during telemetry acceptance; the bench controller
+can enable motor outputs when it receives wheel commands.
 
 ## Acceptance on hardware
 
@@ -294,6 +296,57 @@ outputs.
    details.
 7. Verify button/buzzer behavior, range freshness, agent/tunnel logs, and a
    reboot recovery. Do not energize motors using this bench image.
+
+## Range-to-LED director experiment
+
+The optional director runs inside the Fleet Server and subscribes directly to
+one robot's `swarm/robot/{id}/telemetry/bench` stream. Start the server with
+`--director-robot robot-01`, or set `REDBOT_DIRECTOR_ROBOT_ID` before starting
+it. Alternatively, start or stop it in the dashboard without restarting the
+server. Dashboard start requires an online robot reporting both `leds` and
+`front_range`; only one director can run at a time. Dashboard changes last until
+the server restarts: a configured command-line or environment auto-start takes
+effect again on restart. Omit both auto-start settings to start with no
+director. Use a robot with a working front range sensor and LEDs; keep motors
+unpowered for this experiment.
+
+Each new valid HC-SR04 result sets all four LEDs to the same brightness:
+20 mm or closer maps to 255, 2000 mm or farther maps to 0, and intermediate
+distances are linearly interpolated. The director ignores repeated and
+out-of-order snapshots. Invalid or missing range data turns the LEDs off; a
+valid reading expires one second after its reported age, checked every 100 ms.
+This freshness estimate does not include network transit time. The director
+also requests off at startup while waiting for data and on orderly shutdown.
+After a crash or network interruption, delivery of an off command cannot be
+guaranteed: LEDs retain their last received level. These LEDs are not safety
+indicators.
+
+LED targets are saved in the server's existing store and published over Zenoh,
+so the agent's recovery query sees the same target. Failed saves or publications
+are logged and retried; an expired target is replaced by off. While a director
+is active, manual LED requests for its robot are rejected; stop the director
+first. Stop requests an off target and reports a failure if it cannot be saved
+or published. Delivery and physical LED output are not acknowledged.
+
+The dashboard task selector lists the supported forward motion task, checks
+reported robot capabilities and exposes its bounded parameters. The server
+validates those parameters again. The advanced custom-task option preserves
+the generic task interface; unsupported tasks are rejected by the Zero.
+Select listed tasks by name rather than entering them as custom tasks, so the
+dashboard applies their capability checks and motion confirmation.
+Cancellation is not an emergency stop and can be delayed until a disconnected
+robot reconnects. See [MOTION_TASKS.md](MOTION_TASKS.md).
+
+For each new valid range result, the server prints the robot ID, snapshot
+index, range, brightness, `range_age_at_snapshot_ms`, and
+`receive_to_publish_ms`. The latter measures elapsed time on the server from
+callback receipt until the Zenoh publish call returns, including persistence;
+it is not a delivery or LED acknowledgement. Snapshot age is measured on the
+Pico at snapshot creation, not on server receipt. Neither value measures
+network transit, UART application, or sensor-to-light latency. Use synchronized
+instrumentation or an external optical measurement for end-to-end latency.
+Snapshots arrive at 50 Hz but repeat the latest approximately 10 Hz range
+result; the director acts once per distinct result.
 
 ## Rollback
 

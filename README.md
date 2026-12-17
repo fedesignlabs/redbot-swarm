@@ -53,9 +53,15 @@ transport. Robot traffic crosses the network through a supervised SSH
 loopback tunnel; the Zero agent has no server URL or bearer-token setting.
 HTTP and authenticated WebSockets remain for the dashboard and administrative
 API. The binary Pico UART at 460800 baud and 50 Hz snapshots are the agent's
-only UART mode; the separate bench firmware keeps motor outputs disabled and
-range sampling at 10 Hz. See [BUS.md](docs/BUS.md) for deployment, security,
+only UART mode; the bench firmware supports guarded open-loop motor commands
+and samples range at 10 Hz. See [BUS.md](docs/BUS.md) for deployment, security,
 hardware acceptance, and rollback procedures.
+
+To opt into a Zenoh-only range-to-LED director for one robot, start the server
+with `--director-robot robot-01`, or start and stop it in the dashboard.
+The dashboard also lists supported robot tasks. See the
+[experiment guide](docs/BUS.md#range-to-led-director-experiment) for director
+behavior and [motion task guide](docs/MOTION_TASKS.md) for drive safety.
 
 ## Develop
 
@@ -164,7 +170,8 @@ buzzer to BCM GPIO17; install the `pi` extra and wire it as described in
 
 The agent requires the static FreeRTOS binary UART firmware described below.
 It reports sensor snapshots to the server and forwards server LED targets.
-The image keeps motor outputs disabled; the agent has no motor-command path.
+The image supports motor commands for the opt-in forward task; keep motor
+power disconnected until the drive and safety hardware have been checked.
 Install the optional Pi GPIO extra only if using the button buzzer:
 
 ```sh
@@ -188,7 +195,7 @@ latest reported values.
 
 The [Pico 2 W controller project](firmware/pico2_controller/) supports
 open-loop L298N output through binary wheel-target packets; the Zero agent
-still does not send motor commands. Use `redbot-uart-test` only for isolated,
+also sends wheel targets for the opt-in forward task. Use `redbot-uart-test` only for isolated,
 explicitly supervised bench experiments. Keep motor power disconnected during
 initial bring-up, verify a separate motor-disable path before attaching
 motors, and never run a standalone tool while the agent owns `/dev/serial0`.

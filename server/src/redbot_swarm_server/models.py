@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, FiniteFloat
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 TaskStatus = Literal[
     "queued", "accepted", "running", "completed", "failed", "cancelled"
@@ -19,6 +19,15 @@ class RobotStateReport(BaseModel):
 class TaskCreate(BaseModel):
     task_type: str = Field(min_length=1, max_length=64)
     parameters: dict[str, Any] = Field(default_factory=dict)
+
+
+class DirectorStart(BaseModel):
+    director_id: str = Field(min_length=1, max_length=64)
+    robot_id: str = Field(min_length=1, max_length=64)
+
+
+class DirectorStop(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
 
 class TaskStatusUpdate(BaseModel):
