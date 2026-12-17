@@ -41,7 +41,7 @@ curl -X POST http://127.0.0.1:8000/api/robots/robot-01/tasks \
 
 If `REDBOT_SERVER_TOKEN` is configured, include
 `-H "Authorization: Bearer <token>"`. The speed defaults to `0.05 m/s` and is
-capped at `0.05 m/s`; the duration defaults to 30 seconds and is capped at
+capped at `0.25 m/s`; the duration defaults to 30 seconds and is capped at
 60 seconds. Invalid parameters fail the task without issuing a nonzero motor
 target.
 
