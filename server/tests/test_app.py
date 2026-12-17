@@ -220,7 +220,7 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual([task["id"] for task in catalog], ["forward_until_obstacle"])
         self.assertEqual(catalog[0]["capabilities"], ["drive_open_loop", "front_range"])
         for parameters in (
-            {"speed_m_s": 0}, {"speed_m_s": 0.06},
+            {"speed_m_s": 0}, {"speed_m_s": 0.26},  # TODO: make this a parameter + 1
             {"max_duration_s": 61}, {"unexpected": 1},
         ):
             with self.subTest(parameters=parameters):
