@@ -236,7 +236,7 @@ and watchdog to wheel targets.
 | Browser | `POST /api/robots/{id}/tasks` | Queue a task | Implemented with a generic task type and parameters |
 | Browser | `PUT /api/robots/{id}/leds` | Set desired brightness for four Pico LEDs | Implemented; saves and publishes the target over Zenoh |
 | Zero agent | `swarm/robot/{id}/state`, `swarm/robot/{id}/info` | Heartbeat, health, capabilities, and software versions | Protobuf over Zenoh; state includes button, bumpers, range, and health from Pico task telemetry; motion remains `unknown` |
-| Zero agent | `swarm/robot/{id}/task/next`, `swarm/robot/{id}/task/status` | Claim and acknowledge tasks | Zenoh queryables; executes the opt-in forward task and retains local state |
+| Zero agent | `swarm/robot/{id}/task/next`, `swarm/robot/{id}/task/status` | Claim and acknowledge tasks | Zenoh queryables; executes the opt-in forward task, retains local state, and optionally announces task start over I2S audio |
 | Zero agent | `swarm/robot/{id}/cmd/leds` | Receive desired LED levels | Zenoh query/subscription; binary LED frame sent to Pico |
 | Pico → Zero | Binary `TEL_SNAPSHOT` on UART1 | Sensor snapshot stream | COBS/CRC16, 460800 8N1; 50 Hz snapshots, 10 Hz range sampling |
 | Pico → Zero | Binary `TEL_INFO_ACK` and `TEL_HEALTH` on UART1 | Firmware version and task health | 1 Hz each; see [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md#32-message-catalogue) |
