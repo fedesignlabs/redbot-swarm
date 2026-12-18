@@ -495,9 +495,10 @@ class ZenohIntegrationTests(unittest.TestCase):
         )
 
         jpeg = b"\xff\xd8" + b"\x00" * 32 + b"\xff\xd9"
-        camera_agent.publish_camera_frame(jpeg)
+        # Republish until cached: like the real stream, a single frame can be
+        # lost if it races subscription declaration on a cold router.
         self.eventually(
-            lambda: None,
+            lambda: camera_agent.publish_camera_frame(jpeg),
             lambda: (
                 (frame := self.bridge.latest_camera_frame("robot-01")) is not None
                 and frame.jpeg == jpeg
@@ -508,12 +509,18 @@ class ZenohIntegrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             camera_agent.publish_camera_frame(b"not a jpeg")
 
-        # ...and a stop command clears the server cache.
-        self.bridge.set_camera_command(
-            "robot-01",
-            {"enabled": False, "fps": None, "width": None, "height": None, "quality": None},
+        # ...and a stop command clears the server cache. Re-issuing the stop
+        # (idempotent) until the cache reads empty absorbs a frame that was
+        # already in flight from the publish loop above, which can otherwise
+        # land after a single clear and repopulate it.
+        stop_command = {
+            "enabled": False, "fps": None, "width": None,
+            "height": None, "quality": None,
+        }
+        self.eventually(
+            lambda: self.bridge.set_camera_command("robot-01", stop_command),
+            lambda: self.bridge.latest_camera_frame("robot-01") is None,
         )
-        self.assertIsNone(self.bridge.latest_camera_frame("robot-01"))
         taken.clear()
         self.eventually(
             lambda: camera_agent.request_camera_command(),
