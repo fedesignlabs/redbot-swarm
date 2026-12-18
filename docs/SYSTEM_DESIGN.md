@@ -410,6 +410,9 @@ isolating experimental C/C++ code and kids' scripts from hardware ownership:
      lightweight C++ detectors (e.g., AprilTags, color/object detection via
      quantized NCNN/TFLite), and optionally publishes throttled JPEG frames for
      operator view or server offload.
+     *Implementation status:* the operator-view half is implemented in the
+     Python agent (Picamera2 capture thread, opt-in JPEG preview per
+     ADR-0015); detection and the separate C++ node remain future work.
    - `redbot-voice`: Captures audio from an onboard USB/I2S microphone on the
      Zero 2 W, runs C++ voice-activity / wake-word detection, and either
      decodes short commands locally or streams short Opus/PCM utterances to the
@@ -521,7 +524,8 @@ Extending `swarm/robot/{robot_id}/...` from
 | `swarm/robot/{id}/sensor/range` | Pub | Protobuf | 10 Hz | Front ultrasonic and optional ToF readings |
 | `swarm/robot/{id}/sensor/safety_io` | Pub | Protobuf | 10 Hz + edge | Bumpers, pause button, active Pico safety reflexes |
 | `swarm/robot/{id}/sensor/scan` | Pub | Protobuf | 5–10 Hz | 2D LiDAR scan ranges/angles |
-| `swarm/robot/{id}/sensor/camera/jpeg` | Pub | `image/jpeg` | 2–10 Hz (drop-oldest) | Compressed camera frames |
+| `swarm/robot/{id}/sensor/camera/jpeg` | Pub | `image/jpeg` | ≤5 Hz (drop-oldest) | Compressed camera frames; implemented per ADR-0015 with robot-configured defaults (2 fps, 640×480, q75), off unless operator-enabled |
+| `swarm/robot/{id}/cmd/camera` | Pub + Queryable | Protobuf | Event (reliable) | Desired preview state (`CameraCommand`); implemented per ADR-0015 |
 | `swarm/robot/{id}/sensor/audio/utterance` | Pub | `audio/opus` | Event-driven | Segmented voice command audio for offload |
 | `swarm/robot/{id}/cmd/vel/{source}` | Pub | Protobuf | 10–20 Hz | Velocity command where `{source}` is `teleop`, `nav`, or `sandbox` |
 | `swarm/robot/{id}/cmd/freeze` | Pub + Queryable | Protobuf | Event (reliable) | Soft E-stop latch / release |

@@ -44,6 +44,49 @@ class BusContractTests(unittest.TestCase):
                 bridge.set_led_levels("robot-01", levels)
             self.assertEqual(store.get_led_levels("robot-01"), levels)
 
+    def test_camera_command_persists_and_clears_cached_frame(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            store = ServerStore(Path(temp) / "camera.sqlite3")
+            bridge = ServerBus.__new__(ServerBus)
+            bridge.store = store
+            bridge._camera_lock = threading.Lock()
+            bridge._camera_frames = {}
+            bridge._closed = False
+            bridge._session = Mock()
+            command = {"enabled": True, "fps": 3, "width": 320,
+                       "height": 240, "quality": 60}
+            bridge.set_camera_command("robot-01", command)
+            self.assertEqual(store.get_camera_command("robot-01"), command)
+
+            jpeg = b"\xff\xd8" + b"\x00" * 8 + b"\xff\xd9"
+            class Sample:
+                key_expr = "swarm/robot/robot-01/sensor/camera/jpeg"
+
+                class payload:
+                    @staticmethod
+                    def to_bytes() -> bytes:
+                        return jpeg
+
+            bridge._receive_camera_frame(Sample())
+            self.assertEqual(
+                bridge.latest_camera_frame("robot-01").jpeg, jpeg
+            )
+
+            invalid = Sample()
+            invalid.payload = type("P", (), {
+                "to_bytes": staticmethod(lambda: b"not a jpeg"),
+            })()
+            bridge._receive_camera_frame(invalid)
+            self.assertEqual(
+                bridge.latest_camera_frame("robot-01").jpeg, jpeg
+            )
+
+            off = {"enabled": False, "fps": None, "width": None,
+                   "height": None, "quality": None}
+            bridge.set_camera_command("robot-01", off)
+            self.assertIsNone(bridge.latest_camera_frame("robot-01"))
+            self.assertEqual(store.get_camera_command("robot-01"), off)
+
     def test_software_versions_are_optional_and_validated(self) -> None:
         self.assertEqual(
             software_versions(RobotInfo(host_version="0.2.0", firmware_board="pico2_w")),
@@ -418,6 +461,85 @@ class ZenohIntegrationTests(unittest.TestCase):
                 lambda: None,
                 lambda: self.agent.take_led_levels() == LedLevels(**target),
             )
+
+    def test_camera_preview_command_and_frame_over_zenoh(self) -> None:
+        from redbot.v1.robot_pb2 import CameraCommand
+        from redbot_swarm.robot_config import CameraConfig
+
+        camera_agent = AgentBus(RobotConfig(
+            "robot-01", ("camera",), self.endpoint, camera=CameraConfig()
+        ))
+        self.addCleanup(lambda: camera_agent.__exit__(None, None, None))
+
+        # Defaults flow from the stored command with zero = robot default.
+        self.bridge.set_camera_command(
+            "robot-01",
+            {"enabled": True, "fps": 3, "width": None, "height": None, "quality": None},
+        )
+        taken: list = []
+
+        def take_once() -> bool:
+            command = camera_agent.take_camera_command()
+            if command is not None:
+                taken.append(command)
+            return bool(taken)
+
+        self.eventually(
+            lambda: camera_agent.request_camera_command(), take_once
+        )
+        enabled, settings = taken[0]
+        self.assertTrue(enabled)
+        self.assertEqual(
+            (settings.fps, settings.width, settings.height, settings.quality),
+            (3, 640, 480, 75),
+        )
+
+        jpeg = b"\xff\xd8" + b"\x00" * 32 + b"\xff\xd9"
+        camera_agent.publish_camera_frame(jpeg)
+        self.eventually(
+            lambda: None,
+            lambda: (
+                (frame := self.bridge.latest_camera_frame("robot-01")) is not None
+                and frame.jpeg == jpeg
+            ),
+        )
+
+        # Invalid frames are rejected by the publisher...
+        with self.assertRaises(ValueError):
+            camera_agent.publish_camera_frame(b"not a jpeg")
+
+        # ...and a stop command clears the server cache.
+        self.bridge.set_camera_command(
+            "robot-01",
+            {"enabled": False, "fps": None, "width": None, "height": None, "quality": None},
+        )
+        self.assertIsNone(self.bridge.latest_camera_frame("robot-01"))
+        taken.clear()
+        self.eventually(
+            lambda: camera_agent.request_camera_command(),
+            lambda: take_once() and taken[0][0] is False,
+        )
+
+        # Drain any duplicate recovery replies queued by the polling loop.
+        while camera_agent.take_camera_command() is not None:
+            pass
+
+        # A malformed command from another publisher is discarded, not applied.
+        camera_agent._session.put(
+            "swarm/robot/robot-01/cmd/camera",
+            CameraCommand(
+                schema_version=1, robot_id="robot-01", enabled=True, fps=99,
+            ).SerializeToString(),
+            encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
+        )
+        time.sleep(0.3)
+        # The malformed publish must not enable streaming. (A duplicate of
+        # the earlier stop command may still be queued by the polling loop;
+        # what matters is that nothing enabled arrives.)
+        applied = []
+        while (command := camera_agent.take_camera_command()) is not None:
+            applied.append(command)
+        self.assertTrue(all(not enabled for enabled, _ in applied))
 
     def poll_task_when_server_answers(self):
         deadline = time.monotonic() + 10.0

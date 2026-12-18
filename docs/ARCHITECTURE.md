@@ -36,9 +36,11 @@ flowchart TB
             zero_agent["redbot-agent<br/>Zenoh + 50 Hz UART"]
             agentdb[("Local SQLite<br/>accepted task")]
             buzzer["Active buzzer<br/>BCM GPIO17"]
+            camera["Camera Module v2.1<br/>CSI, opt-in preview"]
             supervisor -->|"starts / restarts"| zero_agent
             zero_agent -->|"persist task"| agentdb
             zero_agent -->|"Pico button state"| buzzer
+            zero_agent -->|"capture thread (capability-gated)"| camera
             zero_agent <--> tunnel
         end
 
@@ -97,8 +99,9 @@ stopped. See [BUS.md](BUS.md#range-to-led-director-experiment) for the
 mapping, freshness handling, and measurement limits.
 
 The Zero agent in `host/src/redbot_swarm/agent.py` uses Zenoh for state,
-capability announcements, LED commands, and task polling/status. It persists
-the accepted task in local SQLite. The agent requires `REDBOT_ROBOT_CONFIG`
+capability announcements, LED commands, task polling/status, and — when the
+robot reports the `camera` capability — preview commands and JPEG frames. It
+persists the accepted task in local SQLite. The agent requires `REDBOT_ROBOT_CONFIG`
 and a binary UART device; there is no HTTP transport, bearer token, UART-mode
 selector, or telemetry opt-in. The 460800-baud link publishes Pico snapshots
 at 50 Hz while range measurements remain 10 Hz. The agent reports the
@@ -219,6 +222,20 @@ The dashboard stores each robot's desired LED levels through
 created through the HTTP admin API, then claimed and acknowledged over Zenoh.
 Robot state and capabilities travel only on the bus.
 
+Robots reporting the `camera` capability can stream an operator-requested
+preview: the dashboard puts the desired state on
+`PUT /api/robots/{robot_id}/camera`, the server persists and publishes a
+`CameraCommand` on `swarm/robot/{robot_id}/cmd/camera`, and the agent applies
+it on its 1 Hz network step — never on the UART service loop — capturing JPEG
+frames on a dedicated thread to `swarm/robot/{robot_id}/sensor/camera/jpeg`.
+The server keeps only the latest frame in memory and serves it at
+`GET /api/robots/{robot_id}/camera.jpg`; the dashboard polls it only while
+preview is enabled. Streaming is off by default, resumes from the saved
+command after an agent restart, and camera failures degrade `sensors.camera`
+in state reports without affecting UART servicing. The camera is not a safety
+input and never feeds motion control. See
+[ADR-0015](adr/0015-add-on-demand-camera-preview.md).
+
 The current inter-board link is 3.3 V binary UART: the Zero uses
 `/dev/serial0`, and the Pico uses UART1 on GP8 (TX) and GP9 (RX), at 460800
 baud, 8N1. The Zero sends binary LED and wheel commands and receives COBS/CRC16-framed
@@ -238,6 +255,9 @@ and watchdog to wheel targets.
 | Zero agent | `swarm/robot/{id}/state`, `swarm/robot/{id}/info` | Heartbeat, health, capabilities, and software versions | Protobuf over Zenoh; state includes button, bumpers, range, and health from Pico task telemetry; motion remains `unknown` |
 | Zero agent | `swarm/robot/{id}/task/next`, `swarm/robot/{id}/task/status` | Claim and acknowledge tasks | Zenoh queryables; executes the opt-in forward task and retains local state |
 | Zero agent | `swarm/robot/{id}/cmd/leds` | Receive desired LED levels | Zenoh query/subscription; binary LED frame sent to Pico |
+| Browser | `PUT /api/robots/{id}/camera`, `GET /api/robots/{id}/camera`, `GET /api/robots/{id}/camera.jpg` | Operator preview control and latest frame | Implemented; requires reported `camera` capability and an online robot; bearer-authenticated |
+| Zero agent | `swarm/robot/{id}/cmd/camera` | Receive desired preview state | Protobuf `CameraCommand` over Zenoh; subscription plus recovery query |
+| Zero agent | `swarm/robot/{id}/sensor/camera/jpeg` | Publish preview frames | Raw JPEG (`image/jpeg`), ≤256 KiB, drop congestion; server caches latest frame in memory only |
 | Pico → Zero | Binary `TEL_SNAPSHOT` on UART1 | Sensor snapshot stream | COBS/CRC16, 460800 8N1; 50 Hz snapshots, 10 Hz range sampling |
 | Pico → Zero | Binary `TEL_INFO_ACK` and `TEL_HEALTH` on UART1 | Firmware version and task health | 1 Hz each; see [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md#32-message-catalogue) |
 | Admin | `GET /healthz` | Liveness check and server version | Bearer-protected when a token is configured |

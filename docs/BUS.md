@@ -91,6 +91,11 @@ endpoint = "tcp/127.0.0.1:7447"
 List only capabilities present on the robot. Install it at an absolute path
 readable by the service account, for example `/home/pi/robot.toml`.
 
+For a camera-equipped robot, add `"camera"` to the capabilities and,
+optionally, a `[camera]` table with `fps` (1–5), `width`/`height`
+(160–1920), and `quality` (10–95); see
+[Camera preview](#camera-preview).
+
 The protected `/etc/redbot-swarm/agent.env` contains the robot TOML, UART
 device, and optional buzzer configuration, but no server URL, agent token,
 UART mode, or telemetry flag:
@@ -348,6 +353,55 @@ instrumentation or an external optical measurement for end-to-end latency.
 Snapshots arrive at 50 Hz but repeat the latest approximately 10 Hz range
 result; the director acts once per distinct result.
 
+## Camera preview
+
+Robots that report the `camera` capability can stream an operator-requested
+JPEG preview. Streaming is off by default; nothing is captured until an
+operator enables it in the dashboard. The flow mirrors LED targets:
+
+1. `PUT /api/robots/{robot_id}/camera` with
+   `{enabled, fps?, width?, height?, quality?}` (fps 1–5, dimensions
+   160–1920, quality 10–95; omitted fields mean “robot default”). The server
+   requires the robot to be online and reporting the `camera` capability,
+   persists the command in SQLite, publishes a `CameraCommand` on
+   `swarm/robot/{robot_id}/cmd/camera`, and answers the agent's recovery
+   query from the same stored state.
+2. The Zero agent applies the command on its 1 Hz network step — never on
+   the UART service loop — and captures on a dedicated thread. Frames are
+   published on `swarm/robot/{robot_id}/sensor/camera/jpeg` with `image/jpeg`
+   encoding and drop congestion control; a slow consumer drops frames rather
+   than blocking capture. Camera state (`disabled`, `streaming`, `error`, or
+   `stale` after 5 s without a frame) is reported as `sensors.camera` in the
+   normal 1 Hz state report. Failures degrade that sensor only; UART
+   servicing, tasks, and LEDs are unaffected.
+3. The server caches only the latest frame per robot in memory (bounded to
+   256 KiB, framing-checked) and serves it at
+   `GET /api/robots/{robot_id}/camera.jpg` with `Cache-Control: no-store`
+   (404 when no frame has arrived or the latest is older than 5 s) and
+   `GET /api/robots/{robot_id}/camera` for the desired state plus frame age.
+   The dashboard polls the frame only while preview is enabled for the
+   selected robot. Stopping the preview clears the cached frame.
+
+Robot configuration: add `"camera"` to `capabilities` and optionally a
+`[camera]` table (`fps`, `width`, `height`, `quality`); see
+`config/robot.example.toml`. The Zero host image needs `python3-picamera2`
+and `python3-pil` when the capability is enabled; they are imported lazily,
+so robots without a camera do not need them. The camera is not a safety
+input: it never feeds motion tasks or obstacle avoidance. See
+[ADR-0015](adr/0015-add-on-demand-camera-preview.md).
+
+The simulator can exercise the whole path without a Pi:
+`redbot-sim --camera` reports the capability and publishes framing-valid
+placeholder JPEGs while preview is enabled.
+
+Acceptance on hardware: enable preview from the dashboard and confirm the
+viewfinder updates at roughly the requested rate with `sensors.camera`
+reporting `streaming`; run the snapshot monitor and confirm 49–51
+snapshots/s still holds; stop the preview and confirm frames cease, the
+cached frame clears, and the sensor reports `disabled`. Block the camera
+(e.g. disconnect the CSI cable) and confirm the state reports `error` while
+LED/task behaviour is unchanged.
+
 ## Rollback
 
 There is no setting that switches the agent back to HTTP/ASCII or disables
@@ -362,16 +416,24 @@ from `authorized_keys`; never replace the whole file.
 
 The canonical schema is [robot.proto](../proto/redbot/v1/robot.proto).
 Robot keys are `swarm/robot/{robot_id}/state`, `/info`, `/cmd/leds`,
+`/cmd/camera`, `/sensor/camera/jpeg`,
 `/task/next`, `/task/status`, and `/telemetry/bench`. The server serves task
 poll and status as Zenoh queryables; it always replies to a task poll, with an
 absent task when the queue is empty, so silence means the server is
 unreachable. Task parameters travel as JSON text (`parameters_json`) so
 integers survive unchanged. Receivers check schema version, key/payload
-identity, and a 64 KiB payload bound. Capabilities, reported software
-versions, and desired LED state persist on the server. `RobotInfo` version
-fields are empty until reported, and the robot's `software` object in
-`GET /api/robots` omits unreported versions. `GET /healthz` returns the server
-package version. State reports determine robot freshness.
+identity, and a 64 KiB payload bound for structured messages. Capabilities,
+reported software versions, and desired LED state persist on the server.
+`RobotInfo` version fields are empty until reported, and the robot's
+`software` object in `GET /api/robots` omits unreported versions.
+`GET /healthz` returns the server package version. State reports determine
+robot freshness.
+
+Camera preview frames are the one deliberate exception to the structured
+message bound: they travel as raw JFIF payloads with `image/jpeg` encoding,
+bounded to 256 KiB with SOI/EOI framing checks at both ends, and are never
+persisted — the server keeps only the latest frame per robot in memory.
+See [Camera preview](#camera-preview) below.
 
 Generated Python is checked in so runtime installations need no compiler.
 To regenerate with the pinned code generator (use Python 3.11):

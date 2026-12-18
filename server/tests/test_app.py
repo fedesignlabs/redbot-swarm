@@ -25,6 +25,8 @@ class ServerApiTests(unittest.TestCase):
         def make_bus(store, endpoint):
             bus = Mock()
             bus.set_led_levels.side_effect = store.set_led_levels
+            bus.set_camera_command.side_effect = store.set_camera_command
+            bus.latest_camera_frame.return_value = None
             return bus
 
         self.bus_factory = Mock(side_effect=make_bus)
@@ -389,6 +391,89 @@ class ServerApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(response.status_code, 422)
+
+    def test_camera_command_requires_capability_and_online_robot(self) -> None:
+        # No info reported yet -> capability unknown -> 409.
+        response = self.client.put(
+            "/api/robots/robot-01/camera", json={"enabled": True}
+        )
+        self.assertEqual(response.status_code, 409)
+
+        self.client.app.state.store.set_robot_info(
+            "robot-01", ["camera"], {}
+        )
+        self.report_state(self.client)
+        response = self.client.put(
+            "/api/robots/robot-01/camera",
+            json={"enabled": True, "fps": 3, "quality": 60},
+        )
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["robot_id"], "robot-01")
+        self.assertTrue(body["enabled"])
+        self.assertEqual(body["fps"], 3)
+        self.assertIsNone(body["width"])
+        self.assertIsNone(body["latest_frame_at"])
+        self.assertEqual(
+            self.client.get("/api/robots/robot-01/camera").json()["enabled"],
+            True,
+        )
+        self.assertEqual(
+            self.client.get("/api/robots/robot-01/camera.jpg").status_code,
+            404,
+        )
+
+        # Out-of-bounds values are rejected by the request model.
+        for payload in (
+            {"enabled": True, "fps": 6},
+            {"enabled": True, "fps": 0},
+            {"enabled": True, "width": 159},
+            {"enabled": True, "height": 1921},
+            {"enabled": True, "quality": 9},
+            {"enabled": True, "quality": 96},
+            {"enabled": True, "fps": 2.5},
+        ):
+            with self.subTest(payload=payload):
+                self.assertEqual(
+                    self.client.put(
+                        "/api/robots/robot-01/camera", json=payload
+                    ).status_code,
+                    422,
+                )
+
+        # A robot that reported no camera capability is refused even online.
+        self.client.app.state.store.set_robot_info("robot-01", ["leds"], {})
+        self.assertEqual(
+            self.client.put(
+                "/api/robots/robot-01/camera", json={"enabled": True}
+            ).status_code,
+            409,
+        )
+
+    def test_camera_frame_endpoint_serves_latest_jpeg(self) -> None:
+        from datetime import datetime, timezone
+
+        from redbot_swarm_server.bus import LatestCameraFrame
+
+        self.client.app.state.store.set_robot_info("robot-01", ["camera"], {})
+        self.report_state(self.client)
+        jpeg = b"\xff\xd8" + b"\x00" * 8 + b"\xff\xd9"
+        bus = self.client.app.state.bus
+        bus.latest_camera_frame.return_value = LatestCameraFrame(
+            jpeg, datetime.now(timezone.utc)
+        )
+        response = self.client.get("/api/robots/robot-01/camera.jpg")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"], "image/jpeg")
+        self.assertEqual(response.content, jpeg)
+
+        bus.latest_camera_frame.return_value = LatestCameraFrame(
+            jpeg, datetime(2000, 1, 1, tzinfo=timezone.utc)
+        )
+        self.assertEqual(
+            self.client.get("/api/robots/robot-01/camera.jpg").status_code,
+            404,
+        )
 
     def test_invalid_robot_id_and_blank_task_type_are_rejected(self) -> None:
         self.assertEqual(

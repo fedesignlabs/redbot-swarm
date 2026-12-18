@@ -112,6 +112,11 @@ class ServerStore:
                     levels_json TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS camera_commands (
+                    robot_id TEXT PRIMARY KEY REFERENCES robots(robot_id),
+                    command_json TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS robot_info (
                     robot_id TEXT PRIMARY KEY,
                     capabilities_json TEXT NOT NULL,
@@ -297,6 +302,43 @@ class ServerStore:
             ).fetchone()
 
         return _decode_json(row["levels_json"]) if row is not None else None
+
+    def set_camera_command(
+        self,
+        robot_id: str,
+        command: dict[str, Any],
+    ) -> dict[str, Any]:
+        command_json = _encode_json(command)
+        with self._connection() as connection:
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO robots (
+                    robot_id, mode, motion_json, health_json, sensors_json
+                )
+                VALUES (?, 'unknown', '{}', '{}', '{}')
+                """,
+                (robot_id,),
+            )
+            connection.execute(
+                """
+                INSERT INTO camera_commands (robot_id, command_json)
+                VALUES (?, ?)
+                ON CONFLICT(robot_id) DO UPDATE SET
+                    command_json = excluded.command_json
+                """,
+                (robot_id, command_json),
+            )
+
+        return command
+
+    def get_camera_command(self, robot_id: str) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT command_json FROM camera_commands WHERE robot_id = ?",
+                (robot_id,),
+            ).fetchone()
+
+        return _decode_json(row["command_json"]) if row is not None else None
 
     def list_robots(self, stale_after_seconds: float) -> list[dict[str, Any]]:
         now = utc_now()

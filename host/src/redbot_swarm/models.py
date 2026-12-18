@@ -19,6 +19,26 @@ class WheelTargets:
 
 
 @dataclass(frozen=True)
+class CameraSettings:
+    fps: int
+    width: int
+    height: int
+    quality: int
+
+
+MAX_JPEG_BYTES = 256 * 1024
+
+
+def is_valid_jpeg(data: bytes) -> bool:
+    return (
+        isinstance(data, (bytes, bytearray))
+        and 3 <= len(data) <= MAX_JPEG_BYTES
+        and data[:2] == b"\xff\xd8"
+        and data[-2:] == b"\xff\xd9"
+    )
+
+
+@dataclass(frozen=True)
 class LedLevels:
     left_a: int
     left_b: int

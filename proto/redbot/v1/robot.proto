@@ -64,6 +64,18 @@ message TaskStatusUpdate {
   optional string message = 6;
 }
 
+// Operator-requested camera preview state. Zero means "use the robot's
+// configured default" for the numeric fields.
+message CameraCommand {
+  uint32 schema_version = 1;
+  string robot_id = 2;
+  bool enabled = 3;
+  uint32 fps = 4;
+  uint32 width = 5;
+  uint32 height = 6;
+  uint32 quality = 7;
+}
+
 message BenchSnapshot {
   uint32 schema_version = 1;
   string robot_id = 2;
