@@ -395,9 +395,10 @@ isolating experimental C/C++ code and kids' scripts from hardware ownership:
      SWD/reset lines), and ALSA audio output when `speaker_i2s` is present.
    - Drives expressive audio on robots equipped with a tiny **I2S Class-D
      amplifier + mini speaker** (`BCM GPIO18` `BCLK`, `GPIO19` `LRCLK`,
-     `GPIO21` `DOUT`, e.g. `MAX98357A`): plays tones, sound clips, and optional
-     lightweight offline speech synthesis (`bot.say(...)`), while gracefully
-     falling back to `GPIO17` buzzer patterns on robots with only `buzzer`.
+     `GPIO21` `DOUT`, e.g. `MAX98357A`). The current Zero agent supports
+     task-start announcements with `espeak-ng` when `speaker_i2s` is configured
+     and the speaker is the default ALSA output. Richer tones, sound clips, a
+     `bot.say(...)` API, and GPIO17 buzzer-pattern fallback remain planned.
    - Runs the Motion Arbitrator, kinematics, soft battery reserve monitor,
      telemetry publisher, local SQLite task store
      (`~/.redbot-swarm/<robot-id>.sqlite3`), and child-process supervisor for

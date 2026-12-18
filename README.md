@@ -23,15 +23,19 @@ SQLite storage, and a simulated robot. The Zero agent reports state, retains
 accepted tasks locally, and carries robot state, capabilities, LED targets,
 and task traffic over Zenoh. It executes only the opt-in, bounded
 `forward_until_obstacle` task when the robot config declares open-loop drive
-and front-range capabilities. The dashboard and administrative API remain
-HTTP/WebSocket services; other task types are not executed.
+and front-range capabilities. With an I2S speaker configured, it can also
+announce the task name when that task enters the running state. The dashboard
+and administrative API remain HTTP/WebSocket services; other task types are
+not executed.
 
 The Zero 2 W remains the intended host target. An original Zero W can be used
 for interim development with an ARMv6-compatible 32-bit OS and Python 3.11 or
 newer. The host agent requires Zenoh, Protobuf, and PySerial; the optional
-`pi` extra adds GPIO Zero and lgpio for the Zero-side buzzer. Validate
-dependency support and telemetry performance on the Zero W before relying on
-it for the complete robot. See
+`pi` extra adds GPIO Zero and lgpio for the Zero-side buzzer. Task voice
+announcements additionally require `espeak-ng` and an I2S speaker configured
+as the default ALSA output. See the [motion task guide](docs/MOTION_TASKS.md)
+for setup. Validate dependency support and telemetry performance on the Zero
+W before relying on it for the complete robot. See
 [ADR-0005](docs/adr/0005-use-zero-w-as-interim-host.md).
 
 For using a Raspberry Pi 3 Model B+ as the onboard host, see the

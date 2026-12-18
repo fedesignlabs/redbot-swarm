@@ -439,6 +439,43 @@ class ZeroAgentTests(unittest.TestCase):
         )
         self.assertEqual(agent.active_task["status"], "running")
 
+    def test_announces_task_once_after_server_confirms_running(self) -> None:
+        task = {
+            "task_id": "drive-1",
+            "robot_id": self.robot_id,
+            "task_type": "forward_until_obstacle",
+            "parameters": {},
+            "status": "queued",
+        }
+        bus = Mock()
+        bus.next_task.return_value = task
+        bus.request_led_levels.return_value = None
+
+        def update_task_status(task_id, status, progress, message):
+            return {**task, "status": status, "progress": progress, "message": message}
+
+        bus.update_task_status.side_effect = update_task_status
+        announcer = Mock()
+        agent = ZeroAgent(
+            self.robot_id,
+            AgentStateStore(self.state_path, self.robot_id),
+            1.0,
+            FakePicoUartLink(),
+            bus,
+            robot_config=RobotConfig(
+                self.robot_id,
+                ("front_range", "drive_open_loop"),
+                "tcp/localhost:7447",
+                0.03,
+            ),
+            task_announcer=announcer,
+        )
+
+        agent.step(service_uart=False)
+        agent.step(service_uart=False)
+
+        announcer.announce_started.assert_called_once_with("forward_until_obstacle")
+
     def test_server_cancellation_stops_wheels_and_clears_the_active_task(self) -> None:
         task = {
             "task_id": "drive-1",

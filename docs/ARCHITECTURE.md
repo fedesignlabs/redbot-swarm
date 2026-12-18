@@ -253,7 +253,7 @@ and watchdog to wheel targets.
 | Browser | `POST /api/robots/{id}/tasks` | Queue a task | Implemented with a generic task type and parameters |
 | Browser | `PUT /api/robots/{id}/leds` | Set desired brightness for four Pico LEDs | Implemented; saves and publishes the target over Zenoh |
 | Zero agent | `swarm/robot/{id}/state`, `swarm/robot/{id}/info` | Heartbeat, health, capabilities, and software versions | Protobuf over Zenoh; state includes button, bumpers, range, and health from Pico task telemetry; motion remains `unknown` |
-| Zero agent | `swarm/robot/{id}/task/next`, `swarm/robot/{id}/task/status` | Claim and acknowledge tasks | Zenoh queryables; executes the opt-in forward task and retains local state |
+| Zero agent | `swarm/robot/{id}/task/next`, `swarm/robot/{id}/task/status` | Claim and acknowledge tasks | Zenoh queryables; executes the opt-in forward task, retains local state, and optionally announces task start over I2S audio |
 | Zero agent | `swarm/robot/{id}/cmd/leds` | Receive desired LED levels | Zenoh query/subscription; binary LED frame sent to Pico |
 | Browser | `PUT /api/robots/{id}/camera`, `GET /api/robots/{id}/camera`, `GET /api/robots/{id}/camera.jpg` | Operator preview control and latest frame | Implemented; requires reported `camera` capability and an online robot; bearer-authenticated |
 | Zero agent | `swarm/robot/{id}/cmd/camera` | Receive desired preview state | Protobuf `CameraCommand` over Zenoh; subscription plus recovery query |
