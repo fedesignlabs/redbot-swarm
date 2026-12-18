@@ -33,6 +33,7 @@ historical record of why that design was chosen.
 - [ADR-0012: Add HC-SR04 front-range telemetry](0012-add-hcsr04-range-telemetry.md)
 - [ADR-0013: Report bumpers and drive a Zero-side button buzzer](0013-report-bumpers-and-drive-zero-buzzer.md)
 - [ADR-0014: Carry Zero task traffic over Zenoh and drop its HTTP token](0014-carry-zero-tasks-over-zenoh.md)
+- [ADR-0015: Add an operator-requested camera preview on the Zero](0015-add-on-demand-camera-preview.md)
 
 ## Template
 

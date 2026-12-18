@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 import hmac
 from importlib.metadata import PackageNotFoundError, version
 import json
@@ -8,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import HTMLResponse
 from redbot_swarm.motion.forward_task import (
     DEFAULT_FORWARD_DURATION_S, DEFAULT_FORWARD_SPEED_M_S, FORWARD_TASK_TYPE,
@@ -21,6 +22,8 @@ from redbot_swarm_server.director import (
     DIRECTOR_ID, DirectorConflictError, DirectorManager, RangeLedDirector,
 )
 from redbot_swarm_server.models import (
+    CameraCommandRequest,
+    CameraView,
     DirectorStart,
     DirectorStop,
     LedLevels,
@@ -278,6 +281,89 @@ def create_app(
                 detail="LED target saved but bus publication failed; agent will retry",
             ) from exc
         return {"levels": saved}
+
+    @app.get(
+        "/api/robots/{robot_id}/camera",
+        response_model=CameraView,
+        dependencies=[Depends(require_auth)],
+    )
+    def get_camera(robot_id: str) -> dict[str, Any]:
+        _validate_robot_id(robot_id)
+        command = store.get_camera_command(robot_id) or {
+            "enabled": False, "fps": None, "width": None,
+            "height": None, "quality": None,
+        }
+        frame = app.state.bus.latest_camera_frame(robot_id) if app.state.bus else None
+        frame_age = None
+        if frame is not None:
+            frame_age = max(
+                0.0,
+                (datetime.now(timezone.utc) - frame.received_at).total_seconds(),
+            )
+        return {
+            "robot_id": robot_id,
+            "enabled": bool(command["enabled"]),
+            "fps": command.get("fps"),
+            "width": command.get("width"),
+            "height": command.get("height"),
+            "quality": command.get("quality"),
+            "latest_frame_at": frame.received_at if frame is not None else None,
+            "frame_age_seconds": frame_age,
+        }
+
+    @app.put(
+        "/api/robots/{robot_id}/camera",
+        response_model=CameraView,
+        dependencies=[Depends(require_auth)],
+    )
+    def set_camera(robot_id: str, request: CameraCommandRequest) -> dict[str, Any]:
+        _validate_robot_id(robot_id)
+        import zenoh
+
+        try:
+            online = any(
+                item["robot_id"] == robot_id and item["online"]
+                for item in store.list_robots(stale_after_seconds)
+            )
+        except Exception:
+            online = False
+        info = store.get_robot_info(robot_id)
+        if info is None or "camera" not in info["capabilities"]:
+            raise HTTPException(
+                status_code=409, detail="robot must report the camera capability"
+            )
+        if not online:
+            raise HTTPException(status_code=409, detail="robot is offline or unknown")
+        command = request.model_dump()
+        try:
+            app.state.bus.set_camera_command(robot_id, command)
+        except zenoh.ZError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="camera command saved but bus publication failed; agent will retry",
+            ) from exc
+        return get_camera(robot_id)
+
+    @app.get(
+        "/api/robots/{robot_id}/camera.jpg",
+        dependencies=[Depends(require_auth)],
+    )
+    def get_camera_frame(robot_id: str) -> Response:
+        _validate_robot_id(robot_id)
+        frame = app.state.bus.latest_camera_frame(robot_id) if app.state.bus else None
+        if frame is None:
+            raise HTTPException(status_code=404, detail="no camera frame received")
+        age = (datetime.now(timezone.utc) - frame.received_at).total_seconds()
+        if age > 5.0:
+            raise HTTPException(status_code=404, detail="camera frame is stale")
+        return Response(
+            content=frame.jpeg,
+            media_type="image/jpeg",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Frame-Received-At": frame.received_at.isoformat(),
+            },
+        )
 
     @app.post(
         "/api/robots/{robot_id}/tasks",

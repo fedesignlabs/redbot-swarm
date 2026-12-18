@@ -17,6 +17,25 @@ def _is_finite_number(value: object) -> TypeGuard[int | float]:
         return False
 
 
+CAMERA_MIN_FPS = 1
+CAMERA_MAX_FPS = 5
+CAMERA_MIN_DIMENSION = 160
+CAMERA_MAX_DIMENSION = 1920
+CAMERA_MIN_QUALITY = 10
+CAMERA_MAX_QUALITY = 95
+CAMERA_DEFAULT_FPS = 2
+CAMERA_DEFAULT_WIDTH = 640
+CAMERA_DEFAULT_HEIGHT = 480
+CAMERA_DEFAULT_QUALITY = 75
+
+
+def _camera_integer(data: dict, name: str, default: int) -> int:
+    value = data.get(name, default)
+    if type(value) is not int:
+        raise ValueError(f"camera.{name} must be an integer")
+    return value
+
+
 def validate_bus_endpoint(endpoint: str) -> str:
     match = re.fullmatch(r"tcp/(127\.0\.0\.1|localhost):([0-9]{1,5})", endpoint)
     if match is None or not 1 <= int(match.group(2)) <= 65535:
@@ -43,11 +62,46 @@ def validate_capabilities(capabilities: object) -> tuple[str, ...]:
 
 
 @dataclass(frozen=True)
+class CameraConfig:
+    fps: int = CAMERA_DEFAULT_FPS
+    width: int = CAMERA_DEFAULT_WIDTH
+    height: int = CAMERA_DEFAULT_HEIGHT
+    quality: int = CAMERA_DEFAULT_QUALITY
+
+    def __post_init__(self) -> None:
+        bounds = (
+            ("fps", self.fps, CAMERA_MIN_FPS, CAMERA_MAX_FPS),
+            ("width", self.width, CAMERA_MIN_DIMENSION, CAMERA_MAX_DIMENSION),
+            ("height", self.height, CAMERA_MIN_DIMENSION, CAMERA_MAX_DIMENSION),
+            ("quality", self.quality, CAMERA_MIN_QUALITY, CAMERA_MAX_QUALITY),
+        )
+        for name, value, minimum, maximum in bounds:
+            if type(value) is not int or not minimum <= value <= maximum:
+                raise ValueError(
+                    f"camera.{name} must be an integer between {minimum} and {maximum}"
+                )
+
+    @classmethod
+    def from_table(cls, data: object) -> "CameraConfig":
+        if data is None:
+            return cls()
+        if not isinstance(data, dict):
+            raise ValueError("camera configuration must be a table")
+        return cls(
+            fps=_camera_integer(data, "fps", CAMERA_DEFAULT_FPS),
+            width=_camera_integer(data, "width", CAMERA_DEFAULT_WIDTH),
+            height=_camera_integer(data, "height", CAMERA_DEFAULT_HEIGHT),
+            quality=_camera_integer(data, "quality", CAMERA_DEFAULT_QUALITY),
+        )
+
+
+@dataclass(frozen=True)
 class RobotConfig:
     robot_id: str
     capabilities: tuple[str, ...]
     endpoint: str
     wheel_radius_m: float | None = None
+    camera: CameraConfig | None = None
 
     @classmethod
     def load(cls, path: Path) -> "RobotConfig":
@@ -78,9 +132,15 @@ class RobotConfig:
                 raise ValueError("drive_open_loop requires the front_range capability")
             if wheel_radius_m is None:
                 raise ValueError("drive_open_loop requires drive.wheel_radius_m")
+        camera = None
+        if "camera" in capabilities:
+            camera = CameraConfig.from_table(data.get("camera"))
+        elif "camera" in data:
+            raise ValueError("camera configuration requires the camera capability")
         return cls(
             robot_id,
             capabilities,
             validate_bus_endpoint(bus["endpoint"]),
             wheel_radius_m,
+            camera,
         )

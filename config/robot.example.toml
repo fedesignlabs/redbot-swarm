@@ -1,6 +1,14 @@
 robot_id = "robot-01"
 capabilities = ["leds", "button", "bumpers", "front_range"]
 
+# Optional: only for robots reporting the "camera" capability above.
+# Defaults: fps=2, width=640, height=480, quality=75.
+# [camera]
+# fps = 2
+# width = 640
+# height = 480
+# quality = 75
+
 [zenoh]
 # Loopback router, or local end of an authenticated SSH tunnel.
 endpoint = "tcp/127.0.0.1:7447"

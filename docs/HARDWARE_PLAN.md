@@ -33,7 +33,7 @@ and preserve the existing assignments in [WIRING.md](WIRING.md).
 | Battery-voltage-only divider (alternative) | Pico ADC2: GP28/pin 34 | Size the divider for the pack's maximum voltage so the ADC input stays below 3.3 V. |
 | Front/rear bumper switches | Pico: GP1/pin 2 and GP15/pin 20 | Prototype firmware reports both as debounced, active-high inputs; wiring and switch topology remain to be verified. |
 | 2D lidar | Zero 2 W USB OTG | Choose a USB model; a powered OTG hub may be required. Avoid competing for the UART used by the Pico. |
-| Camera | Zero 2 W CSI connector | Use the correct cable for the 22-pin Zero connector and the selected camera. |
+| Camera | Zero CSI connector | Camera Module v2.1 selected and connected to the interim Zero W (15-pin CSI cable). Operator-requested JPEG preview implemented (ADR-0015); detection not yet implemented. |
 
 The HC-SR04 remains on Pico GP20/pin 26 (TRIG) and GP21/pin 27 (ECHO through
 a divider) in the current prototype. Decide whether it is sufficient for the
@@ -71,7 +71,8 @@ verified wiring schematic.
   per wheel revolution; use these to select the motor driver and encoder
   interface.
 - Decide whether the final navigation requirements need only short-range
-  obstacle detection, a 2D lidar, a camera, or a combination.
+  obstacle detection, a 2D lidar, a camera, or a combination. (Interim
+  answer: camera preview only, per ADR-0015; perception work remains open.)
 - Choose the battery chemistry and maximum voltage before sizing the voltage
   divider, current monitor, fuse, and regulators.
 - Confirm bumper placement, switch behavior, and the independent emergency-

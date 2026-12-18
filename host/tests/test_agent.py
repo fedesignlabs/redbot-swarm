@@ -18,8 +18,9 @@ from redbot_swarm.agent import (
     main,
 )
 from redbot_swarm.bus_errors import BusUnavailableError
-from redbot_swarm.models import LedLevels, WheelTargets
-from redbot_swarm.robot_config import RobotConfig
+from redbot_swarm.camera import CameraStream
+from redbot_swarm.models import CameraSettings, LedLevels, WheelTargets
+from redbot_swarm.robot_config import CameraConfig, RobotConfig
 from redbot_swarm.protocol import UartPacket, encode_packet
 from redbot_swarm.uart import (
     TEL_RANGE,
@@ -614,6 +615,143 @@ class ZeroAgentTests(unittest.TestCase):
         self.assertIsNone(store.load_active_task())
         self.assertIsNone(agent.active_task)
         self.assertGreaterEqual(bus.request_led_levels.call_count, 1)
+
+    def test_camera_status_reports_disabled_streaming_error_and_stale(self) -> None:
+        bus = Mock()
+        bus.take_led_levels.return_value = None
+        bus.take_camera_command.return_value = None
+        bus.next_task.return_value = None
+        uart = FakePicoUartLink()
+        settings = CameraSettings(fps=2, width=640, height=480, quality=75)
+        published: list[bytes] = []
+        statuses: list = []
+        stream = CameraStream(
+            Mock(side_effect=AssertionError("backend must not be opened")),
+            published.append,
+            lambda status, error: statuses.append((status, error)),
+        )
+        config = RobotConfig(
+            self.robot_id, ("camera",), "tcp/127.0.0.1:7447",
+            camera=CameraConfig(),
+        )
+        store = AgentStateStore(self.state_path, self.robot_id)
+        agent = ZeroAgent(
+            self.robot_id, store, 1.0, uart, bus,
+            robot_config=config, camera_stream=stream,
+        )
+
+        def camera_sensor() -> dict:
+            agent._report_state()
+            return bus.report_state.call_args.args[0]["sensors"]["camera"]
+
+        self.assertEqual(camera_sensor(), {"status": "disabled"})
+        agent._camera_status_changed("streaming", None)
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
+            agent._publish_camera_frame(b"\xff\xd8\xff\xd9")
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.1):
+            reported = camera_sensor()
+        self.assertEqual(reported["status"], "streaming")
+        self.assertIn("last_frame_age_s", reported)
+        with patch("redbot_swarm.agent.time.monotonic", return_value=200.0):
+            self.assertEqual(camera_sensor(), {"status": "stale"})
+        agent._camera_status_changed("error", "no camera found")
+        self.assertEqual(
+            camera_sensor(), {"status": "error", "error": "no camera found"}
+        )
+
+    def test_camera_command_applies_on_network_step_not_uart_loop(self) -> None:
+        bus = Mock()
+        bus.take_led_levels.return_value = None
+        bus.next_task.return_value = None
+        settings = CameraSettings(fps=2, width=640, height=480, quality=75)
+        bus.take_camera_command.return_value = (True, settings)
+        uart = FakePicoUartLink()
+        stream = Mock()
+        stream.enabled = True
+        config = RobotConfig(
+            self.robot_id, ("camera",), "tcp/127.0.0.1:7447",
+            camera=CameraConfig(),
+        )
+        store = AgentStateStore(self.state_path, self.robot_id)
+        agent = ZeroAgent(
+            self.robot_id, store, 1.0, uart, bus,
+            robot_config=config, camera_stream=stream,
+        )
+
+        agent._service_uart(time.monotonic())
+        stream.configure.assert_not_called()
+
+        agent.step(service_uart=False)
+        stream.configure.assert_called_once_with(True, settings)
+        self.assertEqual(agent._camera_status, "streaming")
+
+    def test_camera_command_ignores_malformed_bus_values(self) -> None:
+        bus = Mock()
+        bus.take_led_levels.return_value = None
+        bus.take_camera_command.return_value = Mock()  # bare Mock bus default
+        uart = FakePicoUartLink()
+        stream = Mock()
+        config = RobotConfig(
+            self.robot_id, ("camera",), "tcp/127.0.0.1:7447",
+            camera=CameraConfig(),
+        )
+        store = AgentStateStore(self.state_path, self.robot_id)
+        agent = ZeroAgent(
+            self.robot_id, store, 1.0, uart, bus,
+            robot_config=config, camera_stream=stream,
+        )
+        agent._service_camera()
+        stream.configure.assert_not_called()
+
+    def test_camera_stream_does_not_slow_uart_service(self) -> None:
+        # Regression guard: JPEG capture/publish runs on its own thread; the
+        # agent's UART service loop must keep its ~5 ms cadence in step().
+        jpeg = b"\xff\xd8" + b"\x00" * 64 + b"\xff\xd9"
+
+        class FastBackend:
+            def open(self, settings) -> None:
+                pass
+
+            def capture_jpeg(self) -> bytes:
+                return jpeg
+
+            def close(self) -> None:
+                pass
+
+        bus = Mock()
+        bus.take_led_levels.return_value = None
+        bus.take_camera_command.return_value = None
+        uart = FakePicoUartLink()
+        published: list[bytes] = []
+        stream = CameraStream(
+            FastBackend, published.append, lambda status, error: None
+        )
+        config = RobotConfig(
+            self.robot_id, ("camera", "leds", "button", "bumpers", "front_range"),
+            "tcp/127.0.0.1:7447", camera=CameraConfig(),
+        )
+        store = AgentStateStore(self.state_path, self.robot_id)
+        agent = ZeroAgent(
+            self.robot_id, store, 1.0, uart, bus,
+            robot_config=config, camera_stream=stream,
+        )
+        stream.configure(
+            True, CameraSettings(fps=5, width=640, height=480, quality=75)
+        )
+        iterations = 0
+        started = time.monotonic()
+        try:
+            while time.monotonic() - started < 1.0:
+                agent._service_uart(time.monotonic())
+                iterations += 1
+                time.sleep(0.005)
+        finally:
+            stream.stop()
+        # 200 iterations expected at 5 ms; allow generous scheduling slack
+        # but fail loudly if camera work serialized the UART loop (a
+        # serialized loop would manage only a handful of iterations).
+        self.assertGreaterEqual(iterations, 40)
+        self.assertGreaterEqual(len(published), 2)
 
     def test_state_database_migrates_button_fields(self) -> None:
         with sqlite3.connect(self.state_path) as connection:

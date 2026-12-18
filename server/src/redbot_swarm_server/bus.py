@@ -1,5 +1,7 @@
 import logging
 import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from threading import Lock
 
 from google.protobuf.message import DecodeError
@@ -7,13 +9,16 @@ from pydantic import ValidationError
 import zenoh
 
 from redbot.v1.robot_pb2 import (
-    NextTaskReply, RobotInfo, RobotState, TaskStatusUpdate as TaskStatusMessage,
+    CameraCommand, NextTaskReply, RobotInfo, RobotState,
+    TaskStatusUpdate as TaskStatusMessage,
 )
 from redbot_swarm.bus import (
-    SCHEMA_VERSION, decode_message, led_message, open_bus, robot_key,
-    state_report, task_message,
+    SCHEMA_VERSION, camera_message, decode_message, led_message, open_bus,
+    robot_key, state_report, task_message,
 )
-from redbot_swarm.models import LedLevels
+from redbot_swarm.models import (
+    MAX_JPEG_BYTES, CameraSettings, LedLevels, is_valid_jpeg,
+)
 from redbot_swarm.robot_config import validate_capabilities
 from redbot_swarm_server.models import RobotStateReport, TaskStatusUpdate
 from redbot_swarm_server.store import (
@@ -25,6 +30,13 @@ LOGGER = logging.getLogger(__name__)
 MAX_ERROR_REPLY_CHARACTERS = 256
 MAX_SOFTWARE_VERSION_CHARACTERS = 64
 SOFTWARE_FIELDS = ("host_version", "firmware_version", "firmware_board")
+CAMERA_FRAME_STALE_AFTER_SECONDS = 5.0
+
+
+@dataclass(frozen=True)
+class LatestCameraFrame:
+    jpeg: bytes
+    received_at: datetime
 
 
 def software_versions(message: RobotInfo) -> dict[str, str]:
@@ -46,6 +58,8 @@ class ServerBus:
         self.store = store
         self._callback_lock = Lock()
         self._led_lock = Lock()
+        self._camera_lock = Lock()
+        self._camera_frames: dict[str, LatestCameraFrame] = {}
         self._closed = False
         self._session = open_bus(endpoint)
         try:
@@ -55,8 +69,14 @@ class ServerBus:
             self._infos = self._session.declare_subscriber(
                 "swarm/robot/*/info", self._receive_info
             )
+            self._camera_frames_subscriber = self._session.declare_subscriber(
+                "swarm/robot/*/sensor/camera/jpeg", self._receive_camera_frame
+            )
             self._leds = self._session.declare_queryable(
                 "swarm/robot/*/cmd/leds", self._reply_leds
+            )
+            self._camera_commands = self._session.declare_queryable(
+                "swarm/robot/*/cmd/camera", self._reply_camera
             )
             self._next_tasks = self._session.declare_queryable(
                 "swarm/robot/*/task/next", self._reply_next_task
@@ -132,6 +152,64 @@ class ServerBus:
                     )
         except (ValueError, sqlite3.Error, zenoh.ZError):
             LOGGER.exception("Could not reply to LED bus query")
+
+    def _receive_camera_frame(self, sample: zenoh.Sample) -> None:
+        with self._camera_lock:
+            if self._closed:
+                return
+            try:
+                robot_id = str(sample.key_expr).split("/")[2]
+                key = robot_key(robot_id, "sensor/camera/jpeg")
+                if str(sample.key_expr) != key:
+                    return
+                jpeg = sample.payload.to_bytes()
+                if not is_valid_jpeg(jpeg):
+                    LOGGER.warning("Discarded invalid camera frame from %s", robot_id)
+                    return
+                self._camera_frames[robot_id] = LatestCameraFrame(
+                    bytes(jpeg), datetime.now(timezone.utc)
+                )
+            except Exception:
+                LOGGER.exception("Could not store camera frame")
+
+    def latest_camera_frame(self, robot_id: str) -> LatestCameraFrame | None:
+        with self._camera_lock:
+            return self._camera_frames.get(robot_id)
+
+    def _reply_camera(self, query: zenoh.Query) -> None:
+        with self._callback_lock:
+            if not self._closed:
+                self._send_camera_reply(query)
+
+    def _send_camera_reply(self, query: zenoh.Query) -> None:
+        parts = str(query.key_expr).split("/")
+        if len(parts) != 5:
+            LOGGER.warning("Discarded camera query without an exact robot key: %s", query.key_expr)
+            return
+        robot_id = parts[2]
+        try:
+            key = robot_key(robot_id, "cmd/camera")
+            if str(query.key_expr) != key:
+                raise ValueError("camera query must name one robot")
+            with self._camera_lock:
+                command = self.store.get_camera_command(robot_id)
+                if command is not None:
+                    message = camera_message(
+                        robot_id,
+                        bool(command["enabled"]),
+                        CameraSettings(
+                            fps=int(command["fps"]) if command.get("fps") else 0,
+                            width=int(command["width"]) if command.get("width") else 0,
+                            height=int(command["height"]) if command.get("height") else 0,
+                            quality=int(command["quality"]) if command.get("quality") else 0,
+                        ),
+                    )
+                    query.reply(
+                        key, message.SerializeToString(),
+                        encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
+                    )
+        except (ValueError, KeyError, sqlite3.Error, zenoh.ZError):
+            LOGGER.exception("Could not reply to camera bus query")
 
     def _task_query_robot_id(self, query: zenoh.Query, suffix: str) -> str | None:
         parts = str(query.key_expr).split("/")
@@ -221,6 +299,27 @@ class ServerBus:
         key = robot_key(robot_id, "cmd/leds")
         with self._led_lock:
             self.store.set_led_levels(robot_id, levels)
+            self._session.put(
+                key, message.SerializeToString(),
+                encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
+            )
+
+    def set_camera_command(self, robot_id: str, command: dict[str, object]) -> None:
+        message = camera_message(
+            robot_id,
+            bool(command["enabled"]),
+            CameraSettings(
+                fps=int(command["fps"]) if command.get("fps") else 0,
+                width=int(command["width"]) if command.get("width") else 0,
+                height=int(command["height"]) if command.get("height") else 0,
+                quality=int(command["quality"]) if command.get("quality") else 0,
+            ),
+        )
+        key = robot_key(robot_id, "cmd/camera")
+        with self._camera_lock:
+            self.store.set_camera_command(robot_id, command)
+            if not command["enabled"]:
+                self._camera_frames.pop(robot_id, None)
             self._session.put(
                 key, message.SerializeToString(),
                 encoding=zenoh.Encoding.APPLICATION_PROTOBUF,

@@ -10,11 +10,16 @@ import zenoh
 
 from redbot.v1.robot_pb2 import (
     BenchSnapshot as BenchSnapshotMessage,
-    LedCommand, NextTaskReply, RobotInfo, RobotState, Task, TaskStatusUpdate,
+    CameraCommand, LedCommand, NextTaskReply, RobotInfo, RobotState, Task,
+    TaskStatusUpdate,
 )
 from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
-from redbot_swarm.models import LedLevels
-from redbot_swarm.robot_config import RobotConfig, validate_bus_endpoint
+from redbot_swarm.models import MAX_JPEG_BYTES, CameraSettings, LedLevels, is_valid_jpeg
+from redbot_swarm.robot_config import (
+    CAMERA_MAX_DIMENSION, CAMERA_MAX_FPS, CAMERA_MAX_QUALITY,
+    CAMERA_MIN_DIMENSION, CAMERA_MIN_FPS, CAMERA_MIN_QUALITY, RobotConfig,
+    validate_bus_endpoint,
+)
 from redbot_swarm.uart import BenchSnapshot
 
 LOGGER = logging.getLogger(__name__)
@@ -24,7 +29,7 @@ TASK_REQUEST_TIMEOUT_SECONDS = 3.0
 BusMessage = TypeVar(
     "BusMessage",
     RobotInfo, RobotState, LedCommand, Task, NextTaskReply, TaskStatusUpdate,
-    BenchSnapshotMessage,
+    BenchSnapshotMessage, CameraCommand,
 )
 
 
@@ -93,6 +98,37 @@ def state_report(message: RobotState) -> dict:
     }
 
 
+def camera_message(
+    robot_id: str, enabled: bool, settings: CameraSettings
+) -> CameraCommand:
+    return CameraCommand(
+        schema_version=SCHEMA_VERSION,
+        robot_id=robot_id,
+        enabled=enabled,
+        fps=settings.fps,
+        width=settings.width,
+        height=settings.height,
+        quality=settings.quality,
+    )
+
+
+def validate_camera_settings(
+    fps: int, width: int, height: int, quality: int
+) -> CameraSettings:
+    bounds = (
+        ("fps", fps, CAMERA_MIN_FPS, CAMERA_MAX_FPS),
+        ("width", width, CAMERA_MIN_DIMENSION, CAMERA_MAX_DIMENSION),
+        ("height", height, CAMERA_MIN_DIMENSION, CAMERA_MAX_DIMENSION),
+        ("quality", quality, CAMERA_MIN_QUALITY, CAMERA_MAX_QUALITY),
+    )
+    for name, value, minimum, maximum in bounds:
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise ValueError(
+                f"camera {name} must be an integer between {minimum} and {maximum}"
+            )
+    return CameraSettings(fps=fps, width=width, height=height, quality=quality)
+
+
 def led_message(robot_id: str, levels: LedLevels) -> LedCommand:
     return LedCommand(
         schema_version=SCHEMA_VERSION,
@@ -152,12 +188,18 @@ class AgentBus:
     def __init__(self, config: RobotConfig) -> None:
         self.config = config
         self._levels: Queue[LedLevels] = Queue(maxsize=1)
+        self._camera_commands: Queue[tuple[bool, CameraSettings]] = Queue(maxsize=1)
+        self._camera_frames_dropped = 0
         self._snapshot_publish_failed = False
         self._session = open_bus(config.endpoint)
         try:
             self._subscriber = self._session.declare_subscriber(
                 robot_key(config.robot_id, "cmd/leds"), self._receive_leds
             )
+            if "camera" in config.capabilities:
+                self._camera_subscriber = self._session.declare_subscriber(
+                    robot_key(config.robot_id, "cmd/camera"), self._receive_camera
+                )
             self._info = RobotInfo(
                 schema_version=SCHEMA_VERSION,
                 robot_id=config.robot_id,
@@ -221,6 +263,86 @@ class AgentBus:
             self._receive_leds(reply.ok)
         else:
             LOGGER.warning("LED bus query failed: %s", reply.err)
+
+    def _receive_camera(self, sample: zenoh.Sample) -> None:
+        try:
+            command = self._decode_camera(sample.key_expr, sample.payload.to_bytes())
+            if command is None:
+                return
+            try:
+                self._camera_commands.get_nowait()
+            except Empty:
+                pass
+            try:
+                self._camera_commands.put_nowait(command)
+            except Full:
+                LOGGER.warning("Discarded concurrent camera update; next query will recover it")
+        except (DecodeError, ValueError) as exc:
+            LOGGER.warning("Discarded invalid camera bus command: %s", exc)
+
+    def _decode_camera(
+        self, key_expr: object, payload: bytes
+    ) -> tuple[bool, CameraSettings] | None:
+        try:
+            key = robot_key(self.config.robot_id, "cmd/camera")
+        except ValueError:
+            return None
+        if str(key_expr) != key or len(payload) > MAX_MESSAGE_BYTES:
+            return None
+        message = decode_message(CameraCommand, payload, self.config.robot_id)
+        defaults = self.config.camera
+        if defaults is None:
+            return None
+
+        def choose(value: int, fallback: int) -> int:
+            return fallback if value == 0 else value
+
+        settings = validate_camera_settings(
+            choose(message.fps, defaults.fps),
+            choose(message.width, defaults.width),
+            choose(message.height, defaults.height),
+            choose(message.quality, defaults.quality),
+        )
+        return message.enabled, settings
+
+    def _receive_camera_reply(self, reply: zenoh.Reply) -> None:
+        if reply.ok is not None:
+            self._receive_camera(reply.ok)
+        else:
+            LOGGER.warning("Camera bus query failed: %s", reply.err)
+
+    def request_camera_command(self) -> None:
+        if "camera" not in self.config.capabilities:
+            return
+        try:
+            self._session.get(
+                robot_key(self.config.robot_id, "cmd/camera"),
+                self._receive_camera_reply,
+                timeout=1.0,
+            )
+        except zenoh.ZError as exc:
+            raise BusUnavailableError(f"could not request camera command: {exc}") from exc
+
+    def take_camera_command(self) -> tuple[bool, CameraSettings] | None:
+        try:
+            return self._camera_commands.get_nowait()
+        except Empty:
+            return None
+
+    def publish_camera_frame(self, jpeg: bytes) -> None:
+        if not is_valid_jpeg(jpeg):
+            self._camera_frames_dropped += 1
+            raise ValueError("camera frame is not a bounded JPEG")
+        try:
+            self._session.put(
+                robot_key(self.config.robot_id, "sensor/camera/jpeg"),
+                bytes(jpeg),
+                encoding=zenoh.Encoding.IMAGE_JPEG,
+                congestion_control=zenoh.CongestionControl.DROP,
+                express=True,
+            )
+        except zenoh.ZError as exc:
+            raise BusUnavailableError(f"could not publish camera frame: {exc}") from exc
 
     def report_state(self, report: dict) -> None:
         try:

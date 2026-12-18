@@ -179,6 +179,26 @@ to the matching revision. With motors unpowered, check the dashboard while gentl
 tilting the sensor; values should change and return to approximately 1 g in
 total when stationary.
 
+## Camera Module v2.1 on the Zero (CSI)
+
+The Camera Module v2.1 (OV5647, fixed focus) connects to the Zero's CSI
+connector. Zero boards use the small 15-way connector, so use a 15-to-15-pin
+CSI cable (the board's original large-connector cable will not seat). With
+power off, lift the connector latch, insert the cable blue-side toward the
+Ethernet/USB side (away from the board edge with the HDMI connector on
+Zero W/Zero 2 W — verify against the board silkscreen), and lock the latch
+without forcing it. The camera draws power from the CSI rail; it has no
+separate supply and no GPIO wiring, and it never connects to the Pico.
+
+Software: on Raspberry Pi OS the camera is captured with Picamera2
+(`python3-picamera2` + `python3-pil` for JPEG encoding) by the agent when the
+robot reports the `camera` capability. Preview is off by default and starts
+only from the dashboard; see [BUS.md](BUS.md#camera-preview). First checks
+with motors unpowered: `rpicam-hello --list-cameras` (Bookworm and later) or
+`vcgencmd get_camera`, then a still capture, confirming the sensor is
+detected and the image is upright and in focus at bench distance before
+aiming it on the chassis. Do not hot-plug the CSI cable with power applied.
+
 ## Zero 2 W button buzzer
 
 Use an active buzzer driven from Zero 2 W BCM GPIO17 (physical header pin 11)

@@ -47,6 +47,25 @@ class LedLevelsResponse(BaseModel):
     levels: LedLevels | None
 
 
+class CameraCommandRequest(BaseModel):
+    enabled: bool
+    fps: int | None = Field(default=None, ge=1, le=5, strict=True)
+    width: int | None = Field(default=None, ge=160, le=1920, strict=True)
+    height: int | None = Field(default=None, ge=160, le=1920, strict=True)
+    quality: int | None = Field(default=None, ge=10, le=95, strict=True)
+
+
+class CameraView(BaseModel):
+    robot_id: str
+    enabled: bool
+    fps: int | None
+    width: int | None
+    height: int | None
+    quality: int | None
+    latest_frame_at: datetime | None
+    frame_age_seconds: float | None
+
+
 class TaskView(BaseModel):
     task_id: str
     robot_id: str

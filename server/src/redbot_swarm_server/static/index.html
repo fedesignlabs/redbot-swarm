@@ -66,6 +66,13 @@
       input[type="range"] { padding: 0; }
       textarea { min-height: 3rem; }
       #led-form { grid-template-columns: minmax(0, 1fr); }
+      .camera-view { position: relative; background: #10151a; border: 1px solid #343a40; border-radius: .5rem; min-height: 180px; display: grid; place-items: center; overflow: hidden; }
+      .camera-view img { display: block; width: 100%; max-width: 640px; height: auto; }
+      .camera-placeholder { color: #cbd2d5; padding: 2rem 1rem; text-align: center; }
+      .camera-controls { display: flex; gap: .5rem; flex-wrap: wrap; align-items: end; margin-top: .5rem; }
+      .camera-controls label { min-width: 110px; }
+      .camera-controls button { background: #135ba1; color: white; border: 0; border-radius: .3rem; padding: .6rem; cursor: pointer; }
+      .camera-stale { border-color: #98312b; }
       form button { background: #135ba1; color: white; border: 0; border-radius: .3rem; padding: .6rem; cursor: pointer; }
       button:disabled { opacity: .55; cursor: not-allowed; }
       #task-parameters { display: contents; }
@@ -207,6 +214,22 @@
         </form>
         <p id="led-message" class="muted" aria-live="polite"></p>
         <p id="led-ownership" class="muted"></p>
+        <p class="section-label">Camera</p>
+        <div class="camera-view" id="camera-view">
+          <p class="camera-placeholder" id="camera-placeholder">No camera preview. Robots reporting the <code>camera</code> capability can stream a preview here.</p>
+          <img id="camera-image" alt="" hidden>
+        </div>
+        <form id="camera-form" aria-label="Control selected robot camera preview">
+          <div class="camera-controls">
+            <label>FPS (1–5, blank = robot default)<input name="fps" type="number" min="1" max="5" step="1"></label>
+            <label>Width (blank = default)<input name="width" type="number" min="160" max="1920" step="1"></label>
+            <label>Height (blank = default)<input name="height" type="number" min="160" max="1920" step="1"></label>
+            <label>Quality 10–95 (blank = default)<input name="quality" type="number" min="10" max="95" step="1"></label>
+            <button type="submit" name="action" value="start">Look</button>
+            <button type="submit" name="action" value="stop">Stop</button>
+          </div>
+        </form>
+        <p id="camera-message" class="muted" aria-live="polite"></p>
         <p class="section-label">Latest task</p>
         <p id="task-detail"></p>
         <button id="cancel-task" type="button" hidden>Cancel task</button>
@@ -262,6 +285,11 @@
       const directorStop = document.getElementById("director-stop");
       const cancelTask = document.getElementById("cancel-task");
       const cancelMessage = document.getElementById("cancel-message");
+      const cameraForm = document.getElementById("camera-form");
+      const cameraImage = document.getElementById("camera-image");
+      const cameraPlaceholder = document.getElementById("camera-placeholder");
+      const cameraMessage = document.getElementById("camera-message");
+      const cameraView = document.getElementById("camera-view");
       const ledForm = document.getElementById("led-form");
       const ledMessage = document.getElementById("led-message");
       const ledFields = ["left_a", "left_b", "right_a", "right_b"];
@@ -283,6 +311,11 @@
       let robotInfo = null;
       let robotInfoId = null;
       let robotInfoRequestId = 0;
+      let cameraRobotId = null;
+      let cameraEnabled = false;
+      let cameraFrameTimer = null;
+      let cameraStatusTimer = null;
+      let cameraBusy = false;
       const imuAxes = {};
       for (const [kind, limit] of [["accel", 2], ["gyro", 250]]) {
         imuAxes[kind] = {};
@@ -564,6 +597,104 @@
         }
       }
 
+      function stopCameraPolling() {
+        window.clearInterval(cameraFrameTimer);
+        window.clearInterval(cameraStatusTimer);
+        cameraFrameTimer = null;
+        cameraStatusTimer = null;
+      }
+
+      function clearCameraImage() {
+        if (cameraImage.src) URL.revokeObjectURL(cameraImage.src);
+        cameraImage.removeAttribute("src");
+      }
+
+      function showCameraPlaceholder(text) {
+        cameraImage.hidden = true;
+        clearCameraImage();
+        cameraPlaceholder.hidden = false;
+        cameraPlaceholder.textContent = text;
+        cameraView.classList.remove("camera-stale");
+      }
+
+      async function pollCameraFrame() {
+        if (!cameraEnabled || !cameraRobotId || selectedRobotId !== cameraRobotId) return;
+        try {
+          const response = await apiFetch(
+            `/api/robots/${encodeURIComponent(cameraRobotId)}/camera.jpg`
+          );
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const blob = await response.blob();
+          if (selectedRobotId !== cameraRobotId || !cameraEnabled) return;
+          clearCameraImage();
+          cameraImage.src = URL.createObjectURL(blob);
+          cameraImage.hidden = false;
+          cameraPlaceholder.hidden = true;
+          cameraView.classList.remove("camera-stale");
+        } catch (error) {
+          if (selectedRobotId === cameraRobotId && cameraEnabled) {
+            cameraView.classList.add("camera-stale");
+            cameraMessage.textContent = `Camera frame unavailable: ${error.message}`;
+          }
+        }
+      }
+
+      async function refreshCameraState() {
+        const robotId = selectedRobotId;
+        if (!robotId) {
+          stopCameraPolling();
+          cameraEnabled = false;
+          cameraRobotId = null;
+          showCameraPlaceholder("Select a robot with a camera to start a preview.");
+          return;
+        }
+        if (robotId !== cameraRobotId) {
+          stopCameraPolling();
+          cameraEnabled = false;
+          cameraRobotId = robotId;
+          showCameraPlaceholder("Loading camera state…");
+        }
+        try {
+          const response = await apiFetch(`/api/robots/${encodeURIComponent(robotId)}/camera`);
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+          if (selectedRobotId !== robotId) return;
+          const infoReady = robotInfo && robotInfoId === robotId;
+          const caps = infoReady ? robotInfo.capabilities : [];
+          const hasCamera = Array.isArray(caps) && caps.includes("camera");
+          // Until the capability report loads, trust the server's enabled
+          // flag; only a loaded report without "camera" disables preview.
+          cameraEnabled = !!result.enabled && (!infoReady || hasCamera);
+          if (infoReady && !hasCamera) {
+            stopCameraPolling();
+            showCameraPlaceholder("This robot does not report a camera capability.");
+            cameraMessage.textContent = "";
+            return;
+          }
+          if (cameraEnabled) {
+            cameraPlaceholder.hidden = true;
+            if (!cameraFrameTimer) {
+              pollCameraFrame();
+              cameraFrameTimer = window.setInterval(pollCameraFrame, 500);
+            }
+            if (!cameraStatusTimer) {
+              cameraStatusTimer = window.setInterval(refreshCameraState, 5000);
+            }
+            const age = result.frame_age_seconds;
+            cameraMessage.textContent = age === null || age === undefined
+              ? "Camera streaming requested; waiting for the first frame…"
+              : `Camera preview · frame ${Number(age).toFixed(1)} s old`;
+          } else {
+            stopCameraPolling();
+            showCameraPlaceholder("Camera preview is off. Use “Look” to start it.");
+          }
+        } catch (error) {
+          if (selectedRobotId === robotId) {
+            cameraMessage.textContent = `Could not load camera state: ${error.message}`;
+          }
+        }
+      }
+
       function lastSeen(robot) {
         return robot.last_seen ? new Date(robot.last_seen).toLocaleString() : "Never";
       }
@@ -719,12 +850,22 @@
         if (!selected) {
           ledLevelsRobotId = null;
           ledLevelsRequestId += 1;
+          stopCameraPolling();
+          cameraEnabled = false;
+          cameraRobotId = null;
           return;
         }
         if (ledLevelsRobotId !== selected.robot_id) {
           ledLevelsRobotId = selected.robot_id;
           const requestId = ++ledLevelsRequestId;
           loadLedLevels(selected.robot_id, requestId);
+        }
+        if (cameraRobotId !== selected.robot_id) {
+          stopCameraPolling();
+          cameraEnabled = false;
+          cameraRobotId = selected.robot_id;
+          showCameraPlaceholder("Loading camera state…");
+          refreshCameraState();
         }
         document.getElementById("detail-title").textContent = selected.robot_id;
         const detailStatus = !serverAvailable ? "Server unavailable" : selected.online ? "Online" : "Offline / stale";
@@ -921,6 +1062,64 @@
         });
       }
 
+      cameraForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const robotId = selectedRobotId;
+        if (!robotId || cameraBusy) return;
+        const submitter = event.submitter;
+        const action = submitter && submitter.name === "action" ? submitter.value : "start";
+        const enabled = action === "start";
+        const form = new FormData(cameraForm);
+        const payload = {enabled};
+        for (const field of ["fps", "width", "height", "quality"]) {
+          const raw = String(form.get(field) ?? "").trim();
+          if (!raw) continue;
+          const value = Number(raw);
+          if (!Number.isInteger(value)) {
+            cameraMessage.textContent = `Camera ${field} must be a whole number.`;
+            return;
+          }
+          payload[field] = value;
+        }
+        cameraBusy = true;
+        cameraForm.querySelectorAll("button").forEach(button => { button.disabled = true; });
+        try {
+          const response = await apiFetch(
+            `/api/robots/${encodeURIComponent(robotId)}/camera`,
+            {
+              method: "PUT",
+              headers: {"Content-Type": "application/json"},
+              body: JSON.stringify(payload),
+            },
+          );
+          const result = await response.json();
+          if (!response.ok) {
+            const detail = response.status === 401
+              ? "Unauthorized. Enter the server bearer token above."
+              : result.detail || `HTTP ${response.status}`;
+            throw new Error(detail);
+          }
+          cameraEnabled = !!result.enabled;
+          cameraRobotId = robotId;
+          cameraMessage.textContent = enabled
+            ? `Camera preview requested for ${robotId}.`
+            : `Camera preview stopped for ${robotId}.`;
+          if (!enabled) {
+            stopCameraPolling();
+            showCameraPlaceholder("Camera preview is off. Use “Look” to start it.");
+          } else if (!cameraFrameTimer) {
+            pollCameraFrame();
+            cameraFrameTimer = window.setInterval(pollCameraFrame, 500);
+            if (!cameraStatusTimer) cameraStatusTimer = window.setInterval(refreshCameraState, 5000);
+          }
+        } catch (error) {
+          cameraMessage.textContent = `Camera command was not stored: ${error.message}`;
+        } finally {
+          cameraBusy = false;
+          cameraForm.querySelectorAll("button").forEach(button => { button.disabled = false; });
+        }
+      });
+
       ledForm.addEventListener("submit", async (event) => {
         event.preventDefault();
         const robotId = selectedRobotId;
@@ -972,6 +1171,7 @@
       window.setInterval(() => {
         refreshRobotInfo();
         loadDirectors();
+        if (selectedRobotId) refreshCameraState();
       }, 5000);
     </script>
   </body>

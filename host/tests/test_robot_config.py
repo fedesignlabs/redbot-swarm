@@ -60,6 +60,60 @@ class RobotConfigTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     RobotConfig.load(path)
 
+    def test_camera_capability_loads_defaults_and_bounds(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "robot.toml"
+            path.write_text(
+                'robot_id = "robot-01"\ncapabilities = ["camera"]\n'
+                '[zenoh]\nendpoint = "tcp/127.0.0.1:7447"\n',
+                encoding="utf-8",
+            )
+            config = RobotConfig.load(path)
+        self.assertEqual(
+            (config.camera.fps, config.camera.width,
+             config.camera.height, config.camera.quality),
+            (2, 640, 480, 75),
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "robot.toml"
+            path.write_text(
+                'robot_id = "robot-01"\ncapabilities = ["camera"]\n'
+                '[camera]\nfps = 5\nwidth = 320\nheight = 240\nquality = 60\n'
+                '[zenoh]\nendpoint = "tcp/127.0.0.1:7447"\n',
+                encoding="utf-8",
+            )
+            config = RobotConfig.load(path)
+        self.assertEqual(
+            (config.camera.fps, config.camera.width,
+             config.camera.height, config.camera.quality),
+            (5, 320, 240, 60),
+        )
+
+        for camera_table, capabilities in (
+            ('[camera]\nfps = 6\n', '["camera"]'),
+            ('[camera]\nfps = 0\n', '["camera"]'),
+            ('[camera]\nwidth = 159\n', '["camera"]'),
+            ('[camera]\nheight = 1921\n', '["camera"]'),
+            ('[camera]\nquality = 9\n', '["camera"]'),
+            ('[camera]\nquality = 96\n', '["camera"]'),
+            ('[camera]\nfps = 2.5\n', '["camera"]'),
+            ('[camera]\nfps = 2\n', '["leds"]'),
+            ('camera = 3\n', '["camera"]'),
+        ):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "robot.toml"
+                path.write_text(
+                    'robot_id = "robot-01"\n'
+                    f'capabilities = {capabilities}\n'
+                    + camera_table
+                    + '[zenoh]\nendpoint = "tcp/127.0.0.1:7447"\n',
+                    encoding="utf-8",
+                )
+                with self.subTest(camera_table=camera_table, capabilities=capabilities):
+                    with self.assertRaises(ValueError):
+                        RobotConfig.load(path)
+
     def test_rejects_unsafe_endpoints(self) -> None:
         for endpoint in (
             "tcp/0.0.0.0:7447", "tcp/192.168.1.2:7447",

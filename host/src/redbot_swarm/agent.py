@@ -14,13 +14,14 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from redbot_swarm.buzzer import BuzzerError, GpioBuzzer
 from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
+from redbot_swarm.camera import CameraStream, Picamera2Backend
 from redbot_swarm.motion.forward_task import (
     FORWARD_TASK_TYPE,
     ForwardTaskParameters,
     OBSTACLE_STOP_DISTANCE_MM,
     RANGE_FRESHNESS_SECONDS,
 )
-from redbot_swarm.models import WheelTargets
+from redbot_swarm.models import CameraSettings, WheelTargets
 from redbot_swarm.robot_config import RobotConfig
 from redbot_swarm.task_audio import TaskAnnouncer, TaskAnnouncementError
 from redbot_swarm.uart import (
@@ -43,6 +44,7 @@ BUMPER_STATE_STALE_AFTER_SECONDS = 1.0
 RANGE_STATE_STALE_AFTER_SECONDS = 1.0
 IMU_STATE_STALE_AFTER_SECONDS = 12.0
 HEALTH_STATE_STALE_AFTER_SECONDS = 3.0
+CAMERA_FRAME_STALE_AFTER_SECONDS = 5.0
 LINK_ERROR_WINDOW_SECONDS = 10.0
 MIN_FREE_STACK_WORDS = 32
 MIN_FREE_HEAP_BYTES = 2048
@@ -239,6 +241,7 @@ class ZeroAgent:
         buzzer: GpioBuzzer | None = None,
         robot_config: RobotConfig | None = None,
         task_announcer: TaskAnnouncer | None = None,
+        camera_stream: CameraStream | None = None,
     ) -> None:
         if not math.isfinite(interval_seconds) or interval_seconds <= 0.0:
             raise AgentStateError("report interval must be finite and positive")
@@ -250,6 +253,12 @@ class ZeroAgent:
         self.task_announcer = task_announcer
         self.bus = bus
         self.robot_config = robot_config
+        self.camera_stream = camera_stream
+        self._camera_status = "unknown"
+        self._camera_error: str | None = None
+        self._camera_last_frame_at: float | None = None
+        if camera_stream is not None:
+            self._camera_status = "disabled"
         self._last_snapshot_at: float | None = None
         self._snapshot_warning = False
         self._snapshot_started_at = time.monotonic()
@@ -528,6 +537,7 @@ class ZeroAgent:
             ),
             "front_range_status": range_status,
             "imu": imu_sensor,
+            "camera": self._camera_report(now),
         }
         report = {
             "mode": (
@@ -543,6 +553,73 @@ class ZeroAgent:
             "active_task_id": task_id,
         }
         self._bus_request(lambda: self.bus.report_state(report))
+
+    def _camera_report(self, now: float) -> dict[str, Any]:
+        if (
+            self.robot_config is not None
+            and "camera" in self.robot_config.capabilities
+            and self.camera_stream is None
+        ):
+            return {"status": "unknown"}
+        if self.camera_stream is None:
+            return {"status": "unknown"}
+        status = self._camera_status
+        if status == "streaming" and (
+            self._camera_last_frame_at is None
+            or now - self._camera_last_frame_at > CAMERA_FRAME_STALE_AFTER_SECONDS
+        ):
+            status = "stale"
+        report: dict[str, Any] = {"status": status}
+        if status == "error" and self._camera_error:
+            report["error"] = self._camera_error[:256]
+        if (
+            self._camera_last_frame_at is not None
+            and status == "streaming"
+        ):
+            report["last_frame_age_s"] = round(
+                now - self._camera_last_frame_at, 3
+            )
+        return report
+
+    def _camera_status_changed(self, status: str, error: str | None) -> None:
+        self._camera_status = status
+        self._camera_error = error
+
+    def _publish_camera_frame(self, jpeg: bytes) -> None:
+        self._camera_last_frame_at = time.monotonic()
+        self.bus.publish_camera_frame(jpeg)
+
+    def _service_camera(self) -> None:
+        # Runs on the network step, never the UART service loop: opening the
+        # camera (sensor warm-up) can block for about a second.
+        if self.camera_stream is None:
+            return
+        try:
+            command = self.bus.take_camera_command()
+        except Exception:
+            return
+        if command is None:
+            return
+        try:
+            enabled, settings = command
+        except (TypeError, ValueError):
+            return
+        if type(enabled) is not bool or not isinstance(settings, CameraSettings):
+            return
+        try:
+            self.camera_stream.configure(enabled, settings)
+        except Exception as exc:  # never let camera setup kill the agent loop
+            print(f"{self.robot_id}: camera configure failed: {exc}", file=sys.stderr, flush=True)
+            self._camera_status_changed("error", str(exc))
+            return
+        if not enabled:
+            self._camera_status_changed("disabled", None)
+        elif self.camera_stream.enabled:
+            self._camera_status_changed("streaming", None)
+        else:
+            # configure() already reported the backend error via on_status.
+            if self._camera_status == "streaming":
+                self._camera_status_changed("error", "camera failed to start")
 
     def _service_uart(self, now: float) -> None:
         levels = self.bus.take_led_levels()
@@ -766,6 +843,14 @@ class ZeroAgent:
         if service_uart:
             self._service_uart(time.monotonic())
         self._bus_request(self.bus.request_led_levels)
+        # Recovery query mirrors LED levels: a robot restarted while the
+        # operator left the preview on resumes streaming without a new click.
+        if (
+            self.robot_config is not None
+            and "camera" in self.robot_config.capabilities
+        ):
+            self._bus_request(self.bus.request_camera_command)
+            self._service_camera()
         self._report_state(service_buzzer=service_uart)
         with self._task_lock:
             has_active_task = self.active_task is not None
@@ -980,6 +1065,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if not args.disable_buzzer
                 else nullcontext()
             )
+            camera_stream = None
+            if "camera" in robot_config.capabilities:
+                def _camera_status(status: str, error: str | None) -> None:
+                    if agent.camera_stream is not None:
+                        agent._camera_status_changed(status, error)
+
+                def _publish_frame(jpeg: bytes) -> None:
+                    try:
+                        agent._publish_camera_frame(jpeg)
+                    except Exception as exc:
+                        print(
+                            f"{robot_config.robot_id}: camera frame publish failed: {exc}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+
+                camera_stream = CameraStream(
+                    Picamera2Backend, _publish_frame, _camera_status
+                )
             with buzzer_context as buzzer:
                 agent = ZeroAgent(
                     robot_config.robot_id,
@@ -990,8 +1094,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                     buzzer=buzzer,
                     robot_config=robot_config,
                     task_announcer=task_announcer,
+                    camera_stream=camera_stream,
                 )
-                agent.run()
+                try:
+                    agent.run()
+                finally:
+                    if camera_stream is not None:
+                        camera_stream.stop()
     except KeyboardInterrupt:
         print(f"{robot_config.robot_id}: agent stopped", flush=True)
     except (AgentError, BuzzerError, TaskAnnouncementError, UARTError) as exc:
