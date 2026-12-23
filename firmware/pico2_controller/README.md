@@ -97,6 +97,10 @@ Motor outputs start low and move only after an open-loop wheel command.
   watchdog.
 - **Fatal errors:** `fail()` disables interrupts, forces the motor pins low,
   prints the error and halts until the Pico is reset.
+- **Hangs and CPU faults:** the hardware watchdog resets the Pico if the `uart`
+  task does not complete a pass for 500 ms. The Pico then stays halted with the
+  motors off until it is reset again, so a host that is still sending wheel
+  targets cannot restart them.
 
 Current limitations:
 
@@ -105,8 +109,10 @@ Current limitations:
 - Motor control shares a task with communication and logging. The
   [target design](../../docs/SYSTEM_DESIGN.md#23-rp2350-pio-and-freertos-task-layout)
   gives it a separate, higher-priority task.
-- A hang or CPU fault that never reaches `fail()` can leave motor PWM running,
-  because no hardware watchdog resets the Pico.
+- The hardware watchdog monitors only the `uart` task. A stuck `inputs`, `range`
+  or `imu` task shows up as a growing age in the health report.
+- Halting in a debugger pauses the hardware watchdog but not motor PWM.
+  Disconnect motor power before using breakpoints.
 
 Always provide a motor power cutoff that does not depend on the Pico.
 

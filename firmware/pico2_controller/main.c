@@ -5,6 +5,7 @@
 #include "hardware/irq.h"
 #include "hardware/pwm.h"
 #include "hardware/uart.h"
+#include "hardware/watchdog.h"
 #include "hcsr04.h"
 #include "mpu6050.h"
 #include "pico/stdlib.h"
@@ -49,6 +50,7 @@ enum {
     STATUS_REPORT_INTERVAL_MS = 1000,
     MOTOR_PWM_WRAP = 6249,
     MOTOR_WATCHDOG_MS = 800,
+    HARDWARE_WATCHDOG_MS = 500,
     OBSTACLE_SLOW_START_MM = 100,
     OBSTACLE_STOP_MM = 50,
     OBSTACLE_RESUME_MM = 75,
@@ -165,6 +167,7 @@ static void force_motor_pins_low(void) {
 static void fail(const char *message) {
     (void)save_and_disable_interrupts();
     force_motor_pins_low();
+    watchdog_disable();
     uart_puts(uart0, "FATAL: ");
     uart_puts(uart0, message);
     uart_puts(uart0, "\r\n");
@@ -499,8 +502,10 @@ static void uart_task(void *argument) {
     irq_set_priority(UART1_IRQ, PICO_DEFAULT_IRQ_PRIORITY);
     irq_set_enabled(UART1_IRQ, true);
     uart_set_irq_enables(uart1, true, false);
+    watchdog_enable(HARDWARE_WATCHDOG_MS, true);
 
     for (;;) {
+        watchdog_update();
         check_in(REDBOT_BENCH_TASK_UART);
         imu_report_t imu_report;
         if (xQueueReceive(imu_report_queue, &imu_report, 0) == pdTRUE) {
@@ -943,6 +948,11 @@ int main(void) {
     uart_init(uart0, 115200);
     uart_puts(uart0, "RedBot static FreeRTOS controller " REDBOT_FIRMWARE_VERSION
                      "; motor outputs default disabled\r\n");
+    if (watchdog_enable_caused_reboot()) {
+        // Clear the SDK's marker so the next manual reset boots normally.
+        watchdog_hw->scratch[4] = 0;
+        fail("hardware watchdog reset; reset the Pico to continue");
+    }
     gpio_set_function(HOST_TX, UART_FUNCSEL_NUM(uart1, HOST_TX));
     gpio_set_function(HOST_RX, UART_FUNCSEL_NUM(uart1, HOST_RX));
     uart_init(uart1, 460800);
