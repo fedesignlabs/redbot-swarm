@@ -3,6 +3,9 @@
 - Status: Accepted
 - Date: 2026-12-08
 
+> The 115200 baud host link and ASCII messages below are superseded by
+> [ADR-0016](0016-use-binary-packets-as-only-uart-protocol.md).
+
 ## Context
 
 The Zero performs remote-command handling and wheel kinematics, while the Pico
