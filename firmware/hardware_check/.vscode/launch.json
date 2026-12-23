@@ -2,9 +2,9 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Pico 2 W motor and LED controller (SWD)",
+            "name": "RedBot hardware check (SWD)",
             "cwd": "${command:raspberry-pi-pico.getOpenOCDRoot}/scripts",
-            "executable": "${workspaceFolder}\\build\\redbot_pico2w_controller.elf",
+            "executable": "${workspaceFolder}\\build\\redbot_hardware_check.elf",
             "request": "launch",
             "type": "cortex-debug",
             "servertype": "openocd",
@@ -26,7 +26,7 @@
             ],
             "overrideLaunchCommands": [
                 "monitor reset init",
-                "load \"${workspaceFolder}\\build\\redbot_pico2w_controller.elf\""
+                "load \"${workspaceFolder}\\build\\redbot_hardware_check.elf\""
             ]
         }
     ]

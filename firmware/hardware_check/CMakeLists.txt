@@ -17,27 +17,27 @@ cmake_minimum_required(VERSION 3.16)
 option(PICO_NO_PICOTOOL "Skip the SDK's host-side picotool build" ON)
 
 set(PICO_BOARD pico2_w CACHE STRING "Pico board")
-include(pico_sdk_import.cmake)
+include(../cmake/pico_sdk_import.cmake)
 
-project(redbot_pico2w_controller C CXX ASM)
+project(redbot_hardware_check C CXX ASM)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
 
 pico_sdk_init()
 
-add_executable(redbot_pico2w_controller
+add_executable(redbot_hardware_check
     main.c
     ../drivers/hcsr04.c
+    ../drivers/mpu6050.c
     ../src/hbridge.c
-    ../src/led_command_protocol.c
-    ../src/watchdog.c
-    ../src/wheel_target_protocol.c
 )
 
-target_include_directories(redbot_pico2w_controller PRIVATE ../include ../drivers)
+target_include_directories(redbot_hardware_check PRIVATE ../include ../drivers)
 target_link_libraries(
-    redbot_pico2w_controller
-    PRIVATE pico_stdlib hardware_clocks hardware_pwm hardware_uart
+    redbot_hardware_check
+    PRIVATE pico_stdlib hardware_i2c hardware_pwm
 )
 
-pico_enable_stdio_usb(redbot_pico2w_controller 0)
-pico_enable_stdio_uart(redbot_pico2w_controller 0)
-pico_add_extra_outputs(redbot_pico2w_controller)
+pico_enable_stdio_usb(redbot_hardware_check 0)
+pico_enable_stdio_uart(redbot_hardware_check 1)
+pico_add_extra_outputs(redbot_hardware_check)

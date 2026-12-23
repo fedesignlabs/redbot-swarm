@@ -65,8 +65,7 @@ ls -l /dev/serial0
 ```
 
 The agent should use `/dev/serial0`; it owns that port while running. The host agent requires the FreeRTOS binary bench controller at 460800 baud,
-8N1. This is not a selectable mode; do not connect the agent to the legacy
-ASCII controller.
+8N1. This is not a selectable mode.
 
 ## 3. Install the same RedBot Swarm revision
 

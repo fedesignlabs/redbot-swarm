@@ -12,12 +12,10 @@ add_library(redbot_firmware_core
     drivers/mpu6050.c
     src/bench_protocol.c
     src/hbridge.c
-    src/led_command_protocol.c
     src/obstacle_guard.c
     src/packet_protocol.c
     src/pid.c
     src/watchdog.c
-    src/wheel_target_protocol.c
 )
 
 target_include_directories(redbot_firmware_core

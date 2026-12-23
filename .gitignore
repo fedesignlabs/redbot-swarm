@@ -22,13 +22,13 @@ Testing/
 # Editor / OS
 *.code-workspace
 .vscode/
-!firmware/pico2w_led_test/.vscode/
-firmware/pico2w_led_test/.vscode/*
-!firmware/pico2w_led_test/.vscode/launch.json
-!firmware/pico2w_led_test/.vscode/tasks.json
+!firmware/hardware_check/.vscode/
+firmware/hardware_check/.vscode/*
+!firmware/hardware_check/.vscode/launch.json
+!firmware/hardware_check/.vscode/tasks.json
 !firmware/pico2_controller/.vscode/
 firmware/pico2_controller/.vscode/*
 !firmware/pico2_controller/.vscode/tasks.json
-firmware/pico2w_led_test/.gitignore
+firmware/hardware_check/.gitignore
 .DS_Store
 Thumbs.db

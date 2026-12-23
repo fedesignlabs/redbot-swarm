@@ -14,9 +14,7 @@ the assignments below are specific to this project.
 Use UART1 on the Pico for the host link and keep UART0 on GP16/GP17 for the
 Debug Probe. Connect the signals crossed and share ground. The Zero agent
 requires the static FreeRTOS bench controller using binary UART at 460800 baud,
-8 data bits, no parity, 1 stop bit (8N1), with no hardware flow control. The
-legacy ASCII controller uses 115200 baud for standalone experiments only; it
-is not an agent mode.
+8 data bits, no parity, 1 stop bit (8N1), with no hardware flow control.
 
 | From | To |
 | --- | --- |
@@ -86,18 +84,6 @@ Zero-side buzzer but does not yet send motor commands. The standalone
 `redbot-uart-test` sends binary motor targets, while `redbot-led-test` sends
 only LED levels. Only one process may own the UART at a time.
 
-The legacy ASCII controller uses the following messages. The Zero sends
-`W,<left_rad_s>,<right_rad_s>\n` frames for open-loop motor
-output and `L,<left_a>,<left_b>,<right_a>,<right_b>\n` frames for independent
-LED brightness (0-255). Valid W frames refresh the 800 ms motor watchdog;
-LED frames neither refresh that watchdog nor change motor output. LED levels
-persist until another L frame or a Pico reset. The Pico returns `B,1\n` while
-the debounced button is pressed and `B,0\n` while released, including periodic
-state frames so a newly started agent can discover the current state. Range
-measurements are sent as `R,<distance_mm>\n`, `R,timeout\n`, or
-`R,out_of_range\n` every 100 ms. Bumper state is sent as
-`C,<front>,<rear>\n` every 250 ms and on changes; 1 means pressed.
-
 ## Pico 2 W LED, button, and bumper connections
 
 | Pico 2 W GPIO | Physical pin | Connection |
@@ -126,8 +112,8 @@ the Zero over UART1. Pressing the button does not change LED state.
 Connect each normally-open bumper switch between its GPIO and Pico 3V3_OUT,
 not 5 V or ground. GP1 and GP15 use internal pull-downs, so a closed switch
 reads pressed/high. Rewire any switches previously connected to ground.
-The Pico debounces both inputs for 30 ms; 1 means pressed in either the binary
-snapshot or the legacy `C,<front>,<rear>\n` frame. The Zero stops its forward
+The Pico debounces both inputs for 30 ms; 1 means pressed in the binary
+snapshot. The Zero stops its forward
 task on a pressed front bumper; this is not an emergency-stop circuit. A
 disconnected switch reads unpressed, so test both press and release with motor
 power disconnected before driving.
@@ -173,7 +159,7 @@ Initialization or read errors are reported on UART0 and retried. The dashboard
 displays sensor-axis acceleration, angular rate and an approximate
 gravity-based tilt; it does not estimate heading or position. Tilt is
 uncalibrated and unreliable during acceleration, and board axes may not match
-the chassis. The separate legacy motor-and-LED controller does not read the IMU.
+the chassis. The standalone hardware check prints IMU readings once a second.
 Flash the updated FreeRTOS controller and update both the Zero agent and server
 to the matching revision. With motors unpowered, check the dashboard while gently
 tilting the sensor; values should change and return to approximately 1 g in
@@ -208,8 +194,8 @@ negative terminal; connect the buzzer positive terminal to a supply rated for
 the buzzer. Join the supply ground to Zero ground. Do not drive the buzzer
 directly from the GPIO.
 
-The Zero agent turns the buzzer on while it receives `B,1\n` from the Pico
-button and off on `B,0\n` or when button telemetry becomes stale. It uses
+The Zero agent turns the buzzer on while Pico snapshots report the button
+pressed, and off when it is released or button telemetry becomes stale. It uses
 `gpiozero` with the `lgpio` backend. Install the host package with its `pi`
 extra on the Zero; `REDBOT_BUZZER_GPIO` defaults to BCM GPIO17. Use
 `--disable-buzzer` to run the agent without the Zero GPIO output.
@@ -304,8 +290,8 @@ independent disable path have been verified.
 - The current agent-compatible bench firmware starts with motor outputs low,
   but a valid open-loop wheel-target command activates ENA/ENB. Keep motor
   power disconnected and motors unattached during this bring-up.
-- The older ASCII controller and standalone motor test are separate
-  diagnostics, not the agent's UART protocol.
+- The standalone hardware check ramps the motors up to 100% duty after a button
+  press. Raise the wheels first and keep the hardware motor disable in reach.
 - The agent owns `/dev/serial0`; do not run two serial clients at once.
 - Confirm the L298N motor-supply and logic-supply pins from its datasheet.
 - Never power a motor from a Pico GPIO or the Pico 3.3 V rail.

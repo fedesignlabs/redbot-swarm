@@ -62,7 +62,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(str(exc))
 
     try:
-        with PicoUartLink(args.device, protocol="binary") as uart:
+        with PicoUartLink(args.device) as uart:
             print(
                 f"Sending left={targets.left_rad_s:.6g} rad/s, "
                 f"right={targets.right_rad_s:.6g} rad/s on {args.device} "

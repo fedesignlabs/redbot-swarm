@@ -202,12 +202,11 @@ motors, and never run a standalone tool while the agent owns `/dev/serial0`.
 
 The LED subsystem can be set independently from the Zero. This command lights
 only the left A LED at full brightness; omitted levels default to zero. The
-last LED levels remain set until another `L` command or a Pico reset, and the
+last LED levels remain set until another LED command or a Pico reset, and the
 motor watchdog does not affect them:
 
 ```sh
 redbot-led-test \
-  --uart-protocol binary \
   --device /dev/serial0 \
   --left-a 255 \
   --left-b 0 \
@@ -229,52 +228,59 @@ ctest --test-dir firmware\build -C Debug --output-on-failure --no-tests=error --
 ```
 
 These tests do not require the Pico SDK or connected hardware. The portable
-firmware core defines PID, H-bridge mapping, wheel-target scaling, LED command
-parsing, HC-SR04 pulse conversion, and the motor watchdog. The integrated
-[Pico 2 W controller project](firmware/pico2w_led_test/) drives L298N channels
-open-loop, provides a separate four-channel LED subsystem, and samples the
-HC-SR04 on GP20/GP21. Level-shift the sensor's 5 V ECHO output before it
-reaches GP21. A local LED demonstration runs until the first valid Zero LED
-command; wheel-target frames never change LED output. The 800 ms watchdog
-stops only motor outputs when wheel-target frames go stale. Active-high GP14
-pauses/resumes the motors only; button, bumper, and range telemetry are sent
-over UART1. The Zero-side buzzer follows the GP14 button and is silenced if
-button telemetry goes stale. Bumpers are telemetry-only and do not replace
-the hardware motor-disable path. The image does not sample encoders or provide
-closed-loop speed control. Progress and received messages use UART0 on
-GP16/GP17 at 115200 baud, 8N1.
+firmware core defines PID, H-bridge mapping, wheel-target scaling, HC-SR04
+pulse conversion, MPU-6050 access, and the motor watchdog.
 
-Build the standalone Pico target from the repository root with
+### Hardware check for a new robot
+
+The standalone [hardware check](firmware/hardware_check/) exercises the Pico's
+sensors and actuators without the Zero; it does not use the host UART. Check
+the wiring against [WIRING.md](docs/WIRING.md) first, including the level
+shifter on the HC-SR04's 5 V ECHO output. Results are printed on UART0
+(GP16/GP17) at 115200 baud, 8N1:
+
+1. At boot, each LED lights in turn while its name is printed.
+2. Button and bumper changes are printed as they happen. Range and IMU
+   readings, or specific errors, are printed once a second.
+3. Raise the wheels, connect motor power, and press the GP14 button. After
+   three seconds the left motor, right motor, then both run forward and
+   reverse. Each run ramps from 20% to 100% duty in 10% steps, two seconds
+   apart, and prints each value; note the duty at which each wheel starts to
+   turn. The sequence takes about two minutes. Press the button or either
+   bumper to stop.
+
+The firmware cannot sense whether an LED or motor responded, so compare what
+you see with the printed step. The button and bumpers do not replace a
+hardware motor-disable path. Flash the bench controller again afterwards.
+
+Build it from the repository root with
 `PICO_SDK_PATH` set to the Pico SDK and `PICO_TOOLCHAIN_PATH` set to the
 directory containing `arm-none-eabi-gcc`:
 
 ```powershell
-cmake -S firmware\pico2w_led_test -B firmware\build\pico2w-led-test -G Ninja -DPICO_BOARD=pico2_w -DPICO_NO_PICOTOOL=ON -DPICO_SDK_PATH="$env:PICO_SDK_PATH" -DPICO_TOOLCHAIN_PATH="$env:PICO_TOOLCHAIN_PATH"
-cmake --build firmware\build\pico2w-led-test
+cmake -S firmware\hardware_check -B firmware\build\hardware-check -G Ninja -DPICO_BOARD=pico2_w -DPICO_NO_PICOTOOL=ON -DPICO_SDK_PATH="$env:PICO_SDK_PATH" -DPICO_TOOLCHAIN_PATH="$env:PICO_TOOLCHAIN_PATH"
+cmake --build firmware\build\hardware-check
 ```
 
 With `picotool` installed, convert the ELF to a UF2:
 
 ```powershell
-picotool uf2 convert firmware\build\pico2w-led-test\redbot_pico2w_controller.elf firmware\build\pico2w-led-test\redbot_pico2w_controller.uf2 --family rp2350-arm-s
+picotool uf2 convert firmware\build\hardware-check\redbot_hardware_check.elf firmware\build\hardware-check\redbot_hardware_check.uf2 --family rp2350-arm-s
 ```
 
 Load the UF2 in BOOTSEL mode, or program the ELF over SWD with the Debug Probe.
-The Zero is the live command and telemetry source; the PC is only needed to
-build and flash the firmware. See [docs/WIRING.md](docs/WIRING.md) for the
-Zero-to-Pico UART wiring, L298N and HC-SR04 pin maps, and electrical
-requirements.
 
 ### Static FreeRTOS binary UART bench controller
 
 The separate [Pico 2/2 W bench controller](firmware/pico2_controller/) uses
 FreeRTOS and COBS/CRC16 UART at 460800 baud. **Keep motors physically
-disconnected or unpowered**: this image holds the motor-control pins low and
-does not support motor commands. It provides the four LEDs, debounced button
+disconnected or unpowered during initial bring-up**: motor outputs start low,
+but a valid wheel-target command drives them open-loop. They stop when no
+valid command arrives for 800 ms. It also provides the four LEDs, debounced button
 and bumpers, HC-SR04 readings, MPU-6050 samples, and a once-per-second
 firmware version and FreeRTOS task-health report. The current monitor and
 encoder drivers are not yet implemented, and sequence-drop counters are not
-yet reported. The original ASCII controller remains available.
+yet reported.
 
 Install the Pico SDK/toolchain as above, and obtain FreeRTOS-Kernel V11.2.0
 with its Community-Supported-Ports submodule. Set `FREERTOS_KERNEL_PATH` to
@@ -294,39 +300,40 @@ Open `firmware\pico2_controller` as its own VS Code folder to use its
 build in `firmware\pico2_controller\build`. VS Code only reads environment
 variables at startup, so set `FREERTOS_KERNEL_PATH` as a persistent user
 environment variable and restart VS Code; after one successful configure, the
-build folder keeps the path. As with the controller project below, do not
+build folder keeps the path. As with the hardware check project below, do not
 accept an offer to import the folder as a Raspberry Pi Pico project. Its Flash
-task programs the bench controller ELF, not the legacy controller. UART0 debug
+task programs the bench controller ELF, not the hardware check. UART0 debug
 output remains at 115200 baud. Hardware operation and long-duration stability
 still require bench verification.
 
 The Zero agent uses this firmware unconditionally: binary UART1 at 460800
-baud, 50 Hz snapshots, and 10 Hz range sampling. There is no ASCII/UART
+baud, 50 Hz snapshots, and 10 Hz range sampling. There is no UART
 protocol selector or telemetry feature flag. Install the required host
 dependencies and configure `REDBOT_ROBOT_CONFIG` and
 `REDBOT_SERIAL_DEVICE=/dev/serial0` in the protected service environment;
 restart `redbot-agent.service` after flashing. Keep motors disconnected or
-unpowered, because this bench image does not accept motor commands. For a
-standalone LED check, stop the agent and pass `--uart-protocol binary` to
-`redbot-led-test`. Returning to an older ASCII deployment requires a
-coordinated software and firmware rollback, not a setting change. Update the
+unpowered until the drive and safety hardware have been checked, because this
+image accepts motor commands. For a standalone LED check, stop the agent and
+run `redbot-led-test`. Returning to an older deployment requires a coordinated
+software and firmware rollback, not a setting change. Update the
 agent and firmware together: an older agent logs and discards this firmware's
 version and health packets, and a newer agent reports unknown health and no
 firmware version for older firmware.
 
 ### VS Code Run and Debug
 
-Open `firmware\pico2w_led_test` as its own VS Code folder with the Raspberry Pi
-Pico extension installed, then select **Pico 2 W motor and LED controller
-(SWD)** from Run and Debug and press F5. The `Compile Project` task runs
-`Configure Project` and builds the ELF in `firmware\pico2w_led_test\build`;
+Open `firmware\hardware_check` as its own VS Code folder with the Raspberry Pi
+Pico extension installed, then select **RedBot hardware check (SWD)** from Run
+and Debug and press F5. The `Compile Project` task runs
+`Configure Project` and builds the ELF in `firmware\hardware_check\build`;
 Cortex-Debug uses the Debug Probe over CMSIS-DAP and stops at `main`, where you
-can set breakpoints and inspect variables. Continue execution to resume the LED
-sequence. The `Flash` task (also used by **Raspberry Pi Pico: Flash Pico
-Project (SWD)**) builds, flashes, verifies, and resets the board. Run it from
-**Terminal > Run Task > Flash**. UART output remains on the Debug Probe's serial
-port at 115200 baud, 8N1, with DTR enabled. This debug UART is separate from the
-host link on UART1 GP8/GP9.
+can set breakpoints and inspect variables. Continue execution to start the LED
+sequence. Halting the CPU does not stop motor PWM, so disconnect motor power
+before using breakpoints. The `Flash` task (also used by **Raspberry Pi Pico:
+Flash Pico Project (SWD)**) builds, flashes, verifies, and resets the board.
+Run it from **Terminal > Run Task > Flash**. UART output remains on the Debug
+Probe's serial port at 115200 baud, 8N1, with DTR enabled. This debug UART is
+separate from the host link on UART1 GP8/GP9.
 
 The project is already set up for the extension: the header at the top of
 `CMakeLists.txt` selects the extension-managed SDK and toolchain under
@@ -334,7 +341,7 @@ The project is already set up for the extension: the header at the top of
 CMake. Do not accept an offer to import the folder as a Raspberry Pi Pico
 project; the import regenerates `CMakeLists.txt`, `pico_sdk_import.cmake`, and
 the `.vscode` files. After switching the SDK or toolchain version, delete
-`firmware\pico2w_led_test\build` before building again.
+`firmware\hardware_check\build` before building again.
 
 The host-side firmware CTest target requires a native C compiler in addition
 to CMake; keep it in a separate native build directory from the Pico

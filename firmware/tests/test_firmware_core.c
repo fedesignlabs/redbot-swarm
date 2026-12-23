@@ -2,12 +2,10 @@
 #include "mpu6050.h"
 #include "redbot/bench_protocol.h"
 #include "redbot/hbridge.h"
-#include "redbot/led_command_protocol.h"
 #include "redbot/obstacle_guard.h"
 #include "redbot/packet_protocol.h"
 #include "redbot/pid.h"
 #include "redbot/watchdog.h"
-#include "redbot/wheel_target_protocol.h"
 
 #include <assert.h>
 #include <math.h>
@@ -251,90 +249,6 @@ static void test_watchdog_configuration(void) {
 
     assert(!redbot_watchdog_init(&watchdog, 0));
     assert(!redbot_watchdog_init(NULL, 300));
-}
-
-static void test_wheel_target_protocol(void) {
-    float left_rad_s = 0.0f;
-    float right_rad_s = 0.0f;
-
-    assert(redbot_wheel_target_parse(
-        "W,1.25,-0.75",
-        &left_rad_s,
-        &right_rad_s
-    ));
-    assert(left_rad_s == 1.25f);
-    assert(right_rad_s == -0.75f);
-
-    const char *invalid_frames[] = {
-        "",
-        "W",
-        "W,",
-        "W,1",
-        "W,1,",
-        "W,nan,0",
-        "W,inf,0",
-        "W,0,-inf",
-        "W,1e1000,2",
-        "W,1,2,3",
-        "X,1,2",
-        "W,1,2 trailing",
-    };
-    left_rad_s = 10.0f;
-    right_rad_s = -10.0f;
-    for (size_t index = 0;
-         index < sizeof(invalid_frames) / sizeof(invalid_frames[0]);
-         ++index) {
-        assert(!redbot_wheel_target_parse(
-            invalid_frames[index],
-            &left_rad_s,
-            &right_rad_s
-        ));
-        assert(left_rad_s == 10.0f);
-        assert(right_rad_s == -10.0f);
-    }
-
-    assert(!redbot_wheel_target_parse(NULL, &left_rad_s, &right_rad_s));
-    assert(!redbot_wheel_target_parse("W,1,2", NULL, &right_rad_s));
-    assert(!redbot_wheel_target_parse("W,1,2", &left_rad_s, NULL));
-}
-
-static void test_led_command_protocol(void) {
-    redbot_led_levels_t levels = {10, 20, 30, 40};
-
-    assert(redbot_led_command_parse("L,0,1,255,42", &levels));
-    assert(levels.left_a == 0);
-    assert(levels.left_b == 1);
-    assert(levels.right_a == 255);
-    assert(levels.right_b == 42);
-
-    const char *invalid_frames[] = {
-        "",
-        "L",
-        "L,",
-        "L,1,2,3",
-        "L,1,2,3,4,5",
-        "L,-1,2,3,4",
-        "L,256,2,3,4",
-        "L,1,2,3,4 trailing",
-        "L,1,,3,4",
-        "X,1,2,3,4",
-    };
-    levels.left_a = 10;
-    levels.left_b = 20;
-    levels.right_a = 30;
-    levels.right_b = 40;
-    for (size_t index = 0;
-         index < sizeof(invalid_frames) / sizeof(invalid_frames[0]);
-         ++index) {
-        assert(!redbot_led_command_parse(invalid_frames[index], &levels));
-        assert(levels.left_a == 10);
-        assert(levels.left_b == 20);
-        assert(levels.right_a == 30);
-        assert(levels.right_b == 40);
-    }
-
-    assert(!redbot_led_command_parse(NULL, &levels));
-    assert(!redbot_led_command_parse("L,0,0,0,0", NULL));
 }
 
 static size_t parse_hex_bytes(
@@ -753,8 +667,6 @@ int main(void) {
     test_imu_packet();
     test_watchdog_expiry_and_rollover();
     test_watchdog_configuration();
-    test_wheel_target_protocol();
-    test_led_command_protocol();
     test_packet_protocol_shared_vectors();
     test_packet_protocol_rejects_invalid_frames();
     test_bench_snapshot_packet();
