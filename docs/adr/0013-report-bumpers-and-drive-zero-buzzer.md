@@ -4,6 +4,9 @@
 - Date: 2026-12-10
 - Updated: 2026-12-15, for active-high bumper wiring and forward-task behavior.
 
+> The ASCII messages below are superseded by
+> [ADR-0016](0016-use-binary-packets-as-only-uart-protocol.md).
+
 ## Context
 
 The Pico already debounces a GP14 button and reports its state to the Zero.

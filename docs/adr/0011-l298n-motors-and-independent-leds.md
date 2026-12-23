@@ -3,6 +3,9 @@
 - Status: Accepted
 - Date: 2026-12-10
 
+> The ASCII messages below are superseded by
+> [ADR-0016](0016-use-binary-packets-as-only-uart-protocol.md).
+
 ## Context
 
 The Pico accepted wheel-target frames from the Zero but used them to drive
