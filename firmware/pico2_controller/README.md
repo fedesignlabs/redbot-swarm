@@ -95,6 +95,8 @@ Motor outputs start low and move only after an open-loop wheel command.
   motion. Reverse is not limited.
 - **Closed-loop commands:** rejected as unsupported. They do not refresh the
   watchdog.
+- **Fatal errors:** `fail()` disables interrupts, forces the motor pins low,
+  prints the error and halts until the Pico is reset.
 
 Current limitations:
 
@@ -103,8 +105,8 @@ Current limitations:
 - Motor control shares a task with communication and logging. The
   [target design](../../docs/SYSTEM_DESIGN.md#23-rp2350-pio-and-freertos-task-layout)
   gives it a separate, higher-priority task.
-- A fatal error disables interrupts and halts without turning off motor PWM, so
-  a running motor can keep running. No hardware watchdog resets the Pico.
+- A hang or CPU fault that never reaches `fail()` can leave motor PWM running,
+  because no hardware watchdog resets the Pico.
 
 Always provide a motor power cutoff that does not depend on the Pico.
 

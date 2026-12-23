@@ -147,8 +147,24 @@ static void debug_drain(void) {
     }
 }
 
+// Avoids FreeRTOS calls because the kernel may be the thing that failed.
+static void force_motor_pins_low(void) {
+    for (size_t i = 0;
+         i < sizeof(motor_enable_pins) / sizeof(motor_enable_pins[0]); ++i) {
+        gpio_put(motor_enable_pins[i], false);
+        gpio_set_dir(motor_enable_pins[i], GPIO_OUT);
+        gpio_set_function(motor_enable_pins[i], GPIO_FUNC_SIO);
+    }
+    for (size_t i = 0;
+         i < sizeof(motor_direction_pins) / sizeof(motor_direction_pins[0]);
+         ++i) {
+        gpio_put(motor_direction_pins[i], false);
+    }
+}
+
 static void fail(const char *message) {
     (void)save_and_disable_interrupts();
+    force_motor_pins_low();
     uart_puts(uart0, "FATAL: ");
     uart_puts(uart0, message);
     uart_puts(uart0, "\r\n");
