@@ -1,8 +1,8 @@
+#include "hcsr04.h"
+#include "mpu6050.h"
 #include "redbot/bench_protocol.h"
 #include "redbot/hbridge.h"
-#include "redbot/hcsr04.h"
 #include "redbot/led_command_protocol.h"
-#include "redbot/mpu6050.h"
 #include "redbot/obstacle_guard.h"
 #include "redbot/packet_protocol.h"
 #include "redbot/pid.h"
@@ -122,18 +122,18 @@ static void test_obstacle_guard_rejects_invalid_input(void) {
 static void test_hcsr04_pulse_conversion_and_range(void) {
     uint32_t distance_mm = 999U;
 
-    assert(redbot_hcsr04_pulse_to_distance_mm(1000U, &distance_mm));
+    assert(hcsr04_pulse_to_distance_mm(1000U, &distance_mm));
     assert(distance_mm == 171U);
-    assert(redbot_hcsr04_pulse_to_distance_mm(117U, &distance_mm));
+    assert(hcsr04_pulse_to_distance_mm(117U, &distance_mm));
     assert(distance_mm == 20U);
-    assert(redbot_hcsr04_pulse_to_distance_mm(23300U, &distance_mm));
+    assert(hcsr04_pulse_to_distance_mm(23300U, &distance_mm));
     assert(distance_mm == 3995U);
 
     distance_mm = 999U;
-    assert(!redbot_hcsr04_pulse_to_distance_mm(0U, &distance_mm));
-    assert(!redbot_hcsr04_pulse_to_distance_mm(100U, &distance_mm));
-    assert(!redbot_hcsr04_pulse_to_distance_mm(30000U, &distance_mm));
-    assert(!redbot_hcsr04_pulse_to_distance_mm(1000U, NULL));
+    assert(!hcsr04_pulse_to_distance_mm(0U, &distance_mm));
+    assert(!hcsr04_pulse_to_distance_mm(100U, &distance_mm));
+    assert(!hcsr04_pulse_to_distance_mm(30000U, &distance_mm));
+    assert(!hcsr04_pulse_to_distance_mm(1000U, NULL));
     assert(distance_mm == 999U);
 }
 
@@ -158,12 +158,12 @@ static bool fake_imu_write(uint8_t reg, uint8_t value) {
 }
 
 static void test_mpu6050_initialization_and_samples(void) {
-    const redbot_mpu6050_bus_t bus = {fake_imu_read, fake_imu_write};
+    const mpu6050_bus_t bus = {fake_imu_read, fake_imu_write};
     memset(imu_registers, 0xff, sizeof(imu_registers));
     imu_registers[0x75] = 0x68;
     imu_operation = 0;
     imu_fail_operation = 0;
-    assert(redbot_mpu6050_initialize(&bus));
+    assert(mpu6050_initialize(&bus));
     assert(imu_registers[0x6b] == 0x01);
     assert(imu_registers[0x1b] == 0x00);
     assert(imu_registers[0x1c] == 0x00);
@@ -174,8 +174,8 @@ static void test_mpu6050_initialization_and_samples(void) {
         0x7f, 0xff, 0x00, 0x83, 0xff, 0x7d,
     };
     memcpy(&imu_registers[0x3b], sample_bytes, sizeof(sample_bytes));
-    redbot_mpu6050_sample_t sample;
-    assert(redbot_mpu6050_read(&bus, &sample));
+    mpu6050_sample_t sample;
+    assert(mpu6050_read(&bus, &sample));
     assert(sample.accel[0] == 16384);
     assert(sample.accel[1] == -32768);
     assert(sample.accel[2] == -1);
@@ -185,22 +185,22 @@ static void test_mpu6050_initialization_and_samples(void) {
 
     imu_registers[0x75] = 0x70;
     imu_operation = 0;
-    assert(!redbot_mpu6050_initialize(&bus));
+    assert(!mpu6050_initialize(&bus));
     assert(imu_operation == 1);
     imu_registers[0x75] = 0x68;
     for (int failure = 1; failure <= 4; ++failure) {
         imu_operation = 0;
         imu_fail_operation = failure;
-        assert(!redbot_mpu6050_initialize(&bus));
+        assert(!mpu6050_initialize(&bus));
     }
     imu_operation = 0;
     imu_fail_operation = 1;
-    assert(!redbot_mpu6050_read(&bus, &sample));
+    assert(!mpu6050_read(&bus, &sample));
     assert(sample.accel[0] == 16384);
 }
 
 static void test_imu_packet(void) {
-    const redbot_mpu6050_sample_t sample = {
+    const mpu6050_sample_t sample = {
         .accel = {16384, -32768, -1},
         .gyro = {32767, 131, -131},
     };

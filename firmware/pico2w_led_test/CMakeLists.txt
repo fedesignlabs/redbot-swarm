@@ -25,14 +25,14 @@ pico_sdk_init()
 
 add_executable(redbot_pico2w_controller
     main.c
-    ../src/hcsr04.c
+    ../drivers/hcsr04.c
     ../src/hbridge.c
     ../src/led_command_protocol.c
     ../src/watchdog.c
     ../src/wheel_target_protocol.c
 )
 
-target_include_directories(redbot_pico2w_controller PRIVATE ../include)
+target_include_directories(redbot_pico2w_controller PRIVATE ../include ../drivers)
 target_link_libraries(
     redbot_pico2w_controller
     PRIVATE pico_stdlib hardware_clocks hardware_pwm hardware_uart

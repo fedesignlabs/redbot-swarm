@@ -1,8 +1,8 @@
 #ifndef REDBOT_BENCH_PROTOCOL_H
 #define REDBOT_BENCH_PROTOCOL_H
 
+#include "mpu6050.h"
 #include "redbot/packet_protocol.h"
-#include "redbot/mpu6050.h"
 
 #define REDBOT_BENCH_PROTOCOL_VERSION 1U
 #define REDBOT_BENCH_FIRMWARE_VERSION_MAX_LENGTH 48U
@@ -83,7 +83,7 @@ bool redbot_bench_read_wheel_targets(
     uint8_t *control_mode
 );
 bool redbot_bench_imu_packet(
-    const redbot_mpu6050_sample_t *sample,
+    const mpu6050_sample_t *sample,
     uint8_t sequence,
     redbot_packet_t *packet
 );

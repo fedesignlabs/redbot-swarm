@@ -5,12 +5,12 @@
 #include "hardware/irq.h"
 #include "hardware/pwm.h"
 #include "hardware/uart.h"
+#include "hcsr04.h"
+#include "mpu6050.h"
 #include "pico/stdlib.h"
 #include "pico/rand.h"
 #include "redbot/bench_protocol.h"
 #include "redbot/hbridge.h"
-#include "redbot/hcsr04.h"
-#include "redbot/mpu6050.h"
 #include "redbot/obstacle_guard.h"
 #include "redbot/packet_protocol.h"
 #include "redbot/watchdog.h"
@@ -83,7 +83,7 @@ typedef struct {
 typedef struct {
     bool valid;
     bool initialization_failed;
-    redbot_mpu6050_sample_t sample;
+    mpu6050_sample_t sample;
 } imu_report_t;
 
 typedef struct {
@@ -752,7 +752,7 @@ static bool imu_write_register(uint8_t reg, uint8_t value) {
 
 static void imu_task(void *argument) {
     (void)argument;
-    const redbot_mpu6050_bus_t bus = {imu_read_registers, imu_write_register};
+    const mpu6050_bus_t bus = {imu_read_registers, imu_write_register};
     i2c_init(i2c1, 100000);
     gpio_set_function(IMU_SDA, GPIO_FUNC_I2C);
     gpio_set_function(IMU_SCL, GPIO_FUNC_I2C);
@@ -766,7 +766,7 @@ static void imu_task(void *argument) {
         vTaskDelayUntil(&last_sample, pdMS_TO_TICKS(IMU_REPORT_INTERVAL_MS));
         imu_report_t report = {0};
         if (!ready) {
-            ready = redbot_mpu6050_initialize(&bus);
+            ready = mpu6050_initialize(&bus);
             if (ready) {
                 vTaskDelay(pdMS_TO_TICKS(100));
             }
@@ -774,7 +774,7 @@ static void imu_task(void *argument) {
         if (!ready) {
             report.initialization_failed = true;
         } else {
-            if (!redbot_mpu6050_read(&bus, &report.sample)) {
+            if (!mpu6050_read(&bus, &report.sample)) {
                 ready = false;
             } else {
                 report.valid = true;
@@ -897,7 +897,7 @@ static void range_task(void *argument) {
         uint8_t status = REDBOT_BENCH_RANGE_TIMEOUT;
         uint32_t distance = 0;
         if (finished) {
-            status = redbot_hcsr04_pulse_to_distance_mm(
+            status = hcsr04_pulse_to_distance_mm(
                 pulse_us, &distance
             ) ? REDBOT_BENCH_RANGE_OK : REDBOT_BENCH_RANGE_OUT_OF_RANGE;
         }
