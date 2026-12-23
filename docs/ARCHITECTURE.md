@@ -196,8 +196,7 @@ The host package requires Zenoh, Protobuf, and PySerial; the optional `pi`
 extra adds GPIO Zero and lgpio for the buzzer. `redbot-agent` is the sole owner
 of `/dev/serial0`, forwards sensor state over Zenoh, and sends LED levels to
 the Pico. `redbot-uart-test` is an isolated binary motor diagnostic;
-`redbot-led-test` can communicate with either firmware when explicitly given
-the matching UART protocol. Stop the agent before running either tool. The
+`redbot-led-test` sets only the LED levels. Stop the agent before running either tool. The
 agent and supervised SSH tunnel run under Raspberry Pi `systemd`; the PC server
 and router are started in the server environment.
 
@@ -357,6 +356,10 @@ Generic sensor drivers live in `firmware/drivers` and have no project
 dependencies. `firmware/include/redbot/board_pins.h` holds the pin map shared
 by the bench controller and `firmware/hardware_check`, a standalone image that
 exercises each sensor and actuator on a new robot without the Zero.
+
+The bench controller runs four FreeRTOS tasks: `uart`, `inputs`, `range` and
+`imu`. Its software stack, tasks and data flow are described in the
+[controller README](../firmware/pico2_controller/README.md).
 
 The bench controller's HC-SR04 task on GP20/GP21 triggers once every 100 ms and reports
 distances from 20 to 4000 mm. The Echo input must be level-shifted from 5 V.

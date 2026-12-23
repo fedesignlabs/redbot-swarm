@@ -20,8 +20,33 @@
 - For work that belongs to an existing PR, continue on that PR's branch rather
   than creating a separate branch from it.
 
+## Documentation
+
+Update the affected documentation in the same change as the code. Each topic
+has one home; link to it from elsewhere instead of repeating the details.
+
+| Topic | Document |
+| --- | --- |
+| Setup, build, flash and everyday commands | `README.md` |
+| Current system: components, responsibilities and data flow | `docs/ARCHITECTURE.md` |
+| Target design, roadmap and UART packet formats | `docs/SYSTEM_DESIGN.md` |
+| Pico controller tasks, queues, interrupts and motor stop behavior | `firmware/pico2_controller/README.md` |
+| Pins, wiring and electrical safety | `docs/WIRING.md` |
+| Zenoh messages, deployment and acceptance checks | `docs/BUS.md` |
+| Motion task setup, limits and API | `docs/MOTION_TASKS.md` |
+| Why a significant decision was made | `docs/adr/` |
+
+- Describe what the code does now, and label planned behavior as planned.
+- When behavior, a command, a pin or a name changes, search all Markdown files
+  for the old version and fix or remove what is out of date.
+- Add an ADR for decisions that affect the structure, interfaces or long-term
+  direction. Follow `docs/adr/README.md`; do not rewrite accepted ADRs.
+- Changes with no effect on documented behavior, such as internal refactors,
+  need no documentation update. Do not add change logs or summary files.
+
 ## Before opening or updating a PR
 
+- Confirm that the documentation matches the change, using the table above.
 - Fetch the latest `main`, confirm it is an ancestor of the topic branch, and
   inspect the commits and diff that the PR would include:
 

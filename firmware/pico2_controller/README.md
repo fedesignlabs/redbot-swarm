@@ -1,0 +1,118 @@
+# Pico 2 bench controller
+
+This firmware runs on the robot's Pico 2 or Pico 2 W. It drives the motors and
+LEDs, samples the sensors, and exchanges binary packets with the Zero.
+
+This page describes the software as implemented. Related information lives in:
+
+- [Build and flash instructions](../../README.md#static-freertos-binary-uart-bench-controller)
+- [Wiring and electrical limits](../../docs/WIRING.md)
+- [UART packet formats](../../docs/SYSTEM_DESIGN.md#3-zero-2-w--pico-2-binary-uart-protocol)
+- [How the controller fits into the whole system](../../docs/ARCHITECTURE.md)
+
+## Software stack
+
+```mermaid
+flowchart TB
+    app["Application: main.c<br/>tasks, interrupts, pin and peripheral setup"]
+    core["Portable core: firmware/src<br/>packets, H-bridge mapping, watchdog, obstacle guard"]
+    drivers["Sensor drivers: firmware/drivers<br/>HC-SR04, MPU-6050"]
+    rtos["FreeRTOS<br/>scheduler, queues"]
+    sdk["Pico SDK<br/>GPIO, PWM, UART, I2C, timers"]
+    hw["RP2350 hardware"]
+
+    app --> core
+    app --> drivers
+    app --> rtos
+    app --> sdk
+    rtos --> hw
+    sdk --> hw
+```
+
+The portable core and drivers use neither FreeRTOS nor the Pico SDK, so they
+are unit tested on a PC. Hardware access stays in `main.c`; the MPU-6050 driver
+reaches I2C through callbacks supplied by the application.
+
+FreeRTOS runs preemptively on one core with a 1 ms tick and a 32 KiB heap. See
+[FreeRTOSConfig.h](FreeRTOSConfig.h).
+
+## Tasks
+
+A higher number means a higher priority. Stack sizes are in 4-byte words.
+
+| Task | Priority | Stack | Timing | Purpose |
+| --- | --- | --- | --- | --- |
+| `uart` | 3 | 768 | 1 ms delay between passes | Decodes commands, controls motors and LEDs, sends all telemetry, and writes the debug log |
+| `inputs` | 2 | 256 | 10 ms delay between passes | Debounces the button and both bumpers for 30 ms |
+| `range` | 1 | 256 | Every 100 ms | Triggers the HC-SR04, waits up to 30 ms for the echo, and stores the result |
+| `imu` | 1 | 512 | Every 5 s | Initializes and reads the MPU-6050, retrying after errors |
+
+Within the `uart` task:
+
+| Work | Timing |
+| --- | --- |
+| Motor update, including the obstacle guard | Every 10 ms and on a new target |
+| Sensor snapshot | Every 20 ms |
+| Safety and range packets | Every 100 ms and on an input change |
+| Firmware version and task health | Every second |
+| LED demonstration | Until the first LED command |
+
+These are target rates. UART1 writes block the task until the bytes have been
+handed to the UART, which can delay the other work in the same pass.
+
+## Data flow
+
+```mermaid
+flowchart LR
+    rx["UART1 RX interrupt"] -->|"uart_rx_queue<br/>256 bytes"| uart["uart task"]
+    echo["Echo GPIO interrupt"] -->|"edge timestamps"| range["range task"]
+    inputs["inputs task"] --> shared["shared sensor state"]
+    range --> shared
+    shared --> uart
+    imu["imu task"] -->|"imu_report_queue<br/>1 report"| uart
+    uart --> tx["UART1 telemetry"]
+    uart --> outputs["Motor and LED PWM"]
+    uart -->|"debug_queue<br/>16 messages"| debug["UART0 debug log"]
+```
+
+- **Shared state:** `sensors` and the range timestamp are accessed inside short
+  critical sections. There are no mutexes.
+- **Output ownership:** after startup, only the `uart` task writes to the motors,
+  LEDs and UART1. Keep it that way, or add synchronization.
+- **Receive overflow:** the queued bytes are dropped, input is ignored up to the
+  next packet delimiter, and the event is counted in the health report.
+- **Debug overflow:** `uart` queues and drains debug messages itself without
+  waiting. Dropped messages are counted and reported later.
+
+## Motor behavior
+
+Motor outputs start low and move only after an open-loop wheel command.
+
+- **Command watchdog:** outputs stop when no valid wheel command arrives for
+  800 ms.
+- **Obstacle guard:** forward speed tapers from 100 mm to zero at 50 mm and
+  resumes at 75 mm. An invalid range, or one older than 300 ms, blocks forward
+  motion. Reverse is not limited.
+- **Closed-loop commands:** rejected as unsupported. They do not refresh the
+  watchdog.
+
+Current limitations:
+
+- The button and bumpers are only reported. They do not stop the motors on the
+  Pico; the Zero stops its forward task on a front bumper press.
+- Motor control shares a task with communication and logging. The
+  [target design](../../docs/SYSTEM_DESIGN.md#23-rp2350-pio-and-freertos-task-layout)
+  gives it a separate, higher-priority task.
+- A fatal error disables interrupts and halts without turning off motor PWM, so
+  a running motor can keep running. No hardware watchdog resets the Pico.
+
+Always provide a motor power cutoff that does not depend on the Pico.
+
+## Diagnosing problems
+
+UART0 prints startup, command, sensor and error messages at 115200 baud, 8N1.
+Fatal errors begin with `FATAL:`.
+
+The health report includes heap use, receive errors, and each task's unused
+stack and time since its last check-in. An `imu` age of up to about 5 s is
+normal because that task checks in once per sample.
