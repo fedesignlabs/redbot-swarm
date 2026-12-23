@@ -623,9 +623,6 @@ class ZeroAgent:
         if levels is not None:
             self.uart_link.send_led_levels(levels)
 
-        # Snapshots and IMU packets update sensor state. read_frames() returns
-        # the redundant safety I/O and range frames after it has handled the
-        # snapshots in the same read, so applying them could reorder state.
         self.uart_link.read_frames()
 
         if self.buzzer is not None and (
@@ -1033,7 +1030,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             except zenoh.ZError as exc:
                 raise AgentError(f"could not open Zenoh bus: {exc}") from exc
             uart_link = stack.enter_context(
-                PicoUartLink(args.serial_device, protocol="binary")
+                PicoUartLink(args.serial_device)
             )
             buzzer_context = (
                 GpioBuzzer(args.buzzer_gpio)

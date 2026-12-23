@@ -404,7 +404,7 @@ LED/task behaviour is unchanged.
 
 ## Rollback
 
-There is no setting that switches the agent back to HTTP/ASCII or disables
+There is no setting that switches the agent back to HTTP or disables
 50 Hz snapshots. Roll back as a coordinated software, server, and firmware
 revision: stop the agent, restore a mutually compatible server/host revision
 and Pico image, then start the matching services. Preserve both SQLite

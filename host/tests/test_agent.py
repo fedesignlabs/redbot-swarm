@@ -35,8 +35,7 @@ from redbot_swarm.uart import (
 
 
 class FakePicoUartLink:
-    def __init__(self, frames: list[str] | None = None) -> None:
-        self.frames = frames or []
+    def __init__(self) -> None:
         self.sent_led_levels: list[LedLevels] = []
         self.sent_wheel_targets: list[WheelTargets] = []
         self.invalid_frames = 0
@@ -54,9 +53,8 @@ class FakePicoUartLink:
     def set_health_handler(self, handler) -> None:
         self.health_handler = handler
 
-    def read_frames(self) -> list[str]:
-        frames, self.frames = self.frames, []
-        return frames
+    def read_frames(self) -> None:
+        pass
 
     def send_led_levels(self, levels: LedLevels) -> None:
         self.sent_led_levels.append(levels)
@@ -294,7 +292,7 @@ class ZeroAgentTests(unittest.TestCase):
             EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
         )
         with patch.dict(sys.modules, {"serial": serial_module}):
-            uart = PicoUartLink("/dev/ttyTEST", protocol="binary")
+            uart = PicoUartLink("/dev/ttyTEST")
         bus = Mock()
         store = AgentStateStore(self.state_path, self.robot_id)
         agent = self.make_agent(bus=bus, uart=uart, store=store)

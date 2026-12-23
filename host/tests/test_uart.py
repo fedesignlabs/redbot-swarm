@@ -13,33 +13,18 @@ from redbot_swarm.uart import (
     TEL_HEALTH,
     TEL_INFO_ACK,
     PicoUartLink,
-    UARTError,
-    UartFrameReader,
     decode_health,
     decode_info,
     decode_snapshot,
     decode_imu,
-    encode_binary_wheel_targets,
-    encode_led_levels,
     encode_wheel_targets,
-    parse_button_state_frame,
-    parse_bumper_frame,
-    parse_range_frame,
 )
 from redbot_swarm import uart_test
 
 
 class WheelTargetFrameTests(unittest.TestCase):
-    def test_encodes_wheel_targets_as_ascii_line(self) -> None:
-        self.assertEqual(
-            encode_wheel_targets(WheelTargets(1.25, -0.75)),
-            b"W,1.25,-0.75\n",
-        )
-
-    def test_encodes_binary_wheel_targets_in_open_loop_mode(self) -> None:
-        packet = decode_packet(
-            encode_binary_wheel_targets(WheelTargets(1.25, -0.75), 7)
-        )
+    def test_encodes_wheel_targets_in_open_loop_mode(self) -> None:
+        packet = decode_packet(encode_wheel_targets(WheelTargets(1.25, -0.75), 7))
         self.assertEqual(
             packet,
             UartPacket(0x02, 7, struct.pack("<ffB", 1.25, -0.75, 1)),
@@ -52,17 +37,11 @@ class WheelTargetFrameTests(unittest.TestCase):
         ):
             with self.subTest(targets=targets):
                 with self.assertRaises(ValueError):
-                    encode_wheel_targets(targets)
+                    encode_wheel_targets(targets, 0)
 
-    def test_rejects_binary_wheel_targets_outside_f32_range(self) -> None:
+    def test_rejects_wheel_targets_outside_f32_range(self) -> None:
         with self.assertRaises(ValueError):
-            encode_binary_wheel_targets(WheelTargets(1e39, 0.0), 0)
-
-    def test_encodes_led_levels_as_ascii_line(self) -> None:
-        self.assertEqual(
-            encode_led_levels(LedLevels(0, 1, 255, 42)),
-            b"L,0,1,255,42\n",
-        )
+            encode_wheel_targets(WheelTargets(1e39, 0.0), 0)
 
     def test_rejects_led_levels_outside_byte_range(self) -> None:
         for levels in (
@@ -73,59 +52,6 @@ class WheelTargetFrameTests(unittest.TestCase):
             with self.subTest(levels=levels):
                 with self.assertRaises(ValueError):
                     LedLevels(*levels)
-
-    def test_parses_button_and_range_frames_across_partial_reads(self) -> None:
-        reader = UartFrameReader()
-
-        self.assertEqual(
-            reader.feed(b"B,1\r\nC,1,0\nR,125\r"),
-            (["B,1", "C,1,0"], 0),
-        )
-        self.assertEqual(
-            reader.feed(b"\nB,0\nR,timeout\n"),
-            (["R,125", "B,0", "R,timeout"], 0),
-        )
-        self.assertTrue(parse_button_state_frame("B,1"))
-        self.assertFalse(parse_button_state_frame("B,0"))
-        self.assertEqual(parse_bumper_frame("C,1,0"), (True, False))
-        self.assertEqual(parse_range_frame("R,125"), ("ok", 125))
-        self.assertEqual(parse_range_frame("R,timeout"), ("timeout", None))
-        self.assertEqual(
-            parse_range_frame("R,out_of_range"),
-            ("out_of_range", None),
-        )
-
-    def test_rejects_malformed_or_out_of_range_range_frames(self) -> None:
-        for frame in (
-            "R",
-            "R,",
-            "R,-1",
-            "R,19",
-            "R,4001",
-            "R,12.5",
-            "R,unexpected",
-        ):
-            with self.subTest(frame=frame):
-                with self.assertRaises(ValueError):
-                    parse_range_frame(frame)
-
-    def test_rejects_malformed_bumper_frames(self) -> None:
-        for frame in ("C", "C,0", "C,0,1,0", "C,2,0", "X,1,0"):
-            with self.subTest(frame=frame):
-                with self.assertRaises(ValueError):
-                    parse_bumper_frame(frame)
-
-    def test_discards_invalid_and_overlong_button_frames(self) -> None:
-        reader = UartFrameReader()
-
-        frames, invalid_count = reader.feed(
-            b"B,2\n" + b"x" * 64 + b"\nB,1\n"
-        )
-
-        self.assertEqual(frames, ["B,2", "B,1"])
-        self.assertEqual(invalid_count, 1)
-        with self.assertRaises(ValueError):
-            parse_button_state_frame(frames[0])
 
 
 class PicoUartLinkTests(unittest.TestCase):
@@ -158,9 +84,9 @@ class PicoUartLinkTests(unittest.TestCase):
         )
         received = []
         with patch.dict(sys.modules, {"serial": serial_module}):
-            link = PicoUartLink("/dev/ttyTEST", protocol="binary")
+            link = PicoUartLink("/dev/ttyTEST")
             link.set_imu_handler(received.append)
-            self.assertEqual(link.read_frames(), [])
+            link.read_frames()
         self.assertEqual(received, [sample, None])
 
     def test_info_and_health_packets_validate_and_dispatch(self) -> None:
@@ -207,13 +133,11 @@ class PicoUartLinkTests(unittest.TestCase):
         )
         received = []
         with patch.dict(sys.modules, {"serial": serial_module}):
-            with self.assertRaises(UARTError):
-                PicoUartLink("/dev/ttyTEST").set_health_handler(received.append)
-            link = PicoUartLink("/dev/ttyTEST", protocol="binary")
+            link = PicoUartLink("/dev/ttyTEST")
             link.set_info_handler(received.append)
             link.set_health_handler(received.append)
             with redirect_stderr(io.StringIO()):
-                self.assertEqual(link.read_frames(), [])
+                link.read_frames()
         self.assertEqual(received, [decode_info(info), decode_health(health)])
         self.assertEqual((link.invalid_frames, link.decode_errors), (0, 1))
 
@@ -239,7 +163,7 @@ class PicoUartLinkTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 decode_snapshot(invalid)
 
-    def test_dispatches_snapshots_without_changing_legacy_frames(self) -> None:
+    def test_dispatches_snapshots_after_redundant_safety_packets(self) -> None:
         class FakeSerialPort:
             def __init__(self, **kwargs) -> None:
                 self.incoming = (
@@ -259,60 +183,13 @@ class PicoUartLinkTests(unittest.TestCase):
         )
         snapshots = []
         with patch.dict(sys.modules, {"serial": serial_module}):
-            link = PicoUartLink("/dev/ttyTEST", protocol="binary")
+            link = PicoUartLink("/dev/ttyTEST")
             link.set_snapshot_handler(snapshots.append)
-            self.assertEqual(link.read_frames(), ["B,1", "C,0,1"])
+            link.read_frames()
         self.assertEqual(len(snapshots), 1)
         self.assertEqual(snapshots[0].range_age_ms, 47)
 
-    def test_sends_commands_and_receives_sensor_telemetry(self) -> None:
-        class FakeSerialPort:
-            def __init__(self, **kwargs) -> None:
-                self.kwargs = kwargs
-                self.incoming = bytearray(
-                    b"B,1\nC,1,0\nR,234\nB,0\nC,0,1\nR,timeout\n"
-                )
-                self.writes = []
-                self.closed = False
-
-            def write(self, data: bytes) -> int:
-                self.writes.append(data)
-                return len(data)
-
-            def read(self, size: int) -> bytes:
-                data = bytes(self.incoming[:size])
-                del self.incoming[:size]
-                return data
-
-            def close(self) -> None:
-                self.closed = True
-
-        serial_module = types.SimpleNamespace(
-            Serial=FakeSerialPort,
-            SerialException=OSError,
-            EIGHTBITS=8,
-            PARITY_NONE="N",
-            STOPBITS_ONE=1,
-        )
-        with patch.dict(sys.modules, {"serial": serial_module}):
-            link = PicoUartLink("/dev/ttyTEST")
-            link.send_wheel_targets(WheelTargets(1.0, -1.0))
-            link.send_led_levels(LedLevels(255, 0, 127, 64))
-            frames = link.read_frames()
-            link.close()
-
-        self.assertEqual(
-            frames,
-            ["B,1", "C,1,0", "R,234", "B,0", "C,0,1", "R,timeout"],
-        )
-        self.assertEqual(
-            link._port.writes,
-            [b"W,1,-1\n", b"L,255,0,127,64\n"],
-        )
-        self.assertEqual(link._port.kwargs["baudrate"], 115200)
-        self.assertTrue(link._port.closed)
-
-    def test_binary_bench_mode_sends_leds_and_decodes_telemetry(self) -> None:
+    def test_sends_commands_and_accepts_split_telemetry(self) -> None:
         class FakeSerialPort:
             def __init__(self, **kwargs) -> None:
                 self.kwargs = kwargs
@@ -342,13 +219,12 @@ class PicoUartLinkTests(unittest.TestCase):
             STOPBITS_ONE=1,
         )
         with patch.dict(sys.modules, {"serial": serial_module}):
-            link = PicoUartLink("/dev/ttyTEST", protocol="binary")
+            link = PicoUartLink("/dev/ttyTEST")
             link.send_led_levels(LedLevels(255, 0, 127, 64))
             link.send_wheel_targets(WheelTargets(1.25, -0.75))
-            frames = []
             while link._port.incoming:
-                frames.extend(link.read_frames())
-            self.assertEqual(frames, ["B,1", "C,0,1", "R,234"])
+                link.read_frames()
+            self.assertEqual((link.invalid_frames, link.decode_errors), (0, 0))
 
         self.assertEqual(link._port.kwargs["baudrate"], 460800)
         self.assertEqual(
@@ -360,7 +236,7 @@ class PicoUartLinkTests(unittest.TestCase):
             UartPacket(0x02, 1, struct.pack("<ffB", 1.25, -0.75, 1)),
         )
 
-    def test_binary_bench_mode_discards_invalid_telemetry(self) -> None:
+    def test_discards_invalid_telemetry(self) -> None:
         class FakeSerialPort:
             def __init__(self, **kwargs) -> None:
                 corrupt = bytearray(
@@ -387,8 +263,8 @@ class PicoUartLinkTests(unittest.TestCase):
         stderr = io.StringIO()
         with patch.dict(sys.modules, {"serial": serial_module}):
             with redirect_stderr(stderr):
-                link = PicoUartLink("/dev/ttyTEST", protocol="binary")
-                self.assertEqual(link.read_frames(), ["R,timeout"])
+                link = PicoUartLink("/dev/ttyTEST")
+                link.read_frames()
         self.assertIn("invalid safety I/O payload", stderr.getvalue())
         self.assertIn("discarded invalid or overlong Pico UART frame", stderr.getvalue())
         self.assertEqual((link.invalid_frames, link.decode_errors), (1, 1))

@@ -12,9 +12,8 @@ class LedTestCommandTests(unittest.TestCase):
         sent_levels = []
 
         class FakeUartLink:
-            def __init__(self, device: str, *, protocol: str) -> None:
+            def __init__(self, device: str) -> None:
                 self.device = device
-                self.protocol = protocol
 
             def __enter__(self):
                 return self
@@ -23,7 +22,7 @@ class LedTestCommandTests(unittest.TestCase):
                 return False
 
             def send_led_levels(self, levels: LedLevels) -> None:
-                sent_levels.append((self.device, self.protocol, levels))
+                sent_levels.append((self.device, levels))
 
         output = io.StringIO()
         with patch("redbot_swarm.led_test.PicoUartLink", FakeUartLink):
@@ -32,8 +31,6 @@ class LedTestCommandTests(unittest.TestCase):
                     [
                         "--device",
                         "/dev/ttyTEST",
-                        "--uart-protocol",
-                        "binary",
                         "--left-a",
                         "255",
                         "--left-b",
@@ -48,7 +45,7 @@ class LedTestCommandTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertEqual(
             sent_levels,
-            [("/dev/ttyTEST", "binary", LedLevels(255, 0, 32, 128))],
+            [("/dev/ttyTEST", LedLevels(255, 0, 32, 128))],
         )
         self.assertIn("LED levels sent", output.getvalue())
 

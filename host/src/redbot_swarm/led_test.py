@@ -30,7 +30,6 @@ def _build_parser() -> argparse.ArgumentParser:
         )
     )
     parser.add_argument("--device", default=DEFAULT_SERIAL_DEVICE)
-    parser.add_argument("--uart-protocol", choices=("ascii", "binary"), default="ascii")
     parser.add_argument("--left-a", type=_led_level, default=0)
     parser.add_argument("--left-b", type=_led_level, default=0)
     parser.add_argument("--right-a", type=_led_level, default=0)
@@ -49,7 +48,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     try:
-        with PicoUartLink(args.device, protocol=args.uart_protocol) as uart_link:
+        with PicoUartLink(args.device) as uart_link:
             uart_link.send_led_levels(levels)
     except UARTError as exc:
         print(f"LED command failed: {exc}", file=sys.stderr)

@@ -10,6 +10,7 @@
 #include "pico/stdlib.h"
 #include "pico/rand.h"
 #include "redbot/bench_protocol.h"
+#include "redbot/board_pins.h"
 #include "redbot/hbridge.h"
 #include "redbot/obstacle_guard.h"
 #include "redbot/packet_protocol.h"
@@ -31,17 +32,17 @@
 #endif
 
 enum {
-    HOST_TX = 8,
-    HOST_RX = 9,
-    DEBUG_TX = 16,
-    DEBUG_RX = 17,
-    BUTTON = 14,
-    FRONT_BUMPER = 1,
-    REAR_BUMPER = 15,
-    RANGE_TRIGGER = 20,
-    RANGE_ECHO = 21,
-    IMU_SDA = 26,
-    IMU_SCL = 27,
+    HOST_TX = REDBOT_PIN_HOST_TX,
+    HOST_RX = REDBOT_PIN_HOST_RX,
+    DEBUG_TX = REDBOT_PIN_DEBUG_TX,
+    DEBUG_RX = REDBOT_PIN_DEBUG_RX,
+    BUTTON = REDBOT_PIN_BUTTON,
+    FRONT_BUMPER = REDBOT_PIN_FRONT_BUMPER,
+    REAR_BUMPER = REDBOT_PIN_REAR_BUMPER,
+    RANGE_TRIGGER = REDBOT_PIN_RANGE_TRIGGER,
+    RANGE_ECHO = REDBOT_PIN_RANGE_ECHO,
+    IMU_SDA = REDBOT_PIN_IMU_SDA,
+    IMU_SCL = REDBOT_PIN_IMU_SCL,
     IMU_ADDRESS = 0x68,
     IMU_I2C_TIMEOUT_US = 3000,
     IMU_REPORT_INTERVAL_MS = 5000,
@@ -56,9 +57,17 @@ enum {
     DEBUG_QUEUE_LENGTH = 16,
 };
 
-static const uint led_pins[] = {0, 2, 3, 4};
-static const uint motor_enable_pins[] = {10, 11};
-static const uint motor_direction_pins[] = {12, 13, 18, 19};
+static const uint led_pins[] = {
+    REDBOT_PIN_LED_LEFT_A, REDBOT_PIN_LED_LEFT_B,
+    REDBOT_PIN_LED_RIGHT_A, REDBOT_PIN_LED_RIGHT_B,
+};
+static const uint motor_enable_pins[] = {
+    REDBOT_PIN_MOTOR_LEFT_ENABLE, REDBOT_PIN_MOTOR_RIGHT_ENABLE,
+};
+static const uint motor_direction_pins[] = {
+    REDBOT_PIN_MOTOR_LEFT_IN1, REDBOT_PIN_MOTOR_LEFT_IN2,
+    REDBOT_PIN_MOTOR_RIGHT_IN3, REDBOT_PIN_MOTOR_RIGHT_IN4,
+};
 static QueueHandle_t uart_rx_queue;
 static QueueHandle_t imu_report_queue;
 static QueueHandle_t debug_queue;

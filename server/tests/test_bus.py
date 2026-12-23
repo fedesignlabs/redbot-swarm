@@ -218,7 +218,7 @@ class ZenohIntegrationTests(unittest.TestCase):
             EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
         )
         with patch.dict(sys.modules, {"serial": serial_module}):
-            link = PicoUartLink("/dev/ttyTEST", protocol="binary")
+            link = PicoUartLink("/dev/ttyTEST")
         self.addCleanup(link.close)
         store = AgentStateStore(Path(self.temp.name) / "agent.sqlite3", "robot-01")
         robot = ZeroAgent("robot-01", store, 1.0, link, self.agent)
@@ -257,7 +257,7 @@ class ZenohIntegrationTests(unittest.TestCase):
             EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
         )
         with patch.dict(sys.modules, {"serial": serial_module}):
-            link = PicoUartLink("/dev/ttyTEST", protocol="binary")
+            link = PicoUartLink("/dev/ttyTEST")
         self.addCleanup(link.close)
         store = AgentStateStore(Path(self.temp.name) / "agent.sqlite3", "robot-01")
         robot = ZeroAgent("robot-01", store, 1.0, link, self.agent)
@@ -324,7 +324,7 @@ class ZenohIntegrationTests(unittest.TestCase):
             robot_key("robot-01", "telemetry/bench"), receive
         )
         with patch.dict(sys.modules, {"serial": serial_module}):
-            link = PicoUartLink("/dev/ttyTEST", protocol="binary")
+            link = PicoUartLink("/dev/ttyTEST")
             self.addCleanup(link.close)
             link.set_snapshot_handler(self.agent.publish_snapshot)
 
@@ -648,7 +648,6 @@ class ZenohIntegrationTests(unittest.TestCase):
         created = self.store.create_task("robot-01", "patrol", {"zone": "north"})
         agent_store = AgentStateStore(Path(self.temp.name) / "agent.sqlite3", "robot-01")
         uart = Mock(invalid_frames=0, decode_errors=0)
-        uart.read_frames.return_value = []
         zero_agent = ZeroAgent("robot-01", agent_store, 1.0, uart, self.agent)
 
         def step_when_server_answers() -> None:

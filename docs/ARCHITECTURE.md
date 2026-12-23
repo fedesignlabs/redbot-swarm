@@ -343,10 +343,8 @@ linearly to PWM, with 5 rad/s as the full-duty scale and saturation beyond
 it. That is a bench-test mapping, not calibrated speed control; replace it
 with encoder-based control when encoders are available.
 
-### Legacy open-loop motor controller
+### Portable firmware core and hardware check
 
-The portable firmware core and `pico2w_led_test` project retain the older
-standalone motor experiment. They are not the agent-compatible bench image.
 The portable core provides:
 
 - A bounded PID controller for wheel-speed feedback.
@@ -355,15 +353,12 @@ The portable core provides:
 - A wrap-safe command freshness watchdog that disables motor outputs when
   valid wheel-target frames stop arriving.
 
-That legacy Pico controller maps the two H-bridge channels to L298N enable and
-direction pins. It uses open-loop PWM because encoder sampling is not
-implemented. Four LED PWM outputs form a separate subsystem: the local demo
-runs until the first valid L frame, after which host-specified levels persist
-until another L frame or reset. W frames and motor watchdog expiry never
-change LED state. The debounced GP14 button state is sent to the Zero; a press
-toggles motor pause/resume only.
+Generic sensor drivers live in `firmware/drivers` and have no project
+dependencies. `firmware/include/redbot/board_pins.h` holds the pin map shared
+by the bench controller and `firmware/hardware_check`, a standalone image that
+exercises each sensor and actuator on a new robot without the Zero.
 
-The legacy HC-SR04 adapter on GP20/GP21 triggers once every 100 ms and reports
+The bench controller's HC-SR04 task on GP20/GP21 triggers once every 100 ms and reports
 distances from 20 to 4000 mm. The Echo input must be level-shifted from 5 V.
 The Zero converts valid readings to `sensors.front_range_m`; timeout,
 out-of-range, and stale values carry an explicit status instead of being
@@ -392,8 +387,9 @@ silences the buzzer.
 
 ## Bring-up order
 
-1. Verify the Zero/Pico UART wiring and flash the static FreeRTOS binary bench
-   controller. Keep motors disconnected or unpowered.
+1. Run `firmware/hardware_check` to validate the Pico's sensors and actuators.
+   Then disconnect motor power, verify the Zero/Pico UART wiring, and flash the
+   static FreeRTOS binary bench controller.
 2. Configure the robot TOML, supervised SSH tunnel, and required host service
    as described in `docs/BUS.md`.
 3. Confirm state, capabilities, tasks, and LED targets flow over Zenoh, then
@@ -401,8 +397,6 @@ silences the buzzer.
 4. Verify button-to-buzzer behavior, bumper telemetry, range freshness,
    task retention across a tunnel outage, and recovery after router/server
    restarts.
-5. Treat the older ASCII motor controller as a separate experiment. It is not
-   supported by the Zero agent or current binary bench firmware.
-6. Validate the opt-in forward task with motors disconnected/unpowered, then
+5. Validate the opt-in forward task with motors disconnected/unpowered, then
    at low speed with a physical power disconnect available. Add encoder
    feedback before treating targets as measured speed or expanding to turns.
