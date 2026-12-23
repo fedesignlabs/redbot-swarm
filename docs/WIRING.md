@@ -80,7 +80,7 @@ console; the host device is `/dev/serial0`. See the Raspberry Pi setup steps in
 the [README](../README.md). The configured `redbot-agent` owns this device
 when enabled, sending binary LED commands and receiving the Pico's debounced
 button, bumper, range, and IMU telemetry. It mirrors the button state to the
-Zero-side buzzer but does not yet send motor commands. The standalone
+Zero-side buzzer and sends wheel targets only for the opt-in forward task. The standalone
 `redbot-uart-test` sends binary motor targets, while `redbot-led-test` sends
 only LED levels. Only one process may own the UART at a time.
 
@@ -104,10 +104,10 @@ Use one current-limiting resistor per LED, in series between its GPIO and LED;
 connect each LED return to Pico GND. The button connects GP14 to 3V3_OUT. The
 firmware enables GP14's internal pull-down, so a press reads high. Do not
 connect 5 V to GP14. The LEDs run an independent local demonstration until
-the first valid L frame; then the four host-specified brightness levels
+the first valid LED command; then the four host-specified brightness levels
 persist independently from motor commands and the motor watchdog. The button
-is debounced for 30 ms, toggles motor pause/resume, and its state is sent to
-the Zero over UART1. Pressing the button does not change LED state.
+is debounced for 30 ms and its state is sent to the Zero over UART1. Pressing
+it does not stop the motors or change LED state.
 
 Connect each normally-open bumper switch between its GPIO and Pico 3V3_OUT,
 not 5 V or ground. GP1 and GP15 use internal pull-downs, so a closed switch

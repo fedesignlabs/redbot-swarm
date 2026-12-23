@@ -139,6 +139,9 @@ experiment with **Zephyr** in the future, firmware is split into two layers:
 
 ### 2.3 RP2350 PIO and FreeRTOS task layout
 
+This is the target layout. For the tasks that run today, see the
+[controller README](../firmware/pico2_controller/README.md).
+
 - **PIO Quadrature Encoders:** Left and right A/B quadrature channels are
   sampled inside RP2350 PIO state machines rather than GPIO interrupts. This
   guarantees zero missed ticks and deterministic CPU load at full motor RPM.
@@ -237,7 +240,7 @@ and on debounced button or bumper changes. The Zero agent uses this binary
 protocol to send LED commands and derives reported sensor state from
 snapshots and IMU packets, and health and versions from info and health
 packets; it validates the redundant safety and range packets without
-applying them and does not yet send motor commands. Other catalogue entries
+applying them. It sends wheel targets only for the opt-in forward task. Other catalogue entries
 describe future work.
 
 `TEL_IMU` is a 13-byte payload: status 0 followed by six signed little-endian

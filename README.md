@@ -280,7 +280,8 @@ valid command arrives for 800 ms. It also provides the four LEDs, debounced butt
 and bumpers, HC-SR04 readings, MPU-6050 samples, and a once-per-second
 firmware version and FreeRTOS task-health report. The current monitor and
 encoder drivers are not yet implemented, and sequence-drop counters are not
-yet reported.
+yet reported. See the [controller README](firmware/pico2_controller/README.md)
+for its software stack, tasks and motor stop behavior.
 
 Install the Pico SDK/toolchain as above, and obtain FreeRTOS-Kernel V11.2.0
 with its Community-Supported-Ports submodule. Set `FREERTOS_KERNEL_PATH` to
