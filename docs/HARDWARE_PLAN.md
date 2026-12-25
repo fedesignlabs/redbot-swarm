@@ -2,8 +2,10 @@
 
 Status: Working proposal. Most final-product additions are not yet selected or
 implemented. Bumper input reporting, button-driven buzzer control, and
-MPU-6050 IMU reporting are implemented in prototype software, but physical
-wiring still needs verification. Current wiring is recorded in
+MPU-6050 IMU reporting are implemented in prototype software. Host task-start
+voice announcements are implemented for an I2S speaker configured with
+`speaker_i2s`; speaker wiring and playback still need hardware verification.
+Current wiring is recorded in
 [WIRING.md](WIRING.md).
 
 ## Controller split
@@ -45,7 +47,7 @@ by ToF sensors.
 | Drive motors | Pico to the two driver channels; current prototype uses GP10/GP11 for ENA/ENB PWM, GP12/GP13 for IN1/IN2, and GP18/GP19 for IN3/IN4 | Select the production driver from the motor voltage and stall current. A MOSFET-based driver with fault reporting and current sensing is preferable to the L298N for a battery-powered final build. |
 | Status LEDs | Pico GP0, GP2, GP3, GP4 | Existing independent LED outputs. |
 | Button buzzer (optional) | Zero 2 W BCM GPIO17, physical pin 11, through a transistor driver | Prototype agent turns an active buzzer on while GP14 is pressed; hardware wiring remains to be verified. |
-| Mini speaker via I2S Class-D amp (optional, e.g. MAX98357A + 4–8 Ω 1–3 W speaker) | Zero 2 W hardware PCM/I2S: `BCLK`=BCM GPIO18/pin 12, `LRCLK`=BCM GPIO19/pin 35, `DOUT`=BCM GPIO21/pin 40; optional `SD_MODE` mute=BCM GPIO22/pin 15 | Power amplifier `VIN` from a regulated 5 V rail with local bulk decoupling—never from the Zero 3.3 V rail. If paired with an onboard microphone, either use a USB mic on OTG or configure a single full-duplex I2S overlay sharing `GPIO18/19` with `PCM_DIN` (`BCM GPIO20/pin 38`). |
+| Mini speaker via I2S Class-D amp (optional, e.g. MAX98357A + 4–8 Ω 1–3 W speaker) | Zero 2 W hardware PCM/I2S: `BCLK`=BCM GPIO18/pin 12, `LRCLK`=BCM GPIO19/pin 35, `DOUT`=BCM GPIO21/pin 40; optional `SD_MODE` mute=BCM GPIO22/pin 15 | Host task-start voice announcements use `espeak-ng` when `speaker_i2s` is configured and the I2S device is the default ALSA output. Power amplifier `VIN` from a regulated 5 V rail with local bulk decoupling—never from the Zero 3.3 V rail. If paired with an onboard microphone, either use a USB mic on OTG or configure a single full-duplex I2S overlay sharing `GPIO18/19` with `PCM_DIN` (`BCM GPIO20/pin 38`). |
 | Zero-to-Pico OTA programming & reset lines (optional for fleet builds) | Zero 2 W `BCM GPIO24/pin 18` → Pico `SWCLK`, `BCM GPIO25/pin 22` → Pico `SWDIO`, `BCM GPIO23/pin 16` → Pico `RUN` (pin 30) | 3.3 V logic with common ground; enables Zero-hosted `openocd` SWD flashing over Wi-Fi without opening the robot. Keep Zero SWD GPIOs configured as high-Z inputs during normal operation, and never drive them while an external Debug Probe is attached to SWD. |
 | Servo or gripper (only if required) | PCA9685 on Pico I2C1, GP26/GP27; use a PWM channel such as channel 0 | Power servos from a separate supply with common ground. Set I2C address straps to avoid conflicts with the current monitor. |
 | Emergency stop | Hardwired switch in the motor supply or a hardware driver-enable circuit | Must stop the motors independently of either processor; a GPIO-only stop is not sufficient. A status contact can be reported separately. |

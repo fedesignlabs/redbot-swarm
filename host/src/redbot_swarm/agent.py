@@ -23,6 +23,7 @@ from redbot_swarm.motion.forward_task import (
 )
 from redbot_swarm.models import CameraSettings, WheelTargets
 from redbot_swarm.robot_config import RobotConfig
+from redbot_swarm.task_audio import TaskAnnouncer, TaskAnnouncementError
 from redbot_swarm.uart import (
     PICO_TASKS,
     BenchSnapshot,
@@ -239,6 +240,7 @@ class ZeroAgent:
         bus: "AgentBus",
         buzzer: GpioBuzzer | None = None,
         robot_config: RobotConfig | None = None,
+        task_announcer: TaskAnnouncer | None = None,
         camera_stream: CameraStream | None = None,
     ) -> None:
         if not math.isfinite(interval_seconds) or interval_seconds <= 0.0:
@@ -248,6 +250,7 @@ class ZeroAgent:
         self.interval_seconds = interval_seconds
         self.uart_link = uart_link
         self.buzzer = buzzer
+        self.task_announcer = task_announcer
         self.bus = bus
         self.robot_config = robot_config
         self.camera_stream = camera_stream
@@ -706,6 +709,18 @@ class ZeroAgent:
                 self.needs_acknowledgement = False
         return response
 
+    def _announce_task_started(self, task: dict[str, Any]) -> None:
+        if self.task_announcer is None:
+            return
+        try:
+            self.task_announcer.announce_started(task["task_type"])
+        except TaskAnnouncementError as exc:
+            print(
+                f"{self.robot_id}: task audio announcement failed: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+
     def _poll_for_task(self) -> None:
         task = self._bus_request(self.bus.next_task)
         if task is None:
@@ -885,6 +900,8 @@ class ZeroAgent:
             task = self._update_active_task_status(
                 task, "running", 0.0, "forward task running"
             )
+            if task is not None and task.get("status") == "running":
+                self._announce_task_started(task)
         elif task.get("status") == "running" and task.get("task_type") == FORWARD_TASK_TYPE:
             self._update_active_task_status(
                 task, "running", task.get("progress", 0.0), task.get("message")
@@ -978,7 +995,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--robot-config", type=Path, default=os.environ.get("REDBOT_ROBOT_CONFIG"),
-        help="robot.toml containing this robot's identity, capabilities and Zenoh endpoint",
+        help=(
+            "robot.toml containing this robot's identity, capabilities and "
+            "Zenoh endpoint; speaker_i2s enables task voice announcements"
+        ),
     )
     parser.add_argument("--interval", type=_positive_float, default=1.0)
     parser.add_argument("--state-file", type=Path)
@@ -1032,6 +1052,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             uart_link = stack.enter_context(
                 PicoUartLink(args.serial_device)
             )
+            task_announcer = (
+                TaskAnnouncer()
+                if "speaker_i2s" in robot_config.capabilities
+                else None
+            )
             buzzer_context = (
                 GpioBuzzer(args.buzzer_gpio)
                 if not args.disable_buzzer
@@ -1065,6 +1090,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     bus,
                     buzzer=buzzer,
                     robot_config=robot_config,
+                    task_announcer=task_announcer,
                     camera_stream=camera_stream,
                 )
                 try:
@@ -1074,7 +1100,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         camera_stream.stop()
     except KeyboardInterrupt:
         print(f"{robot_config.robot_id}: agent stopped", flush=True)
-    except (AgentError, BuzzerError, UARTError) as exc:
+    except (AgentError, BuzzerError, TaskAnnouncementError, UARTError) as exc:
         print(f"{robot_config.robot_id}: {exc}", file=sys.stderr)
         return 1
     return 0

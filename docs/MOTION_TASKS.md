@@ -29,6 +29,48 @@ wheel_radius_m = 0.03 # Replace with the measured radius of the fitted wheel.
 angular targets using this radius; there is no encoder feedback, so actual
 speed depends on the motor, supply, load, and surface.
 
+## Enable task voice announcements
+
+The Zero agent can speak the task type when a task successfully enters
+`running`. This uses the robot's I2S speaker and the host's `espeak-ng`
+command. It currently announces task starts only; it does not announce task
+completion, failure, or cancellation. Only supported tasks that reach the
+running state are announced.
+
+Install the speech synthesizer on the Zero:
+
+```sh
+sudo apt install espeak-ng
+```
+
+Configure the MAX98357A (or compatible I2S DAC/amplifier) for the Zero's
+default ALSA output. The proposed Zero 2 W I2S pins and amplifier power
+requirements are in the [hardware plan](HARDWARE_PLAN.md). Test audio playback
+on the Zero before enabling the capability:
+
+```sh
+espeak-ng "Speaker test"
+```
+
+Add `speaker_i2s` to the robot's existing `capabilities` list:
+
+```toml
+capabilities = [
+  "leds",
+  "button",
+  "front_range",
+  "drive_open_loop",
+  "speaker_i2s",
+]
+```
+
+The agent speaks the task type with underscores replaced by spaces (for
+example, `forward_until_obstacle` becomes “Starting task: forward until
+obstacle”) after the server confirms the running status. If `speaker_i2s` is
+configured but `espeak-ng` is not installed, the agent reports the setup error
+and exits. A playback error is reported to stderr without changing task
+execution.
+
 ## Queue and cancel a task
 
 The server accepts the task through its existing task endpoint:
