@@ -1,10 +1,10 @@
 #include "hardware/clocks.h"
 #include "hardware/pwm.h"
 #include "hardware/uart.h"
+#include "hcsr04.h"
 #include "pico/platform.h"
 #include "pico/stdlib.h"
 #include "redbot/hbridge.h"
-#include "redbot/hcsr04.h"
 #include "redbot/led_command_protocol.h"
 #include "redbot/watchdog.h"
 #include "redbot/wheel_target_protocol.h"
@@ -194,7 +194,7 @@ static range_measurement_status_t measure_range_mm(uint32_t *distance_mm) {
 
     const uint32_t echo_pulse_us =
         (uint32_t)(time_us_32() - echo_pulse_started_us);
-    if (!redbot_hcsr04_pulse_to_distance_mm(echo_pulse_us, distance_mm)) {
+    if (!hcsr04_pulse_to_distance_mm(echo_pulse_us, distance_mm)) {
         return RANGE_MEASUREMENT_OUT_OF_RANGE;
     }
     return RANGE_MEASUREMENT_OK;

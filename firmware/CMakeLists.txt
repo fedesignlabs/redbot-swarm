@@ -8,11 +8,11 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 add_library(redbot_firmware_core
+    drivers/hcsr04.c
+    drivers/mpu6050.c
     src/bench_protocol.c
-    src/hcsr04.c
     src/hbridge.c
     src/led_command_protocol.c
-    src/mpu6050.c
     src/obstacle_guard.c
     src/packet_protocol.c
     src/pid.c
@@ -21,7 +21,7 @@ add_library(redbot_firmware_core
 )
 
 target_include_directories(redbot_firmware_core
-    PUBLIC include
+    PUBLIC include drivers
 )
 
 if(BUILD_TESTING)

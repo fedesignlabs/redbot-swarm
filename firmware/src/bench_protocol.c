@@ -99,7 +99,7 @@ bool redbot_bench_read_wheel_targets(
 }
 
 bool redbot_bench_imu_packet(
-    const redbot_mpu6050_sample_t *sample,
+    const mpu6050_sample_t *sample,
     uint8_t sequence,
     redbot_packet_t *packet
 ) {

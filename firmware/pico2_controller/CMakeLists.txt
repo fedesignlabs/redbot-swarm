@@ -43,10 +43,10 @@ add_subdirectory("${FREERTOS_PICO_PORT}" freertos)
 
 add_executable(redbot_pico2_bench_controller
     main.c
+    ../drivers/hcsr04.c
+    ../drivers/mpu6050.c
     ../src/bench_protocol.c
     ../src/hbridge.c
-    ../src/hcsr04.c
-    ../src/mpu6050.c
     ../src/obstacle_guard.c
     ../src/packet_protocol.c
     ../src/watchdog.c
@@ -64,7 +64,7 @@ add_custom_target(redbot_firmware_version
 )
 add_dependencies(redbot_pico2_bench_controller redbot_firmware_version)
 target_include_directories(redbot_pico2_bench_controller PRIVATE
-    ../include "${REDBOT_GENERATED_DIR}"
+    ../include ../drivers "${REDBOT_GENERATED_DIR}"
 )
 target_link_libraries(redbot_pico2_bench_controller PRIVATE
     pico_stdlib pico_rand hardware_i2c hardware_irq hardware_pwm hardware_uart FreeRTOS-Kernel-Heap4
