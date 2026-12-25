@@ -524,7 +524,7 @@ class ZenohIntegrationTests(unittest.TestCase):
         taken.clear()
         self.eventually(
             lambda: camera_agent.request_camera_command(),
-            lambda: take_once() and taken[0][0] is False,
+            lambda: take_once() and taken[-1][0] is False,
         )
 
         # Drain any duplicate recovery replies queued by the polling loop.
