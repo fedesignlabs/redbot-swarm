@@ -374,6 +374,10 @@ reads unpressed. The Zero drives an active buzzer on BCM GPIO17 while the
 Pico's GP14 button is pressed. If button telemetry becomes stale, the Zero
 silences the buzzer.
 
+The `imu` task also reads the optional SHT41 every five seconds. The Zero
+reports temperature and relative humidity as `sensors.environment`, with an
+explicit status for errors and stale data.
+
 ## Scale-out conventions
 
 - Every robot has a distinct `robot_id`.

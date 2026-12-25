@@ -10,6 +10,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 add_library(redbot_firmware_core
     drivers/hcsr04.c
     drivers/mpu6050.c
+    drivers/sht4x.c
     src/bench_protocol.c
     src/hbridge.c
     src/obstacle_guard.c

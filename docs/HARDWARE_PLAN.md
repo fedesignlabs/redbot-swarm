@@ -1,8 +1,8 @@
 # Proposed final hardware plan
 
 Status: Working proposal. Most final-product additions are not yet selected or
-implemented. Bumper input reporting, button-driven buzzer control, and
-MPU-6050 IMU reporting are implemented in prototype software. Host task-start
+implemented. Bumper input reporting, button-driven buzzer control, MPU-6050
+IMU reporting, and SHT41 reporting are implemented in prototype software. Host task-start
 voice announcements are implemented for an I2S speaker configured with
 `speaker_i2s`; speaker wiring and playback still need hardware verification.
 Current wiring is recorded in
@@ -28,6 +28,7 @@ and preserve the existing assignments in [WIRING.md](WIRING.md).
 | Left wheel encoder | Pico: A=GP5/pin 7, B=GP6/pin 9 | Quadrature inputs; use 3.3 V-compatible outputs or level shifting. |
 | Right wheel encoder | Pico: A=GP7/pin 10, B=GP22/pin 29 | Same electrical requirements as the left encoder. |
 | GY-521 IMU (MPU-6050) | Pico I2C1: SDA=GP26/pin 31, SCL=GP27/pin 32 | FreeRTOS firmware reports uncalibrated readings every 5 seconds; place near the chassis center. |
+| Adafruit 5776 temperature/humidity sensor (SHT41) | Pico I2C1: GP26/GP27, address `0x44` | FreeRTOS firmware reports readings every 5 seconds; mount away from heat sources. |
 | Additional ToF range sensor, e.g. VL53L1X | Pico I2C1: GP26/GP27 | A single sensor shares the bus. Multiple same-address sensors may need a TCA9548A I2C mux. |
 | Motor-supply voltage/current monitor, e.g. INA226 | Pico I2C1: GP26/GP27 | Put its correctly rated shunt in the motor-supply path; confirm the IC's bus-voltage and current limits. |
 | Battery-voltage-only divider (alternative) | Pico ADC2: GP28/pin 34 | Size the divider for the pack's maximum voltage so the ADC input stays below 3.3 V. |

@@ -125,6 +125,30 @@ bool redbot_bench_imu_packet(
     return true;
 }
 
+bool redbot_bench_environment_packet(
+    const sht4x_sample_t *sample,
+    uint8_t sequence,
+    redbot_packet_t *packet
+) {
+    if (packet == NULL) {
+        return false;
+    }
+    redbot_packet_t result = {
+        .message_type = REDBOT_BENCH_TEL_ENVIRONMENT,
+        .sequence = sequence,
+        .payload_length = 5U,
+    };
+    result.payload[0] = sample == NULL ? 1U : 0U;
+    if (sample != NULL) {
+        result.payload[1] = (uint8_t)sample->temperature_raw;
+        result.payload[2] = (uint8_t)(sample->temperature_raw >> 8);
+        result.payload[3] = (uint8_t)sample->humidity_raw;
+        result.payload[4] = (uint8_t)(sample->humidity_raw >> 8);
+    }
+    *packet = result;
+    return true;
+}
+
 bool redbot_bench_safety_packet(
     const redbot_bench_sensors_t *sensors,
     uint8_t sequence,

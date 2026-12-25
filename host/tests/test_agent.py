@@ -27,6 +27,7 @@ from redbot_swarm.uart import (
     TEL_SAFETY_IO,
     TEL_SNAPSHOT,
     BenchSnapshot,
+    EnvironmentSample,
     FirmwareInfo,
     ImuSample,
     PicoHealth,
@@ -46,6 +47,9 @@ class FakePicoUartLink:
 
     def set_imu_handler(self, handler) -> None:
         self.imu_handler = handler
+
+    def set_environment_handler(self, handler) -> None:
+        self.environment_handler = handler
 
     def set_info_handler(self, handler) -> None:
         self.info_handler = handler
@@ -169,6 +173,41 @@ class ZeroAgentTests(unittest.TestCase):
         self.assertEqual(
             bus.report_state.call_args.args[0]["sensors"]["imu"], {"status": "unknown"}
         )
+
+    def test_environment_reports_units_errors_staleness_and_reboot(self) -> None:
+        bus = Mock()
+        uart = FakePicoUartLink()
+        agent = self.make_agent(bus=bus, uart=uart)
+
+        def report(now: float) -> dict:
+            with patch("redbot_swarm.agent.time.monotonic", return_value=now):
+                agent._report_state()
+            return bus.report_state.call_args.args[0]["sensors"]["environment"]
+
+        def receive(now: float, sample) -> None:
+            with patch("redbot_swarm.agent.time.monotonic", return_value=now):
+                uart.environment_handler(sample)
+
+        def snapshot(boot_id: int) -> None:
+            uart.snapshot_handler(BenchSnapshot(
+                boot_id, 1, 20, False, False, False, 0, 0, "timeout", None,
+            ))
+
+        self.assertEqual(report(99.0), {"status": "unknown"})
+        snapshot(7)
+        receive(100.0, EnvironmentSample(26214, 26214))
+        reading = report(105.0)
+        self.assertEqual(reading["status"], "ok")
+        self.assertAlmostEqual(reading["temperature_c"], 25.0)
+        self.assertAlmostEqual(reading["relative_humidity_percent"], 44.0)
+        self.assertEqual(report(113.0), {"status": "unknown"})
+        for raw, percent in ((0, 0.0), (65535, 100.0)):
+            receive(113.0, EnvironmentSample(0, raw))
+            self.assertEqual(report(113.0)["relative_humidity_percent"], percent)
+        receive(114.0, None)
+        self.assertEqual(report(114.0), {"status": "error"})
+        snapshot(8)
+        self.assertEqual(report(114.0), {"status": "unknown"})
 
     def test_health_reports_pico_task_heap_link_and_staleness(self) -> None:
         bus = Mock()

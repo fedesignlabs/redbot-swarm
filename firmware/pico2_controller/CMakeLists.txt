@@ -45,6 +45,7 @@ add_executable(redbot_pico2_bench_controller
     main.c
     ../drivers/hcsr04.c
     ../drivers/mpu6050.c
+    ../drivers/sht4x.c
     ../src/bench_protocol.c
     ../src/hbridge.c
     ../src/obstacle_guard.c

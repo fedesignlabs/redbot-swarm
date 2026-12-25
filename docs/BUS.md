@@ -12,6 +12,9 @@ This is the only agent UART mode and the only telemetry rate configuration.
 The FreeRTOS image also sends GY-521 IMU samples or sensor errors every five
 seconds; the agent includes scaled readings in robot state and the dashboard
 shows sensor-axis values and approximate tilt. See [wiring](WIRING.md#gy-521-mpu-6050-imu).
+On the same interval it sends temperature and humidity from the optional
+[SHT41](WIRING.md#adafruit-5776-sht41-temperature-and-humidity-sensor), which
+the agent reports as `sensors.environment`.
 Once per second it sends its firmware version and FreeRTOS task health; the
 agent publishes the versions in `RobotInfo` and derives the robot's `health`
 from that report and the UART error counters.

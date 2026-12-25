@@ -79,7 +79,7 @@ On the Zero W, enable the serial hardware and disable the serial login
 console; the host device is `/dev/serial0`. See the Raspberry Pi setup steps in
 the [README](../README.md). The configured `redbot-agent` owns this device
 when enabled, sending binary LED commands and receiving the Pico's debounced
-button, bumper, range, and IMU telemetry. It mirrors the button state to the
+button, bumper, range, IMU, and SHT41 telemetry. It mirrors the button state to the
 Zero-side buzzer and sends wheel targets only for the opt-in forward task. The standalone
 `redbot-uart-test` sends binary motor targets, while `redbot-led-test` sends
 only LED levels. Only one process may own the UART at a time.
@@ -164,6 +164,29 @@ Flash the updated FreeRTOS controller and update both the Zero agent and server
 to the matching revision. With motors unpowered, check the dashboard while gently
 tilting the sensor; values should change and return to approximately 1 g in
 total when stationary.
+
+## Adafruit 5776 SHT41 temperature and humidity sensor
+
+The SHT41 shares I2C1 with the GY-521 at fixed address `0x44`. With power
+disconnected, connect it using the header pins or a STEMMA QT cable:
+
+| SHT41 pin | STEMMA QT wire | Pico 2 W connection |
+| --- | --- | --- |
+| VIN | Red | 3V3_OUT, header pin 36 |
+| GND | Black | Pico GND |
+| SDA | Blue | GP26, header pin 31 |
+| SCL | Yellow | GP27, header pin 32 |
+
+Power VIN from 3.3 V only: the breakout accepts 5 V, but its I2C pull-ups
+follow VIN and would then exceed the Pico's GPIO limit. Mount it away from the
+motor driver, regulators, and processors, which would warm it.
+
+The bench controller reports a reading or an error every five seconds, and the
+dashboard shows temperature and relative humidity. The sensor is optional;
+without it the dashboard shows "Sensor unavailable" and robot health is
+unaffected. The standalone hardware check prints readings once a second.
+Update the Zero agent before or together with the Pico firmware: an older
+agent counts the new packets as UART errors and reports degraded health.
 
 ## Camera Module v2.1 on the Zero (CSI)
 
@@ -256,7 +279,7 @@ The FreeRTOS controller logs changed wheel and LED commands, applied wheel
 targets and signed PWM duty, obstacle-guard decisions, button and bumper
 transitions, range status changes, and errors. Duty changes are reported at
 most once a second unless a command or guard state changes. Repeated
-wheel-target refreshes and raw IMU samples are not printed. Debug output is
+wheel-target refreshes and raw IMU and SHT41 samples are not printed. Debug output is
 buffered without waiting for the serial monitor; if the buffer fills, a later
 message reports the number of dropped messages. An applied PWM command is not
 proof of motor motion.
