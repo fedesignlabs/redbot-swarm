@@ -27,6 +27,7 @@ from redbot_swarm.task_audio import TaskAnnouncer, TaskAnnouncementError
 from redbot_swarm.uart import (
     PICO_TASKS,
     BenchSnapshot,
+    EnvironmentSample,
     FirmwareInfo,
     ImuSample,
     PicoHealth,
@@ -43,6 +44,7 @@ BUTTON_STATE_STALE_AFTER_SECONDS = 1.0
 BUMPER_STATE_STALE_AFTER_SECONDS = 1.0
 RANGE_STATE_STALE_AFTER_SECONDS = 1.0
 IMU_STATE_STALE_AFTER_SECONDS = 12.0
+ENVIRONMENT_STATE_STALE_AFTER_SECONDS = 12.0
 HEALTH_STATE_STALE_AFTER_SECONDS = 3.0
 CAMERA_FRAME_STALE_AFTER_SECONDS = 5.0
 LINK_ERROR_WINDOW_SECONDS = 10.0
@@ -269,10 +271,13 @@ class ZeroAgent:
         ) = state_store.load_button_state()
         uart_link.set_snapshot_handler(self._publish_snapshot)
         uart_link.set_imu_handler(self._receive_imu)
+        uart_link.set_environment_handler(self._receive_environment)
         uart_link.set_info_handler(self._receive_info)
         uart_link.set_health_handler(self._receive_health)
         self._imu_received_at: float | None = None
         self._imu_sample: ImuSample | None = None
+        self._environment_received_at: float | None = None
+        self._environment_sample: EnvironmentSample | None = None
         self._firmware_info: FirmwareInfo | None = None
         self._pico_health: PicoHealth | None = None
         self._pico_health_received_at: float | None = None
@@ -320,6 +325,8 @@ class ZeroAgent:
             if self._snapshot_boot_id is not None and snapshot.boot_id != self._snapshot_boot_id:
                 self._imu_sample = None
                 self._imu_received_at = None
+                self._environment_sample = None
+                self._environment_received_at = None
                 self._pico_health = None
                 self._pico_health_received_at = None
                 self._link_error_counters = None
@@ -369,6 +376,11 @@ class ZeroAgent:
         with self._sensor_lock:
             self._imu_sample = sample
             self._imu_received_at = time.monotonic()
+
+    def _receive_environment(self, sample: EnvironmentSample | None) -> None:
+        with self._sensor_lock:
+            self._environment_sample = sample
+            self._environment_received_at = time.monotonic()
 
     def _receive_info(self, info: FirmwareInfo) -> None:
         with self._sensor_lock:
@@ -475,6 +487,8 @@ class ZeroAgent:
             button_press_count = self._persisted_button_count
             imu_received_at = self._imu_received_at
             imu_sample = self._imu_sample
+            environment_received_at = self._environment_received_at
+            environment_sample = self._environment_sample
             pico_health = self._pico_health
             pico_health_received_at = self._pico_health_received_at
             link_errors_at = self._link_errors_at
@@ -529,6 +543,22 @@ class ZeroAgent:
                     "xyz", (value / 131.0 for value in imu_sample.gyro_raw)
                 )),
             }
+        if (
+            environment_received_at is None
+            or now - environment_received_at > ENVIRONMENT_STATE_STALE_AFTER_SECONDS
+        ):
+            environment_sensor = {"status": "unknown"}
+        elif environment_sample is None:
+            environment_sensor = {"status": "error"}
+        else:
+            humidity = -6.0 + 125.0 * environment_sample.humidity_raw / 65535.0
+            environment_sensor = {
+                "status": "ok",
+                "temperature_c": (
+                    -45.0 + 175.0 * environment_sample.temperature_raw / 65535.0
+                ),
+                "relative_humidity_percent": min(max(humidity, 0.0), 100.0),
+            }
         sensors = {
             "button": button_sensor,
             "bumpers": bumper_sensor,
@@ -537,6 +567,7 @@ class ZeroAgent:
             ),
             "front_range_status": range_status,
             "imu": imu_sensor,
+            "environment": environment_sensor,
             "camera": self._camera_report(now),
         }
         report = {

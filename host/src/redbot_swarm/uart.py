@@ -17,6 +17,7 @@ TEL_SAFETY_IO = 0x84
 TEL_RANGE = 0x85
 TEL_SNAPSHOT = 0x87
 TEL_HEALTH = 0x88
+TEL_ENVIRONMENT = 0x89
 UART_PROTOCOL_VERSION = 1
 MAX_FIRMWARE_VERSION_LENGTH = 48
 PICO_BOARDS = ("unknown", "pico2", "pico2_w")
@@ -85,6 +86,23 @@ def decode_imu(packet: UartPacket) -> ImuSample | None:
     if status != 0:
         raise ValueError("invalid IMU status")
     return ImuSample((ax, ay, az), (gx, gy, gz))
+
+
+@dataclass(frozen=True)
+class EnvironmentSample:
+    temperature_raw: int
+    humidity_raw: int
+
+
+def decode_environment(packet: UartPacket) -> EnvironmentSample | None:
+    if packet.message_type != TEL_ENVIRONMENT or len(packet.payload) != 5:
+        raise ValueError("invalid environment packet length or type")
+    status, temperature, humidity = struct.unpack("<BHH", packet.payload)
+    if status == 1 and not temperature and not humidity:
+        return None
+    if status != 0:
+        raise ValueError("invalid environment status")
+    return EnvironmentSample(temperature, humidity)
 
 
 @dataclass(frozen=True)
@@ -162,6 +180,7 @@ class PicoUartLink:
         self._sequence = 0
         self._snapshot_handler: Callable[[BenchSnapshot], None] | None = None
         self._imu_handler: Callable[[ImuSample | None], None] | None = None
+        self._environment_handler: Callable[[EnvironmentSample | None], None] | None = None
         self._info_handler: Callable[[FirmwareInfo], None] | None = None
         self._health_handler: Callable[[PicoHealth], None] | None = None
         self.invalid_frames = 0
@@ -217,6 +236,11 @@ class PicoUartLink:
     def set_imu_handler(self, handler: Callable[[ImuSample | None], None]) -> None:
         self._imu_handler = handler
 
+    def set_environment_handler(
+        self, handler: Callable[[EnvironmentSample | None], None]
+    ) -> None:
+        self._environment_handler = handler
+
     def set_info_handler(self, handler: Callable[[FirmwareInfo], None]) -> None:
         self._info_handler = handler
 
@@ -238,6 +262,11 @@ class PicoUartLink:
                     sample = decode_imu(packet)
                     if self._imu_handler is not None:
                         self._imu_handler(sample)
+                    continue
+                elif packet.message_type == TEL_ENVIRONMENT:
+                    environment = decode_environment(packet)
+                    if self._environment_handler is not None:
+                        self._environment_handler(environment)
                     continue
                 elif packet.message_type == TEL_INFO_ACK:
                     info = decode_info(packet)

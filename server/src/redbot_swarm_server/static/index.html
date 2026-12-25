@@ -183,6 +183,8 @@
           </div>
         </div>
         <small>Axes follow the IMU board, not necessarily the chassis. Tilt is an uncalibrated gravity estimate and is unreliable while accelerating. No heading or position is estimated.</small>
+        <p class="section-label">Temperature and humidity</p>
+        <p id="environment-reading" role="status">Unknown</p>
         <p class="section-label">Health</p>
         <p id="health-status" role="status">Unknown</p>
         <ul id="health-reasons"></ul>
@@ -717,6 +719,15 @@
         return pressed === true ? "Pressed" : pressed === false ? "Clear" : "Unknown";
       }
 
+      function environmentReading(robot) {
+        if (!serverAvailable || !robot.online) return "Stale";
+        const environment = (robot.sensors || {}).environment || {};
+        if (environment.status === "error") return "Sensor unavailable";
+        const {temperature_c: temperature, relative_humidity_percent: humidity} = environment;
+        return environment.status === "ok" && Number.isFinite(temperature) && Number.isFinite(humidity)
+          ? `${temperature.toFixed(1)} °C · ${humidity.toFixed(1)}% RH` : "Unknown or stale";
+      }
+
       function renderImu(robot) {
         const imu = (robot.sensors || {}).imu || {};
         const fieldsValid = ["accel_g", "gyro_dps"].every(field =>
@@ -882,6 +893,7 @@
         document.getElementById("front-bumper").textContent = bumperReading(selected, "front");
         document.getElementById("rear-bumper").textContent = bumperReading(selected, "rear");
         renderImu(selected);
+        document.getElementById("environment-reading").textContent = environmentReading(selected);
         renderHealth(selected);
         document.getElementById("diagram-description").textContent =
           `Front range: ${rangeReading(selected)}. Front bumper: ${bumperReading(selected, "front")}. Rear bumper: ${bumperReading(selected, "rear")}. Both wheel speeds are unknown.`;

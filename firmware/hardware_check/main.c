@@ -6,6 +6,7 @@
 #include "pico/stdlib.h"
 #include "redbot/board_pins.h"
 #include "redbot/hbridge.h"
+#include "sht4x.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -33,6 +34,7 @@ enum {
     IMU_ADDRESS = 0x68,
     IMU_WHO_AM_I = 0x75,
     IMU_TIMEOUT_US = 3000,
+    SHT41_ADDRESS = 0x44,
 };
 
 typedef struct {
@@ -328,6 +330,31 @@ static void report_imu(void) {
            (double)((float)sample.gyro[2] / GYRO_COUNTS_PER_DEG_S));
 }
 
+static bool sht41_write(uint8_t command) {
+    return i2c_write_timeout_us(
+        i2c1, SHT41_ADDRESS, &command, 1, false, IMU_TIMEOUT_US
+    ) == 1;
+}
+
+static bool sht41_read(uint8_t *data, size_t length) {
+    return i2c_read_timeout_us(
+        i2c1, SHT41_ADDRESS, data, length, false, IMU_TIMEOUT_US
+    ) == (int)length;
+}
+
+static void report_environment(void) {
+    static const sht4x_bus_t bus = {sht41_write, sht41_read, sleep_ms};
+    sht4x_sample_t sample;
+    if (!sht4x_read(&bus, &sample)) {
+        printf("SHT41  ERROR: no valid reading at 0x%02x; "
+               "check power, SDA, and SCL\n", SHT41_ADDRESS);
+        return;
+    }
+    printf("SHT41  %.1f C, %.1f %%RH\n",
+           -45.0 + 175.0 * sample.temperature_raw / 65535.0,
+           fmin(fmax(-6.0 + 125.0 * sample.humidity_raw / 65535.0, 0.0), 100.0));
+}
+
 static void initialize_sensors(void) {
     initialize_output(REDBOT_PIN_RANGE_TRIGGER);
     gpio_init(REDBOT_PIN_RANGE_ECHO);
@@ -368,6 +395,7 @@ int main(void) {
             last_report_ms = now_ms();
             report_range();
             report_imu();
+            report_environment();
         }
         sleep_ms(1);
     }

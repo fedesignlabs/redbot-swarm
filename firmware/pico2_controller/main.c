@@ -17,6 +17,7 @@
 #include "redbot/packet_protocol.h"
 #include "redbot/watchdog.h"
 #include "redbot_version.h"
+#include "sht4x.h"
 
 #include <stdbool.h>
 #include <stdarg.h>
@@ -45,6 +46,7 @@ enum {
     IMU_SDA = REDBOT_PIN_IMU_SDA,
     IMU_SCL = REDBOT_PIN_IMU_SCL,
     IMU_ADDRESS = 0x68,
+    SHT41_ADDRESS = 0x44,
     IMU_I2C_TIMEOUT_US = 3000,
     IMU_REPORT_INTERVAL_MS = 5000,
     STATUS_REPORT_INTERVAL_MS = 1000,
@@ -72,6 +74,7 @@ static const uint motor_direction_pins[] = {
 };
 static QueueHandle_t uart_rx_queue;
 static QueueHandle_t imu_report_queue;
+static QueueHandle_t environment_report_queue;
 static QueueHandle_t debug_queue;
 static uint32_t debug_dropped;
 static TaskHandle_t task_handles[REDBOT_BENCH_TASK_COUNT];
@@ -96,6 +99,11 @@ typedef struct {
     bool initialization_failed;
     mpu6050_sample_t sample;
 } imu_report_t;
+
+typedef struct {
+    bool valid;
+    sht4x_sample_t sample;
+} environment_report_t;
 
 typedef struct {
     float left_rad_s;
@@ -472,6 +480,7 @@ static void uart_task(void *argument) {
     uint8_t last_led_levels[4] = {0};
     uint8_t sequence = 0;
     int imu_status = -1;
+    int environment_status = -1;
     int last_range_status = -1;
     int last_guard_status = -1;
     int last_left_duty = 0;
@@ -528,6 +537,23 @@ static void uart_task(void *argument) {
                     debug_log("ERROR: MPU-6050 read failed; retrying");
                 }
                 imu_status = new_status;
+            }
+        }
+        environment_report_t environment_report;
+        if (xQueueReceive(environment_report_queue, &environment_report, 0) == pdTRUE) {
+            redbot_packet_t packet;
+            if (!redbot_bench_environment_packet(
+                    environment_report.valid ? &environment_report.sample : NULL,
+                    sequence, &packet)) {
+                fail("Could not build environment telemetry");
+            }
+            send_packet(&packet);
+            ++sequence;
+            const int new_status = environment_report.valid ? 0 : 1;
+            if (new_status != environment_status) {
+                debug_log(new_status == 0
+                    ? "SHT41: ready" : "ERROR: SHT41 read failed; retrying");
+                environment_status = new_status;
             }
         }
         debug_drain();
@@ -780,9 +806,27 @@ static bool imu_write_register(uint8_t reg, uint8_t value) {
     ) == (int)sizeof(data);
 }
 
+static bool sht41_write(uint8_t command) {
+    return i2c_write_timeout_us(
+        i2c1, SHT41_ADDRESS, &command, 1, false, IMU_I2C_TIMEOUT_US
+    ) == 1;
+}
+
+static bool sht41_read(uint8_t *data, size_t length) {
+    return i2c_read_timeout_us(
+        i2c1, SHT41_ADDRESS, data, length, false, IMU_I2C_TIMEOUT_US
+    ) == (int)length;
+}
+
+static void sht41_delay_ms(uint32_t duration_ms) {
+    vTaskDelay(pdMS_TO_TICKS(duration_ms));
+}
+
+// Also reads the SHT41 so that one task owns I2C1.
 static void imu_task(void *argument) {
     (void)argument;
     const mpu6050_bus_t bus = {imu_read_registers, imu_write_register};
+    const sht4x_bus_t sht41_bus = {sht41_write, sht41_read, sht41_delay_ms};
     i2c_init(i2c1, 100000);
     gpio_set_function(IMU_SDA, GPIO_FUNC_I2C);
     gpio_set_function(IMU_SCL, GPIO_FUNC_I2C);
@@ -812,6 +856,11 @@ static void imu_task(void *argument) {
         }
         if (xQueueSend(imu_report_queue, &report, portMAX_DELAY) != pdTRUE) {
             fail("Could not queue MPU-6050 report");
+        }
+        environment_report_t environment = {0};
+        environment.valid = sht4x_read(&sht41_bus, &environment.sample);
+        if (xQueueSend(environment_report_queue, &environment, portMAX_DELAY) != pdTRUE) {
+            fail("Could not queue SHT41 report");
         }
     }
 }
@@ -959,9 +1008,10 @@ int main(void) {
     uart_set_format(uart1, 8, 1, UART_PARITY_NONE);
     uart_rx_queue = xQueueCreate(256, sizeof(uint8_t));
     imu_report_queue = xQueueCreate(1, sizeof(imu_report_t));
+    environment_report_queue = xQueueCreate(1, sizeof(environment_report_t));
     debug_queue = xQueueCreate(DEBUG_QUEUE_LENGTH, DEBUG_MESSAGE_SIZE);
     if (uart_rx_queue == NULL || imu_report_queue == NULL ||
-        debug_queue == NULL ||
+        environment_report_queue == NULL || debug_queue == NULL ||
         xTaskCreate(uart_task, "uart", 768, NULL, 3,
                     &task_handles[REDBOT_BENCH_TASK_UART]) != pdPASS ||
         xTaskCreate(input_task, "inputs", 256, NULL, 2,

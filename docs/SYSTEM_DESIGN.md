@@ -200,6 +200,7 @@ This is the target layout. For the tasks that run today, see the
 | `0x86` | `TEL_POWER_DIAG` | Pico → Zero | 5 Hz | `bus_mv (u16)`, `current_ma (i16)`, `rx_seq_drops (u16)` |
 | `0x87` | `TEL_SNAPSHOT` | Pico → Zero | 50 Hz (required by the current bench firmware) | `uptime_ms (u32)`, `input_mask (u8)`, `front_status (u8)`, `front_mm (u16)`, `range_age_ms (u32)`, `boot_id (u64)`, `snapshot_index (u32)`, `button_count (u16)` |
 | `0x88` | `TEL_HEALTH` | Pico → Zero | 1 Hz | `uptime_ms`, `free_heap_bytes`, `min_free_heap_bytes`, `rx_invalid_frames`, `rx_overflows`, `rx_unsupported` (6x u32), `stack_free_words (4x u16)`, `task_age_ms (4x u16)` |
+| `0x89` | `TEL_ENVIRONMENT` | Pico → Zero | 0.2 Hz | `status (u8)`, `temperature_raw (u16)`, `humidity_raw (u16)` |
 
 `TEL_SNAPSHOT` is emitted by every static bench firmware build. Its input mask
 uses bits 0, 1, and 2 for the front bumper, rear bumper, and button.
@@ -213,8 +214,8 @@ packet sequence; this sequence is independent of the existing safety/range
 packet sequence. The button count wraps at 16 bits.
 
 The static bench controller implements `CMD_WHEEL_VEL`, `CMD_LEDS`,
-`TEL_INFO_ACK`, `TEL_IMU`, `TEL_SAFETY_IO`, `TEL_RANGE`, `TEL_SNAPSHOT`, and
-`TEL_HEALTH`. A `CMD_WHEEL_VEL` payload is two little-endian IEEE-754 f32 wheel
+`TEL_INFO_ACK`, `TEL_IMU`, `TEL_SAFETY_IO`, `TEL_RANGE`, `TEL_SNAPSHOT`,
+`TEL_HEALTH`, and `TEL_ENVIRONMENT`. A `CMD_WHEEL_VEL` payload is two little-endian IEEE-754 f32 wheel
 targets followed by `control_mode`: 0 disables drive, 1 enables open-loop
 bench drive, and 2 requests unsupported closed-loop control. Open-loop mode
 normalizes each target against 5 rad/s, saturating larger magnitudes at full
@@ -238,7 +239,7 @@ millimetres, 1 means timeout, and 2 means out of range; the unavailable
 auxiliary ToF field is `0xFFFF`. Safety and range packets are emitted at 10 Hz
 and on debounced button or bumper changes. The Zero agent uses this binary
 protocol to send LED commands and derives reported sensor state from
-snapshots and IMU packets, and health and versions from info and health
+snapshots, IMU, and environment packets, and health and versions from info and health
 packets; it validates the redundant safety and range packets without
 applying them. It sends wheel targets only for the opt-in forward task. Other catalogue entries
 describe future work.
@@ -251,6 +252,14 @@ uncalibrated and sampled every five seconds. The Zero reports the scaled
 values under `sensors.imu` in its normal robot state; missing IMU packets for
 more than 12 seconds produce `unknown`, and an error packet produces `error`.
 The dashboard's gravity-based sensor tilt is not a chassis pose or heading.
+
+`TEL_ENVIRONMENT` is a 5-byte payload: status 0 followed by the SHT41's
+little-endian unsigned 16-bit raw temperature and humidity, or status 1
+followed by four zero bytes for a missing sensor, I2C error, or sensor checksum
+mismatch. It is sampled every five seconds. The Zero reports
+`temperature_c` = -45 + 175 × raw / 65535 and `relative_humidity_percent` =
+-6 + 125 × raw / 65535, limited to 0–100, under `sensors.environment`. Missing
+and error packets are handled as for `TEL_IMU`.
 
 `TEL_INFO_ACK` and `TEL_HEALTH` are sent once per second, in that order, on the
 safety/range packet sequence. `TEL_INFO_ACK` carries UART protocol version 1,

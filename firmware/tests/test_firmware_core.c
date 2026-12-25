@@ -6,6 +6,7 @@
 #include "redbot/packet_protocol.h"
 #include "redbot/pid.h"
 #include "redbot/watchdog.h"
+#include "sht4x.h"
 
 #include <assert.h>
 #include <math.h>
@@ -217,6 +218,69 @@ static void test_imu_packet(void) {
         assert(packet.payload[i] == 0);
     }
     assert(!redbot_bench_imu_packet(&sample, 0, NULL));
+}
+
+static uint8_t sht4x_response[6];
+static uint8_t sht4x_command;
+static uint32_t sht4x_waited_ms;
+static bool sht4x_write_ok;
+static bool sht4x_read_ok;
+
+static bool fake_sht4x_write(uint8_t command) {
+    sht4x_command = command;
+    return sht4x_write_ok;
+}
+
+static bool fake_sht4x_read(uint8_t *data, size_t length) {
+    assert(length == sizeof(sht4x_response));
+    assert(sht4x_waited_ms >= 10U);
+    memcpy(data, sht4x_response, length);
+    return sht4x_read_ok;
+}
+
+static void fake_sht4x_delay(uint32_t duration_ms) {
+    sht4x_waited_ms += duration_ms;
+}
+
+static void test_sht4x_samples_and_errors(void) {
+    const sht4x_bus_t bus = {fake_sht4x_write, fake_sht4x_read, fake_sht4x_delay};
+    const uint8_t response[] = {0xbe, 0xef, 0x92, 0x00, 0x00, 0x81};
+    memcpy(sht4x_response, response, sizeof(response));
+    sht4x_write_ok = true;
+    sht4x_read_ok = true;
+    sht4x_sample_t sample = {0};
+    assert(sht4x_read(&bus, &sample));
+    assert(sht4x_command == 0xfd);
+    assert(sample.temperature_raw == 0xbeef && sample.humidity_raw == 0);
+
+    for (size_t i = 0; i < sizeof(response); ++i) {
+        sht4x_response[i] ^= 1U;
+        assert(!sht4x_read(&bus, &sample));
+        sht4x_response[i] ^= 1U;
+    }
+    sht4x_read_ok = false;
+    assert(!sht4x_read(&bus, &sample));
+    sht4x_read_ok = true;
+    sht4x_write_ok = false;
+    assert(!sht4x_read(&bus, &sample));
+    assert(!sht4x_read(NULL, &sample));
+    assert(!sht4x_read(&bus, NULL));
+    assert(sample.temperature_raw == 0xbeef);
+}
+
+static void test_environment_packet(void) {
+    const sht4x_sample_t sample = {.temperature_raw = 0x6789, .humidity_raw = 0xabcd};
+    const uint8_t expected[] = {0, 0x89, 0x67, 0xcd, 0xab};
+    const uint8_t error[] = {1, 0, 0, 0, 0};
+    redbot_packet_t packet;
+    assert(redbot_bench_environment_packet(&sample, 7, &packet));
+    assert(packet.message_type == REDBOT_BENCH_TEL_ENVIRONMENT);
+    assert(packet.sequence == 7 && packet.payload_length == sizeof(expected));
+    assert(memcmp(packet.payload, expected, sizeof(expected)) == 0);
+    assert(redbot_bench_environment_packet(NULL, 8, &packet));
+    assert(packet.payload_length == sizeof(error));
+    assert(memcmp(packet.payload, error, sizeof(error)) == 0);
+    assert(!redbot_bench_environment_packet(&sample, 0, NULL));
 }
 
 static void test_watchdog_expiry_and_rollover(void) {
@@ -665,6 +729,8 @@ int main(void) {
     test_hcsr04_pulse_conversion_and_range();
     test_mpu6050_initialization_and_samples();
     test_imu_packet();
+    test_sht4x_samples_and_errors();
+    test_environment_packet();
     test_watchdog_expiry_and_rollover();
     test_watchdog_configuration();
     test_packet_protocol_shared_vectors();

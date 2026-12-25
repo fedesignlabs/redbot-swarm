@@ -3,6 +3,7 @@
 
 #include "mpu6050.h"
 #include "redbot/packet_protocol.h"
+#include "sht4x.h"
 
 #define REDBOT_BENCH_PROTOCOL_VERSION 1U
 #define REDBOT_BENCH_FIRMWARE_VERSION_MAX_LENGTH 48U
@@ -20,6 +21,7 @@ enum {
     REDBOT_BENCH_TEL_RANGE = 0x85,
     REDBOT_BENCH_TEL_SNAPSHOT = 0x87,
     REDBOT_BENCH_TEL_HEALTH = 0x88,
+    REDBOT_BENCH_TEL_ENVIRONMENT = 0x89,
     REDBOT_BENCH_RANGE_OK = 0,
     REDBOT_BENCH_RANGE_TIMEOUT = 1,
     REDBOT_BENCH_RANGE_OUT_OF_RANGE = 2,
@@ -84,6 +86,11 @@ bool redbot_bench_read_wheel_targets(
 );
 bool redbot_bench_imu_packet(
     const mpu6050_sample_t *sample,
+    uint8_t sequence,
+    redbot_packet_t *packet
+);
+bool redbot_bench_environment_packet(
+    const sht4x_sample_t *sample,
     uint8_t sequence,
     redbot_packet_t *packet
 );

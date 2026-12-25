@@ -16,7 +16,7 @@ This page describes the software as implemented. Related information lives in:
 flowchart TB
     app["Application: main.c<br/>tasks, interrupts, pin and peripheral setup"]
     core["Portable core: firmware/src<br/>packets, H-bridge mapping, watchdog, obstacle guard"]
-    drivers["Sensor drivers: firmware/drivers<br/>HC-SR04, MPU-6050"]
+    drivers["Sensor drivers: firmware/drivers<br/>HC-SR04, MPU-6050, SHT41"]
     rtos["FreeRTOS<br/>scheduler, queues"]
     sdk["Pico SDK<br/>GPIO, PWM, UART, I2C, timers"]
     hw["RP2350 hardware"]
@@ -30,8 +30,8 @@ flowchart TB
 ```
 
 The portable core and drivers use neither FreeRTOS nor the Pico SDK, so they
-are unit tested on a PC. Hardware access stays in `main.c`; the MPU-6050 driver
-reaches I2C through callbacks supplied by the application.
+are unit tested on a PC. Hardware access stays in `main.c`; the MPU-6050 and
+SHT41 drivers reach I2C through callbacks supplied by the application.
 
 FreeRTOS runs preemptively on one core with a 1 ms tick and a 32 KiB heap. See
 [FreeRTOSConfig.h](FreeRTOSConfig.h).
@@ -45,7 +45,7 @@ A higher number means a higher priority. Stack sizes are in 4-byte words.
 | `uart` | 3 | 768 | 1 ms delay between passes | Decodes commands, controls motors and LEDs, sends all telemetry, and writes the debug log |
 | `inputs` | 2 | 256 | 10 ms delay between passes | Debounces the button and both bumpers for 30 ms |
 | `range` | 1 | 256 | Every 100 ms | Triggers the HC-SR04, waits up to 30 ms for the echo, and stores the result |
-| `imu` | 1 | 512 | Every 5 s | Initializes and reads the MPU-6050, retrying after errors |
+| `imu` | 1 | 512 | Every 5 s | Owns I2C1: initializes and reads the MPU-6050, then reads the SHT41, retrying after errors |
 
 Within the `uart` task:
 
@@ -70,6 +70,7 @@ flowchart LR
     range --> shared
     shared --> uart
     imu["imu task"] -->|"imu_report_queue<br/>1 report"| uart
+    imu -->|"environment_report_queue<br/>1 report"| uart
     uart --> tx["UART1 telemetry"]
     uart --> outputs["Motor and LED PWM"]
     uart -->|"debug_queue<br/>16 messages"| debug["UART0 debug log"]

@@ -12,7 +12,9 @@ from redbot_swarm.protocol import UartPacket, decode_packet, encode_packet
 from redbot_swarm.uart import (
     TEL_HEALTH,
     TEL_INFO_ACK,
+    EnvironmentSample,
     PicoUartLink,
+    decode_environment,
     decode_health,
     decode_info,
     decode_snapshot,
@@ -88,6 +90,41 @@ class PicoUartLinkTests(unittest.TestCase):
             link.set_imu_handler(received.append)
             link.read_frames()
         self.assertEqual(received, [sample, None])
+
+    def test_environment_packets_validate_and_dispatch(self) -> None:
+        valid = UartPacket(0x89, 7, b"\x00\x89\x67\xcd\xab")
+        error = UartPacket(0x89, 8, b"\x01\x00\x00\x00\x00")
+        sample = EnvironmentSample(0x6789, 0xABCD)
+        self.assertEqual(decode_environment(valid), sample)
+        self.assertIsNone(decode_environment(error))
+        for invalid in (
+            UartPacket(0x83, 0, valid.payload),
+            UartPacket(0x89, 0, b"\x00"),
+            UartPacket(0x89, 0, b"\x02\x00\x00\x00\x00"),
+            UartPacket(0x89, 0, b"\x01\x01\x00\x00\x00"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                decode_environment(invalid)
+
+        class FakeSerialPort:
+            def __init__(self, **kwargs):
+                self.incoming = encode_packet(valid) + encode_packet(error)
+
+            def read(self, size):
+                result, self.incoming = self.incoming[:size], self.incoming[size:]
+                return result
+
+        serial_module = types.SimpleNamespace(
+            Serial=FakeSerialPort, SerialException=OSError,
+            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+        )
+        received = []
+        with patch.dict(sys.modules, {"serial": serial_module}):
+            link = PicoUartLink("/dev/ttyTEST")
+            link.set_environment_handler(received.append)
+            link.read_frames()
+        self.assertEqual(received, [sample, None])
+        self.assertEqual(link.decode_errors, 0)
 
     def test_info_and_health_packets_validate_and_dispatch(self) -> None:
         info = UartPacket(TEL_INFO_ACK, 0, b"\x01\x01v0.2.0")
