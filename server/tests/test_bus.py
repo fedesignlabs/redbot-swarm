@@ -15,6 +15,7 @@ import zenoh
 from google.protobuf.message import DecodeError
 from redbot.v1.robot_pb2 import BenchSnapshot, RobotInfo, RobotState, TaskStatusUpdate
 from redbot_swarm.agent import AgentStateStore, AgentUnavailableError, ZeroAgent
+from redbot_swarm.audio import AUDIO_FRAME_BYTES
 from redbot_swarm.bus import (
     AgentBus, MAX_MESSAGE_BYTES, SCHEMA_VERSION, decode_message,
     host_version, open_bus, robot_key, state_report,
@@ -201,6 +202,24 @@ class ZenohIntegrationTests(unittest.TestCase):
                 return
             time.sleep(0.05)
         self.fail("Zenoh condition did not converge before timeout")
+
+    # Verifies: AUD-004, AUD-005
+    def test_audio_lease_and_frames_cross_the_bus(self) -> None:
+        leases, talked, heard = [], [], []
+        self.agent.open_audio(leases.append, talked.append)
+        channel = self.bridge.open_audio("robot-01", heard.append)
+        self.assertIsNone(self.bridge.open_audio("robot-01", heard.append))
+        frame = b"\x01\x02" * (AUDIO_FRAME_BYTES // 2)
+        self.eventually(channel.renew, lambda: True in leases)
+        self.eventually(lambda: channel.talk(frame), lambda: frame in talked)
+        self.eventually(
+            lambda: self.agent.publish_audio(frame), lambda: frame in heard
+        )
+        channel.close()
+        self.eventually(lambda: None, lambda: leases[-1] is False)
+        reopened = self.bridge.open_audio("robot-01", heard.append)
+        self.assertIsNotNone(reopened)
+        reopened.close()
 
     def test_imu_uart_to_server_state_and_sensor_failure(self) -> None:
         class FakeSerialPort:

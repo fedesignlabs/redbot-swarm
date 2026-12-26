@@ -54,12 +54,17 @@ class MicrophoneMonitorTests(unittest.TestCase):
     # Verifies: AUD-001, AUD-002
     def test_reports_levels_then_stale(self) -> None:
         released = threading.Event()
-        chunks = [stereo_chunk(0.1, 0.01)]
+        audio = stereo_chunk(0.1, 0.01)
+        chunks = [
+            audio[start:start + CHUNK_BYTES]
+            for start in range(0, len(audio), CHUNK_BYTES)
+        ]
+        session = Mock(live=True)
 
         def read(size: int) -> bytes:
             self.assertEqual(size, CHUNK_BYTES)
             if chunks:
-                return chunks.pop()
+                return chunks.pop(0)
             released.wait(5.0)
             return b""
 
@@ -70,7 +75,7 @@ class MicrophoneMonitorTests(unittest.TestCase):
         with patch(
             "redbot_swarm.microphones.subprocess.Popen", return_value=process
         ) as popen:
-            monitor = MicrophoneMonitor("plughw:1")
+            monitor = MicrophoneMonitor("plughw:1", session)
             self.assertEqual(monitor.report(0.0), {"status": "unknown"})
             monitor.start()
             try:
@@ -82,6 +87,8 @@ class MicrophoneMonitorTests(unittest.TestCase):
                 monitor.stop()
         self.assertAlmostEqual(report["left_dbfs"], -20.0, delta=0.1)
         self.assertAlmostEqual(report["right_dbfs"], -40.0, delta=0.1)
+        self.assertTrue(report["streaming"])
+        self.assertEqual(session.handle_capture.call_count, 25)
         command = popen.call_args.args[0]
         self.assertEqual(command[command.index("-D") + 1], "plughw:1")
         self.assertFalse(monitor._thread.is_alive())

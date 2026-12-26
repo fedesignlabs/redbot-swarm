@@ -423,8 +423,9 @@ optional `[mic]` table if the ALSA card name differs from the default
 | `left_dbfs`, `right_dbfs` | RMS level over about one second, where a full-scale sine is 0 dBFS; null when the channel has no signal |
 | `error` | Failure detail when `status` is `error` |
 
-Capture runs whenever the capability is configured, but audio is processed in
-memory and is never stored or sent off the robot. After a failure the agent
+`streaming` is also true while [live audio](#live-audio) is on. Capture runs
+whenever the capability is configured, but audio is processed in memory, is
+never stored, and leaves the robot only during a live audio session. After a failure the agent
 retries every 30 seconds; `arecord` details appear in the agent's journal.
 Microphone failures do not affect robot health, tasks, or UART servicing.
 
@@ -432,6 +433,53 @@ Acceptance on hardware: make a sound close to each microphone and confirm the
 matching dashboard level rises, then run the snapshot monitor and confirm
 49–51 snapshots/s still holds. See
 [ADR-0018](adr/0018-report-stereo-microphone-levels.md).
+
+## Live audio
+
+On a robot with `mic`, **Listen** in the dashboard plays its microphones. If the
+robot also has `speaker_i2s`, hold **Hold to talk** to speak through it. Only
+one side is heard at a time: the robot mutes its microphones while its speaker
+plays. Configure the speaker as described in
+[MOTION_TASKS.md](MOTION_TASKS.md#enable-task-voice-announcements).
+
+- Audio is off until an operator starts it and is never recorded. The server
+  renews a three-second lease while the operator is connected, so the robot
+  stops by itself if the browser, server, or tunnel goes away.
+- One operator can use a robot's audio at a time. A robot with a speaker chimes
+  when a session starts; one without gives no audible sign, so tell people
+  nearby.
+- Task announcements are skipped while live audio is using the speaker.
+- Frames are 40 ms of 16 kHz mono 16-bit little-endian PCM, about 256 kbit/s in
+  each direction. The dashboard uses the WebSocket
+  `/api/robots/{robot_id}/audio`.
+
+### Open the dashboard from another computer
+
+Browsers allow microphone access only over HTTPS or on localhost. Listening
+works either way. Choose one:
+
+- **SSH tunnel:** leave the server on localhost and run
+  `ssh -N -L 8000:127.0.0.1:8000 <user>@<server>` on the other computer, then
+  open `http://localhost:8000`. SSH handles the login, so the server can run
+  without `REDBOT_SERVER_TOKEN`.
+- **HTTPS:** create a certificate for the server's name or address, for example
+  with [mkcert](https://github.com/FiloSottile/mkcert), and trust its CA
+  certificate on the other computer. Never copy the CA's private key. Start the
+  server with the certificate and a token of at least 32 characters:
+
+  ```powershell
+  mkcert -cert-file server\data\cert.pem -key-file server\data\key.pem <server-name>
+  $env:REDBOT_SERVER_TOKEN = "<dashboard-secret>"
+  python -m redbot_swarm_server --host 0.0.0.0 --ssl-certfile server\data\cert.pem --ssl-keyfile server\data\key.pem
+  ```
+
+  HTTPS encrypts the connection but does not identify the operator, so the
+  token is still required. Keep the key file private and out of Git.
+
+Acceptance on hardware: confirm the chime, both directions, and that the robot
+stops streaming within three seconds of closing the browser. Run the snapshot
+monitor during a session and confirm 49–51 snapshots/s still holds. See
+[ADR-0019](adr/0019-add-push-to-talk-live-audio.md).
 
 ## Rollback
 
@@ -447,7 +495,8 @@ from `authorized_keys`; never replace the whole file.
 
 The canonical schema is [robot.proto](../proto/redbot/v1/robot.proto).
 Robot keys are `swarm/robot/{robot_id}/state`, `/info`, `/cmd/leds`,
-`/cmd/camera`, `/sensor/camera/jpeg`,
+`/cmd/camera`, `/sensor/camera/jpeg`, `/cmd/audio/listen`, `/cmd/audio/pcm`,
+`/sensor/audio/pcm`,
 `/task/next`, `/task/status`, and `/telemetry/bench`. The server serves task
 poll and status as Zenoh queryables; it always replies to a task poll, with an
 absent task when the queue is empty, so silence means the server is

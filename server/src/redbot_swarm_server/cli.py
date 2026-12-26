@@ -27,6 +27,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--director-robot",
         help="enable the range-to-LED director for this robot ID",
     )
+    parser.add_argument(
+        "--ssl-certfile", type=Path, help="serve HTTPS with this PEM certificate"
+    )
+    parser.add_argument(
+        "--ssl-keyfile", type=Path, help="private key for --ssl-certfile"
+    )
     return parser
 
 
@@ -38,6 +44,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(
             "LAN binding requires REDBOT_SERVER_TOKEN with at least 32 characters"
         )
+    tls = {}
+    if args.ssl_certfile is not None or args.ssl_keyfile is not None:
+        if args.ssl_certfile is None or args.ssl_keyfile is None:
+            parser.error("--ssl-certfile and --ssl-keyfile must be used together")
+        for path in (args.ssl_certfile, args.ssl_keyfile):
+            if not path.is_file():
+                parser.error(f"TLS file not found: {path}")
+        tls = {
+            "ssl_certfile": str(args.ssl_certfile),
+            "ssl_keyfile": str(args.ssl_keyfile),
+        }
     os.environ["REDBOT_SERVER_DB"] = str(args.database)
     if args.director_robot is not None:
         from redbot_swarm.remote.keys import velocity_command_key
@@ -54,5 +71,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         "redbot_swarm_server.app:app",
         host=args.host,
         port=args.port,
+        **tls,
     )
     return 0

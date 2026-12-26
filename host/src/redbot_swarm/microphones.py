@@ -7,11 +7,14 @@ from array import array
 from operator import mul
 from typing import Any
 
+from redbot_swarm.audio import FRAME_SECONDS, AudioSession
+
 LOGGER = logging.getLogger(__name__)
 SAMPLE_RATE_HZ = 48000
 CHANNELS = 2
 BYTES_PER_SAMPLE = 4
-CHUNK_BYTES = SAMPLE_RATE_HZ * CHANNELS * BYTES_PER_SAMPLE
+CHUNK_BYTES = round(SAMPLE_RATE_HZ * FRAME_SECONDS) * CHANNELS * BYTES_PER_SAMPLE
+CHUNKS_PER_LEVEL = round(1.0 / FRAME_SECONDS)
 FULL_SCALE_SINE_POWER = 2**62 / 2
 # Every 8th frame is enough for an RMS estimate and keeps CPU use low on a Zero W.
 FRAME_STEP = 8
@@ -40,10 +43,12 @@ def channel_levels(chunk: bytes) -> tuple[float | None, float | None]:
 class MicrophoneMonitor:
     """Measures stereo sound levels from ALSA on a dedicated thread."""
 
-    def __init__(self, device: str) -> None:
+    def __init__(self, device: str, audio: AudioSession | None = None) -> None:
+        self._audio = audio
         self._command = [
             "arecord", "-q", "-D", device, "-t", "raw", "-f", "S32_LE",
             "-c", str(CHANNELS), "-r", str(SAMPLE_RATE_HZ),
+            "--buffer-time=400000", "--period-time=40000",
         ]
         self._stop = threading.Event()
         self._process: subprocess.Popen[bytes] | None = None
@@ -72,7 +77,10 @@ class MicrophoneMonitor:
         measured_at, left, right = levels
         if now - measured_at > STALE_AFTER_SECONDS:
             return {"status": "stale"}
-        return {"status": "ok", "left_dbfs": left, "right_dbfs": right}
+        report = {"status": "ok", "left_dbfs": left, "right_dbfs": right}
+        if self._audio is not None and self._audio.live:
+            report["streaming"] = True
+        return report
 
     def _run(self) -> None:
         while not self._stop.is_set():
@@ -91,13 +99,21 @@ class MicrophoneMonitor:
         except OSError as exc:
             return f"could not start arecord: {exc}"
         self._process = process
+        pending = []
         with process.stdout:
             while not self._stop.is_set():
                 chunk = process.stdout.read(CHUNK_BYTES)
                 if len(chunk) < CHUNK_BYTES:
                     break
-                self._levels = (time.monotonic(), *channel_levels(chunk))
-                self._error = None
+                if self._audio is not None:
+                    self._audio.handle_capture(chunk)
+                pending.append(chunk)
+                if len(pending) == CHUNKS_PER_LEVEL:
+                    self._levels = (
+                        time.monotonic(), *channel_levels(b"".join(pending))
+                    )
+                    self._error = None
+                    pending.clear()
         if self._stop.is_set():
             process.terminate()
         try:

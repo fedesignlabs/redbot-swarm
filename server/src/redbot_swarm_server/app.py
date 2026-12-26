@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Response, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import HTMLResponse
+from redbot_swarm.audio import AUDIO_FRAME_BYTES
 from redbot_swarm.motion.forward_task import (
     DEFAULT_FORWARD_DURATION_S, DEFAULT_FORWARD_SPEED_M_S, FORWARD_TASK_TYPE,
     MAX_FORWARD_DURATION_S, MAX_FORWARD_SPEED_M_S, ForwardTaskParameters,
@@ -39,6 +40,9 @@ from redbot_swarm_server.store import (
 )
 
 DEFAULT_STALE_AFTER_SECONDS = 5.0
+AUDIO_RENEW_SECONDS = 1.0
+AUDIO_CLIENT_TIMEOUT_SECONDS = 5.0
+AUDIO_QUEUE_FRAMES = 10
 _DASHBOARD_PATH = Path(__file__).parent / "static" / "index.html"
 
 
@@ -151,21 +155,26 @@ def create_app(
     def list_robots() -> list[dict[str, Any]]:
         return store.list_robots(stale_after_seconds)
 
-    @app.websocket("/api/robots/live")
-    async def live_robots(websocket: WebSocket) -> None:
+    async def accept_operator(websocket: WebSocket) -> bool:
         origin = websocket.headers.get("origin")
         if origin is not None and urlparse(origin).netloc != websocket.headers.get("host"):
             await websocket.close(code=1008)
-            return
+            return False
         await websocket.accept()
+        credentials = await asyncio.wait_for(websocket.receive_json(), timeout=5.0)
+        token = credentials.get("token") if isinstance(credentials, dict) else None
+        if configured_token and (
+            not isinstance(token, str)
+            or not hmac.compare_digest(token.encode(), configured_token.encode())
+        ):
+            await websocket.close(code=1008, reason="Missing or invalid bearer token")
+            return False
+        return True
+
+    @app.websocket("/api/robots/live")
+    async def live_robots(websocket: WebSocket) -> None:
         try:
-            credentials = await asyncio.wait_for(websocket.receive_json(), timeout=5.0)
-            token = credentials.get("token") if isinstance(credentials, dict) else None
-            if configured_token and (
-                not isinstance(token, str)
-                or not hmac.compare_digest(token.encode(), configured_token.encode())
-            ):
-                await websocket.close(code=1008)
+            if not await accept_operator(websocket):
                 return
             previous = None
             while True:
@@ -182,6 +191,92 @@ def create_app(
             return
         except (ValueError, json.JSONDecodeError):
             await websocket.close(code=1008)
+
+    def audio_capabilities(robot_id: str) -> list[str]:
+        velocity_command_key(robot_id)
+        if not any(
+            robot["robot_id"] == robot_id and robot["online"]
+            for robot in store.list_robots(stale_after_seconds)
+        ):
+            raise ValueError("robot is offline or unknown")
+        info = store.get_robot_info(robot_id)
+        if info is None or "mic" not in info["capabilities"]:
+            raise ValueError("robot must report the mic capability")
+        return info["capabilities"]
+
+    @app.websocket("/api/robots/{robot_id}/audio")
+    async def robot_audio(websocket: WebSocket, robot_id: str) -> None:
+        import zenoh
+
+        loop = asyncio.get_running_loop()
+        frames: asyncio.Queue[bytes] = asyncio.Queue(AUDIO_QUEUE_FRAMES)
+
+        def enqueue(frame: bytes) -> None:
+            if frames.full():
+                frames.get_nowait()
+            frames.put_nowait(frame)
+
+        try:
+            if not await accept_operator(websocket):
+                return
+            capabilities = await asyncio.to_thread(audio_capabilities, robot_id)
+            channel = await asyncio.to_thread(
+                app.state.bus.open_audio, robot_id,
+                lambda frame: loop.call_soon_threadsafe(enqueue, frame),
+            )
+        except (WebSocketDisconnect, TimeoutError):
+            return
+        except ValueError as exc:
+            await websocket.close(code=1008, reason=str(exc)[:120])
+            return
+        except zenoh.ZError:
+            await websocket.close(code=1011, reason="audio could not connect to Zenoh")
+            return
+        if channel is None:
+            await websocket.close(
+                code=1008, reason="another operator is using this robot's audio"
+            )
+            return
+
+        can_talk = "speaker_i2s" in capabilities
+
+        async def renew() -> None:
+            while True:
+                await asyncio.to_thread(channel.renew)
+                await asyncio.sleep(AUDIO_RENEW_SECONDS)
+
+        async def send() -> None:
+            await websocket.send_json({"type": "ready", "talk": can_talk})
+            while True:
+                await websocket.send_bytes(await frames.get())
+
+        async def receive() -> None:
+            while True:
+                message = await asyncio.wait_for(
+                    websocket.receive(), AUDIO_CLIENT_TIMEOUT_SECONDS
+                )
+                if message["type"] == "websocket.disconnect":
+                    return
+                frame = message.get("bytes")
+                if frame is None:
+                    continue
+                if len(frame) != AUDIO_FRAME_BYTES:
+                    return
+                if can_talk:
+                    await asyncio.to_thread(channel.talk, frame)
+
+        tasks = [asyncio.create_task(step()) for step in (renew, send, receive)]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.to_thread(channel.close)
+        try:
+            await websocket.close()
+        except (RuntimeError, WebSocketDisconnect):
+            pass
 
     @app.get(
         "/api/robots/{robot_id}/info",

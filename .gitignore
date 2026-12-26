@@ -18,6 +18,7 @@ Testing/
 *.hex
 *.uf2
 *.sqlite3
+*.pem
 
 # Editor / OS
 *.code-workspace

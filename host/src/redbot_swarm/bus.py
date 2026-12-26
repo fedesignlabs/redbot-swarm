@@ -1,5 +1,6 @@
 import json
 import logging
+from collections.abc import Callable
 from importlib.metadata import PackageNotFoundError, version
 from queue import Empty, Full, Queue
 from typing import TypeVar
@@ -13,6 +14,7 @@ from redbot.v1.robot_pb2 import (
     CameraCommand, LedCommand, NextTaskReply, RobotInfo, RobotState, Task,
     TaskStatusUpdate,
 )
+from redbot_swarm.audio import AUDIO_FRAME_BYTES
 from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
 from redbot_swarm.models import MAX_JPEG_BYTES, CameraSettings, LedLevels, is_valid_jpeg
 from redbot_swarm.robot_config import (
@@ -26,6 +28,9 @@ LOGGER = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 MAX_MESSAGE_BYTES = 65536
 TASK_REQUEST_TIMEOUT_SECONDS = 3.0
+AUDIO_CAPTURE_SUFFIX = "sensor/audio/pcm"
+AUDIO_LISTEN_SUFFIX = "cmd/audio/listen"
+AUDIO_TALK_SUFFIX = "cmd/audio/pcm"
 BusMessage = TypeVar(
     "BusMessage",
     RobotInfo, RobotState, LedCommand, Task, NextTaskReply, TaskStatusUpdate,
@@ -343,6 +348,38 @@ class AgentBus:
             )
         except zenoh.ZError as exc:
             raise BusUnavailableError(f"could not publish camera frame: {exc}") from exc
+
+    def open_audio(
+        self, renew: Callable[[bool], None], talk: Callable[[bytes], None]
+    ) -> None:
+        def receive_lease(sample: zenoh.Sample) -> None:
+            payload = sample.payload.to_bytes()
+            if payload in (b"0", b"1"):
+                renew(payload == b"1")
+
+        def receive_talk(sample: zenoh.Sample) -> None:
+            frame = sample.payload.to_bytes()
+            if len(frame) == AUDIO_FRAME_BYTES:
+                talk(frame)
+
+        robot_id = self.config.robot_id
+        self._audio_subscribers = [
+            self._session.declare_subscriber(robot_key(robot_id, suffix), handler)
+            for suffix, handler in (
+                (AUDIO_LISTEN_SUFFIX, receive_lease),
+                (AUDIO_TALK_SUFFIX, receive_talk),
+            )
+        ]
+
+    def publish_audio(self, frame: bytes) -> None:
+        try:
+            self._session.put(
+                robot_key(self.config.robot_id, AUDIO_CAPTURE_SUFFIX), frame,
+                congestion_control=zenoh.CongestionControl.DROP,
+                express=True,
+            )
+        except zenoh.ZError as exc:
+            LOGGER.debug("Dropped audio frame: %s", exc)
 
     def report_state(self, report: dict) -> None:
         try:

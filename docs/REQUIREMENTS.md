@@ -87,8 +87,9 @@ when changing a requirement or its tests.
 | ID | Requirement | Status | Verification |
 | --- | --- | --- | --- |
 | SEC-001 | The server refuses to bind beyond loopback without a token of at least 32 characters. | Implemented | Test |
-| SEC-002 | When a token is configured, the robot API and live WebSocket reject missing or wrong tokens. | Implemented | Test |
+| SEC-002 | When a token is configured, the robot API and the live state and audio WebSockets reject missing or wrong tokens. | Implemented | Test |
 | SEC-003 | The robot accepts only a loopback TCP address as its Zenoh endpoint. | Implemented | Test |
+| SEC-004 | The server starts with HTTPS only when both the certificate and key files are given and exist. | Implemented | Test |
 
 ## Audio
 
@@ -96,7 +97,10 @@ when changing a requirement or its tests.
 | --- | --- | --- | --- |
 | AUD-001 | A robot with the `mic` capability reports separate left and right sound levels. | Implemented | Test; Bench: [BUS.md](BUS.md#microphone-levels) |
 | AUD-002 | Microphone status is `error` when capture fails and `stale` after 5 s without a reading. | Implemented | Test |
-| AUD-003 | Microphone audio is neither stored nor sent off the robot. | Implemented | Gap: checked by code review only |
+| AUD-003 | Microphone audio is never stored, and leaves the robot only during a live audio session. | Implemented | Test; Gap: that audio is never stored is checked by code review only |
+| AUD-004 | The robot stops streaming when the session ends, or 3 s after the last lease renewal. | Implemented | Test; Bench: [BUS.md](BUS.md#live-audio) |
+| AUD-005 | Live audio requires a robot with the `mic` capability and allows one operator per robot. | Implemented | Test |
+| AUD-006 | On a robot with a speaker, a chime plays when a session starts and the microphone stream is muted during playback. | Implemented | Test; Bench: [BUS.md](BUS.md#live-audio) |
 
 ## Bench records
 

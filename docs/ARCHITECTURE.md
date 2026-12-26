@@ -37,7 +37,9 @@ flowchart TB
             agentdb[("Local SQLite<br/>accepted task")]
             buzzer["Active buzzer<br/>BCM GPIO17"]
             camera["Camera Module v2.1<br/>CSI, opt-in preview"]
-            mics["Two I2S microphones<br/>levels only"]
+            mics["Two I2S microphones<br/>levels + live audio"]
+            speaker["I2S speaker<br/>announcements + talk"]
+            zero_agent --> speaker
             supervisor -->|"starts / restarts"| zero_agent
             mics -->|"capture thread (capability-gated)"| zero_agent
             zero_agent -->|"persist task"| agentdb
@@ -238,8 +240,11 @@ input and never feeds motion control. See
 [ADR-0015](adr/0015-add-on-demand-camera-preview.md).
 
 Robots with the `mic` capability measure stereo sound levels on a dedicated
-thread and report them as `sensors.microphones`; audio does not leave the
-robot. See [BUS.md](BUS.md#microphone-levels).
+thread and report them as `sensors.microphones`. Audio leaves the robot only
+while a dashboard operator holds a live session, which can also play the
+operator's voice on robots with `speaker_i2s`. See
+[BUS.md](BUS.md#live-audio) and
+[ADR-0019](adr/0019-add-push-to-talk-live-audio.md).
 
 The current inter-board link is 3.3 V binary UART: the Zero uses
 `/dev/serial0`, and the Pico uses UART1 on GP8 (TX) and GP9 (RX), at 460800
@@ -263,6 +268,7 @@ and watchdog to wheel targets.
 | Browser | `PUT /api/robots/{id}/camera`, `GET /api/robots/{id}/camera`, `GET /api/robots/{id}/camera.jpg` | Operator preview control and latest frame | Implemented; requires reported `camera` capability and an online robot; bearer-authenticated |
 | Zero agent | `swarm/robot/{id}/cmd/camera` | Receive desired preview state | Protobuf `CameraCommand` over Zenoh; subscription plus recovery query |
 | Zero agent | `swarm/robot/{id}/sensor/camera/jpeg` | Publish preview frames | Raw JPEG (`image/jpeg`), ≤256 KiB, drop congestion; server caches latest frame in memory only |
+| Browser | WebSocket `/api/robots/{id}/audio` | Listen and push-to-talk | Implemented; requires an online robot with `mic`, and `speaker_i2s` to talk; one operator per robot |
 | Pico → Zero | Binary `TEL_SNAPSHOT` on UART1 | Sensor snapshot stream | COBS/CRC16, 460800 8N1; 50 Hz snapshots, 10 Hz range sampling |
 | Pico → Zero | Binary `TEL_INFO_ACK` and `TEL_HEALTH` on UART1 | Firmware version and task health | 1 Hz each; see [SYSTEM_DESIGN.md](./SYSTEM_DESIGN.md#32-message-catalogue) |
 | Admin | `GET /healthz` | Liveness check and server version | Bearer-protected when a token is configured |
