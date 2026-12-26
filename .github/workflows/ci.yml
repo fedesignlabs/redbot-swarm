@@ -82,6 +82,60 @@ jobs:
       - name: Run tests
         run: ctest --test-dir firmware/build --output-on-failure --no-tests=error --timeout 60
 
+  pico-build:
+    name: Pico build (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: controller, Pico 2 W
+            project: pico2_controller
+            board: pico2_w
+          - name: controller, Pico 2
+            project: pico2_controller
+            board: pico2
+          - name: controller stall test
+            project: pico2_controller
+            board: pico2_w
+            options: -DREDBOT_STALL_TEST=ON
+          - name: hardware check
+            project: hardware_check
+            board: pico2_w
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: raspberrypi/pico-sdk
+          ref: 2.3.1
+          path: deps/pico-sdk
+
+      - uses: actions/checkout@v4
+        if: matrix.project == 'pico2_controller'
+        with:
+          repository: FreeRTOS/FreeRTOS-Kernel
+          ref: V11.3.3
+          path: deps/FreeRTOS-Kernel
+          submodules: true
+
+      - name: Install Arm toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+
+      - name: Configure
+        env:
+          PICO_SDK_PATH: ${{ github.workspace }}/deps/pico-sdk
+          FREERTOS_KERNEL_PATH: ${{ github.workspace }}/deps/FreeRTOS-Kernel
+        run: >-
+          cmake -S firmware/${{ matrix.project }} -B build/pico
+          -DPICO_BOARD=${{ matrix.board }} ${{ matrix.options }}
+
+      - name: Build
+        run: cmake --build build/pico --parallel
+
   bus-tests:
     name: Protobuf generation and Zenoh integration
     runs-on: ubuntu-latest
