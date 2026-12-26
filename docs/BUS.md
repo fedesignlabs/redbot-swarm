@@ -15,6 +15,9 @@ shows sensor-axis values and approximate tilt. See [wiring](WIRING.md#gy-521-mpu
 On the same interval it sends temperature and humidity from the optional
 [SHT41](WIRING.md#adafruit-5776-sht41-temperature-and-humidity-sensor), which
 the agent reports as `sensors.environment`.
+Five times a second it sends supply voltage and current from the optional
+[INA260](WIRING.md#adafruit-4226-ina260-voltage-and-current-monitor), which the
+agent reports as `sensors.power`.
 Once per second it sends its firmware version and FreeRTOS task health; the
 agent publishes the versions in `RobotInfo` and derives the robot's `health`
 from that report and the UART error counters.

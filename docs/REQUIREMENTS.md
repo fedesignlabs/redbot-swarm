@@ -82,6 +82,13 @@ when changing a requirement or its tests.
 | COM-007 | The SSH tunnel retries at boot and after connection loss, and rejects an unknown host key. | Implemented | Test; Bench: [BUS.md](BUS.md#acceptance-on-hardware) |
 | COM-008 | A robot is shown as offline when its state reports stop for longer than the configured limit (5 s by default). | Implemented | Test |
 
+## Telemetry
+
+| ID | Requirement | Status | Verification |
+| --- | --- | --- | --- |
+| TEL-001 | The robot reports supply voltage in volts and signed current in amperes from the INA260. | Implemented | Test; Bench: [WIRING.md](WIRING.md#adafruit-4226-ina260-voltage-and-current-monitor) |
+| TEL-002 | A missing or failed INA260 is reported as `error`, and power readings become `unknown` after 1 s without a packet or when the Pico reboots. | Implemented | Test |
+
 ## Access
 
 | ID | Requirement | Status | Verification |

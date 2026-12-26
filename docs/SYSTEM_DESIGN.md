@@ -81,7 +81,7 @@ flowchart TB
         subgraph PICO["Real-Time Controller: Pico 2 / Pico 2 W (RP2350)"]
             rtos["FreeRTOS + Pico SDK + PIO"]
             core["redbot_firmware_core (OS-Agnostic C11)<br/>PID, Scaling, Watchdog, Hard Safety, COBS+CRC16"]
-            io["Hardware Peripherals<br/>Motor Driver, PIO Encoders, I2C1 (IMU, INA226, PCA9685),<br/>Bumpers, Range, Pause Button, 4x LEDs"]
+            io["Hardware Peripherals<br/>Motor Driver, PIO Encoders, I2C1 (IMU, INA260, PCA9685),<br/>Bumpers, Range, Pause Button, 4x LEDs"]
             estop["Independent Hardware E-Stop<br/>(Motor Supply / Driver Enable Cutoff)"]
 
             rtos --> core --> io
@@ -151,7 +151,7 @@ This is the target layout. For the tasks that run today, see the
 | --- | --- | --- | --- |
 | `MotorSafetyTask` | 100 Hz (`vTaskDelayUntil`) | Highest (4) | Latches PIO encoder counts, computes wheel velocities, evaluates hard safety state machine (watchdog, bumpers, pause button, power fault), runs left/right PID (or bench open-loop mode), writes 20 kHz motor PWM |
 | `UartLinkTask` | DMA / IRQ notification | High (3) | Drains UART1 RX ring buffer, decodes COBS+CRC16 packets, updates command/config state, queues outbound telemetry frames on UART1 TX |
-| `SensorBusTask` | 10–100 Hz | Medium (2) | Polls shared I2C1 (`GP26/GP27`: IMU @ 50–100 Hz, INA226 voltage/current @ 5 Hz, optional ToF), triggers HC-SR04 (`GP20/GP21` @ 10 Hz), debounces bumpers (`GP1/GP15`) and button (`GP14`) |
+| `SensorBusTask` | 10–100 Hz | Medium (2) | Polls shared I2C1 (`GP26/GP27`: IMU @ 50–100 Hz, INA260 voltage/current @ 5 Hz, optional ToF), triggers HC-SR04 (`GP20/GP21` @ 10 Hz), debounces bumpers (`GP1/GP15`) and button (`GP14`) |
 | `AuxOutputTask` | 20 Hz / event | Low (1) | Updates independent 4-channel status LEDs (`GP0, GP2, GP3, GP4`, plus local boot demo before first host command) and optional I2C PCA9685 servo channels |
 
 ---
@@ -197,7 +197,7 @@ This is the target layout. For the tasks that run today, see the
 | `0x83` | `TEL_IMU` | Pico → Zero | 0.2 Hz | `status (u8)`, `accel_xyz_raw (3x i16)`, `gyro_xyz_raw (3x i16)` |
 | `0x84` | `TEL_SAFETY_IO` | Pico → Zero | 10 Hz + edge | `bumper_mask (u8)`, `button_pressed (u8)`, `button_count (u16)`, `motor_paused (u8)`, `fault_mask (u16)` |
 | `0x85` | `TEL_RANGE` | Pico → Zero | 10 Hz | `front_status (u8)`, `front_mm (u16)`, `aux_tof_mm (u16)` |
-| `0x86` | `TEL_POWER_DIAG` | Pico → Zero | 5 Hz | `bus_mv (u16)`, `current_ma (i16)`, `rx_seq_drops (u16)` |
+| `0x86` | `TEL_POWER` | Pico → Zero | 5 Hz | `status (u8)`, `voltage_raw (u16)`, `current_raw (i16)` |
 | `0x87` | `TEL_SNAPSHOT` | Pico → Zero | 50 Hz (required by the current bench firmware) | `uptime_ms (u32)`, `input_mask (u8)`, `front_status (u8)`, `front_mm (u16)`, `range_age_ms (u32)`, `boot_id (u64)`, `snapshot_index (u32)`, `button_count (u16)` |
 | `0x88` | `TEL_HEALTH` | Pico → Zero | 1 Hz | `uptime_ms`, `free_heap_bytes`, `min_free_heap_bytes`, `rx_invalid_frames`, `rx_overflows`, `rx_unsupported` (6x u32), `stack_free_words (4x u16)`, `task_age_ms (4x u16)` |
 | `0x89` | `TEL_ENVIRONMENT` | Pico → Zero | 0.2 Hz | `status (u8)`, `temperature_raw (u16)`, `humidity_raw (u16)` |
@@ -215,7 +215,7 @@ packet sequence. The button count wraps at 16 bits.
 
 The static bench controller implements `CMD_WHEEL_VEL`, `CMD_LEDS`,
 `TEL_INFO_ACK`, `TEL_IMU`, `TEL_SAFETY_IO`, `TEL_RANGE`, `TEL_SNAPSHOT`,
-`TEL_HEALTH`, and `TEL_ENVIRONMENT`. A `CMD_WHEEL_VEL` payload is two little-endian IEEE-754 f32 wheel
+`TEL_HEALTH`, `TEL_ENVIRONMENT`, and `TEL_POWER`. A `CMD_WHEEL_VEL` payload is two little-endian IEEE-754 f32 wheel
 targets followed by `control_mode`: 0 disables drive, 1 enables open-loop
 bench drive, and 2 requests unsupported closed-loop control. Open-loop mode
 normalizes each target against 5 rad/s, saturating larger magnitudes at full
@@ -239,7 +239,7 @@ millimetres, 1 means timeout, and 2 means out of range; the unavailable
 auxiliary ToF field is `0xFFFF`. Safety and range packets are emitted at 10 Hz
 and on debounced button or bumper changes. The Zero agent uses this binary
 protocol to send LED commands and derives reported sensor state from
-snapshots, IMU, and environment packets, and health and versions from info and health
+snapshots, IMU, environment, and power packets, and health and versions from info and health
 packets; it validates the redundant safety and range packets without
 applying them. It sends wheel targets only for the opt-in forward task. Other catalogue entries
 describe future work.
@@ -261,6 +261,15 @@ mismatch. It is sampled every five seconds. The Zero reports
 -6 + 125 × raw / 65535, limited to 0–100, under `sensors.environment`. Missing
 and error packets are handled as for `TEL_IMU`.
 
+`TEL_POWER` is a 5-byte payload: status 0 followed by the INA260's
+little-endian unsigned 16-bit bus voltage and signed 16-bit current, in units of
+1.25 mV and 1.25 mA, or status 1 followed by four zero bytes for a missing
+sensor, I2C error, or sensor reset. The sensor averages 64 samples, about
+141 ms, so short current peaks are not visible. The Zero reports the latest
+`voltage_v` and `current_a` under `sensors.power`; missing packets for more than
+one second produce `unknown`, and an error packet produces `error`. No
+undervoltage, overcurrent, or battery reserve behavior uses these readings yet.
+
 `TEL_INFO_ACK` and `TEL_HEALTH` are sent once per second, in that order, on the
 safety/range packet sequence. `TEL_INFO_ACK` carries UART protocol version 1,
 the board (0 unknown, 1 Pico 2, 2 Pico 2 W), and the build's
@@ -276,8 +285,7 @@ unsupported received frames), then four u16 stack high-water marks in words
 and four u16 check-in ages in milliseconds. Each array covers the UART, input,
 range, and IMU tasks in that order; each task checks in once per loop, and
 ages saturate at 65535 ms. The invalid count includes frames cut short by an
-overflow and replaces the CRC error count planned for `TEL_POWER_DIAG`, which
-is not implemented.
+overflow. Received sequence drops are not counted.
 
 The Zero reports `health` as `unknown` until a health packet arrives and when
 none has arrived for 3 seconds. Otherwise it is `degraded`, with one reason per
@@ -358,7 +366,7 @@ flowchart LR
      front range falls between `slowdown_range_m` and `stop_range_m`, stopping
      smoothly before physical bumper contact.
    - **Soft battery reserve threshold (`reserve_mv`):** Using filtered
-     `TEL_POWER_DIAG` voltage/current readings, `redbot-daemon` enters a
+     `TEL_POWER` voltage/current readings, `redbot-daemon` enters a
      `LOW_BATTERY_RESERVE` state well above the Pico's hard `undervoltage_mv`
      cutoff (for example ~20% remaining charge). On entry it publishes the
      reserve flag in `swarm/robot/{id}/state` (so the dashboard warns the
@@ -756,7 +764,7 @@ connected, and easy access for multimeter/logic-analyzer checks.
   - Wire and electrically verify power rails, common grounds, level shifters /
     voltage dividers, 4x status LEDs, pause pushbutton, Zero transistor-driven
     buzzer, front/rear bumper switches, HC-SR04 range sensor, and I2C1 breakout
-    sensors (IMU, INA226 voltage/current) on the breadboard.
+    sensors (IMU, INA260 voltage/current) on the breadboard.
   - Prove the end-to-end developer workflow using the known-good prototype
     software: build/flash Pico via SWD, inspect UART0 debug logs, run Zero
     `systemd` service over `/dev/serial0`, and observe live button, bumper,
@@ -771,7 +779,7 @@ connected, and easy access for multimeter/logic-analyzer checks.
   - Create the `pico2_controller` **FreeRTOS** target (supporting both
     `pico2` and `pico2_w`) and migrate UART1 (`GP8/GP9`) to **460800-baud COBS
     + CRC16** binary framing inside `redbot_firmware_core`.
-  - Add I2C1 IMU and INA226 telemetry tasks on the Pico, plus PIO encoder
+  - Add I2C1 IMU and INA260 telemetry on the Pico, plus PIO encoder
     counting verified by turning an unmounted encoder shaft by hand.
   - Stand up `zenohd` + Zenoh/Protobuf transport between `redbot-daemon` (with
     `robot.toml` capability reporting) and `redbot-server` (with WebSocket UI
@@ -786,7 +794,7 @@ With wiring and the FreeRTOS + COBS + Zenoh stack already proven on the bench,
 energize the drive subsystem on blocks with **wheels off the ground**.
 
 - Wire the production motor driver, independent hardware E-stop, drive motors,
-  and wheel encoders; verify motor supply fusing and INA226 current sensing.
+  and wheel encoders; verify motor supply fusing and INA260 current sensing.
 - Validate open-loop motor direction, 800 ms watchdog stop, pause button,
   directional bumper clamps (front blocks forward, rear blocks reverse), and
   undervoltage/overcurrent fault latching.

@@ -31,6 +31,7 @@ from redbot_swarm.uart import (
     FirmwareInfo,
     ImuSample,
     PicoHealth,
+    PowerSample,
     PicoUartLink,
 )
 
@@ -50,6 +51,9 @@ class FakePicoUartLink:
 
     def set_environment_handler(self, handler) -> None:
         self.environment_handler = handler
+
+    def set_power_handler(self, handler) -> None:
+        self.power_handler = handler
 
     def set_info_handler(self, handler) -> None:
         self.info_handler = handler
@@ -208,6 +212,38 @@ class ZeroAgentTests(unittest.TestCase):
         self.assertEqual(report(114.0), {"status": "error"})
         snapshot(8)
         self.assertEqual(report(114.0), {"status": "unknown"})
+
+    # Verifies: TEL-001, TEL-002
+    def test_power_reports_units_errors_staleness_and_reboot(self) -> None:
+        bus = Mock()
+        uart = FakePicoUartLink()
+        agent = self.make_agent(bus=bus, uart=uart)
+
+        def report(now: float) -> dict:
+            with patch("redbot_swarm.agent.time.monotonic", return_value=now):
+                agent._report_state()
+            return bus.report_state.call_args.args[0]["sensors"]["power"]
+
+        def receive(now: float, sample) -> None:
+            with patch("redbot_swarm.agent.time.monotonic", return_value=now):
+                uart.power_handler(sample)
+
+        def snapshot(boot_id: int) -> None:
+            uart.snapshot_handler(BenchSnapshot(
+                boot_id, 1, 20, False, False, False, 0, 0, "timeout", None,
+            ))
+
+        self.assertEqual(report(99.0), {"status": "unknown"})
+        snapshot(7)
+        receive(100.0, PowerSample(5920, -400))
+        self.assertEqual(
+            report(100.5), {"status": "ok", "voltage_v": 7.4, "current_a": -0.5}
+        )
+        self.assertEqual(report(101.5), {"status": "unknown"})
+        receive(102.0, None)
+        self.assertEqual(report(102.0), {"status": "error"})
+        snapshot(8)
+        self.assertEqual(report(102.0), {"status": "unknown"})
 
     def test_health_reports_pico_task_heap_link_and_staleness(self) -> None:
         bus = Mock()

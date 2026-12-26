@@ -236,7 +236,7 @@ ctest --test-dir firmware\build -C Debug --output-on-failure --no-tests=error --
 
 These tests do not require the Pico SDK or connected hardware. The portable
 firmware core defines PID, H-bridge mapping, wheel-target scaling, HC-SR04
-pulse conversion, MPU-6050 and SHT41 access, and the motor watchdog.
+pulse conversion, MPU-6050, SHT41, and INA260 access, and the motor watchdog.
 
 ### Hardware check for a new robot
 
@@ -247,8 +247,8 @@ shifter on the HC-SR04's 5 V ECHO output. Results are printed on UART0
 (GP16/GP17) at 115200 baud, 8N1:
 
 1. At boot, each LED lights in turn while its name is printed.
-2. Button and bumper changes are printed as they happen. Range, IMU, and
-   SHT41 readings, or specific errors, are printed once a second.
+2. Button and bumper changes are printed as they happen. Range, IMU,
+   SHT41, and INA260 readings, or specific errors, are printed once a second.
 3. Raise the wheels, connect motor power, and press the GP14 button. After
    three seconds the left motor, right motor, then both run forward and
    reverse. Each run ramps from 20% to 100% duty in 10% steps, two seconds
@@ -284,10 +284,10 @@ FreeRTOS and COBS/CRC16 UART at 460800 baud. **Keep motors physically
 disconnected or unpowered during initial bring-up**: motor outputs start low,
 but a valid wheel-target command drives them open-loop. They stop when no
 valid command arrives for 800 ms. It also provides the four LEDs, debounced button
-and bumpers, HC-SR04 readings, MPU-6050 samples, SHT41 readings, and a once-per-second
-firmware version and FreeRTOS task-health report. The current monitor and
-encoder drivers are not yet implemented, and sequence-drop counters are not
-yet reported. See the [controller README](firmware/pico2_controller/README.md)
+and bumpers, HC-SR04 readings, MPU-6050 samples, SHT41 readings, INA260
+supply voltage and current, and a once-per-second firmware version and
+FreeRTOS task-health report. Encoder drivers are not yet implemented, and
+sequence-drop counters are not yet reported. See the [controller README](firmware/pico2_controller/README.md)
 for its software stack, tasks and motor stop behavior.
 
 Install the Pico SDK/toolchain as above, and obtain FreeRTOS-Kernel V11.3.3
