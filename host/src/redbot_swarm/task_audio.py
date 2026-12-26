@@ -8,7 +8,8 @@ class TaskAnnouncementError(Exception):
 
 
 class TaskAnnouncer:
-    def __init__(self, speaker_lock: threading.Lock | None = None) -> None:
+    # Quoted because threading.Lock is a function, not a type, before Python 3.13.
+    def __init__(self, speaker_lock: "threading.Lock | None" = None) -> None:
         self._speaker_lock = speaker_lock or threading.Lock()
         executable = shutil.which("espeak-ng")
         if executable is None:
