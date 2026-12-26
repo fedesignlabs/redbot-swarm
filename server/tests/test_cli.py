@@ -14,6 +14,7 @@ class ServerCliTests(unittest.TestCase):
         self.assertTrue(_is_loopback_host("::1"))
         self.assertFalse(_is_loopback_host("0.0.0.0"))
 
+    # Verifies: SEC-001
     def test_lan_bind_requires_a_long_bearer_token(self) -> None:
         with patch.dict(os.environ, {"REDBOT_SERVER_TOKEN": ""}):
             with redirect_stderr(StringIO()):

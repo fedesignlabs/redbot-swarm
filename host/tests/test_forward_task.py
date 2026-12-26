@@ -12,6 +12,7 @@ class ForwardTaskParameterTests(unittest.TestCase):
         self.assertAlmostEqual(targets.left_rad_s, 0.05 / 0.03)
         self.assertEqual(targets.left_rad_s, targets.right_rad_s)
 
+    # Verifies: SAF-009
     def test_rejects_unsafe_or_misspelled_parameters(self) -> None:
         for values in (
             {"speed_m_s": 0.251}, # this should point to where the max speed is defined

@@ -34,6 +34,7 @@ has one home; link to it from elsewhere instead of repeating the details.
 | Pins, wiring and electrical safety | `docs/WIRING.md` |
 | Zenoh messages, deployment and acceptance checks | `docs/BUS.md` |
 | Motion task setup, limits and API | `docs/MOTION_TASKS.md` |
+| Current requirements, how each is verified, and bench records | `docs/REQUIREMENTS.md` |
 | Why a significant decision was made | `docs/adr/` |
 
 - Describe what the code does now, and label planned behavior as planned.

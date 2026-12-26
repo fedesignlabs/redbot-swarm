@@ -35,6 +35,7 @@ def _read_vectors():
 
 
 class UartPacketTests(unittest.TestCase):
+    # Verifies: COM-002
     def test_shared_vectors_encode_and_decode(self) -> None:
         vectors = list(_read_vectors())
         self.assertEqual(len(vectors), 11)
@@ -81,6 +82,7 @@ class UartPacketTests(unittest.TestCase):
                 with self.assertRaises(PacketProtocolError):
                     encode_packet(packet)
 
+    # Verifies: COM-001
     def test_rejects_truncated_corrupt_and_oversized_frames(self) -> None:
         valid = encode_packet(UartPacket(1, 2, b"payload"))
         corrupted = bytearray(valid)
@@ -99,6 +101,7 @@ class UartPacketTests(unittest.TestCase):
                 with self.assertRaises(PacketProtocolError):
                     decode_packet(frame)
 
+    # Verifies: COM-001
     def test_reader_handles_partial_frames_and_recovers_after_overflow(self) -> None:
         packet = UartPacket(0x82, 0x11, b"\x00telemetry")
         frame = encode_packet(packet)
