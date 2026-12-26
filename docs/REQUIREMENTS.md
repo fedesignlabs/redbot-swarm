@@ -1,0 +1,108 @@
+# Requirements
+
+This document lists what the current system must do and how each requirement is
+verified. It starts with safety, task, communication and access requirements;
+it is not yet a complete list. Planned features are described in
+[SYSTEM_DESIGN.md](SYSTEM_DESIGN.md) and are added here when work on them starts.
+
+## Verification
+
+Each requirement uses one or more of these entries, separated by semicolons:
+
+- `Test`: at least one automated test is tagged with the requirement ID.
+- `Bench: <link>`: a documented hardware procedure covers it. This does not mean
+  the procedure has been run; see [Bench records](#bench-records).
+- `Gap: <reason>`: something is not verified yet. A requirement can have both a
+  test and a gap.
+
+To link a test, put the tag on the line directly above it. Separate several IDs
+with commas:
+
+```python
+# Verifies: SAF-002
+def test_forward_task_stops_when_front_bumper_is_pressed(self) -> None:
+```
+
+Use `// Verifies: SAF-001` in C. Search for an ID to find its tests. CI runs the
+following check, which rejects unknown IDs, misplaced tags, and implemented
+requirements without the verification they claim:
+
+```powershell
+python tools\check_requirements.py
+```
+
+The check confirms that links exist, not that a test is adequate. Review that
+when changing a requirement or its tests.
+
+## Adding or changing requirements
+
+- State one observable behavior per row, including its limits.
+- Use the next free number in the group. Never reuse or renumber an ID.
+- Set the status to `Planned` or `Implemented`. Planned requirements need no
+  verification yet; use `-`.
+- Remove a requirement and its tags together when the behavior is removed.
+
+## Safety
+
+| ID | Requirement | Status | Verification |
+| --- | --- | --- | --- |
+| SAF-001 | The Pico stops both motors when no valid wheel command arrives for 800 ms. | Implemented | Test; Bench: [motor stop test](../firmware/pico2_controller/README.md#motor-stop-bench-test) |
+| SAF-002 | The forward task sends zero wheel targets and fails when the front bumper is pressed. | Implemented | Test; Bench: [motor stop test](../firmware/pico2_controller/README.md#motor-stop-bench-test) |
+| SAF-003 | The forward task sends zero wheel targets and fails when front range data is invalid or older than 300 ms. | Implemented | Test |
+| SAF-004 | The forward task sends zero wheel targets and completes at its maximum duration. | Implemented | Test |
+| SAF-005 | The forward task sends zero wheel targets and completes when front range is 50 mm or less. | Implemented | Test; Gap: physical stopping distance is not measured |
+| SAF-006 | The Pico tapers forward speed from 100 mm to zero at 50 mm, resumes at 75 mm, and blocks forward motion when range is invalid or older than 300 ms. | Implemented | Test; Bench: [motor stop test](../firmware/pico2_controller/README.md#motor-stop-bench-test) |
+| SAF-007 | When the Zero observes that its forward task was cancelled, it sends zero wheel targets. | Implemented | Test |
+| SAF-008 | After an agent restart, a task that was running is failed and zero wheel targets are sent. | Implemented | Test |
+| SAF-009 | Forward task speed is limited to 0.25 m/s and duration to 60 s; requests outside the limits are rejected. | Implemented | Test |
+| SAF-010 | Motion requires the `drive_open_loop` and `front_range` capabilities and a valid wheel radius. | Implemented | Test |
+| SAF-011 | Motor outputs stay off after boot until a valid open-loop wheel command arrives. | Implemented | Bench: [motor stop test](../firmware/pico2_controller/README.md#motor-stop-bench-test) |
+| SAF-012 | If the Pico's `uart` task stalls for 500 ms, the Pico resets and keeps the motors off until it is reset again. | Implemented | Bench: [motor stop test](../firmware/pico2_controller/README.md#motor-stop-bench-test) |
+
+## Tasks
+
+| ID | Requirement | Status | Verification |
+| --- | --- | --- | --- |
+| TASK-001 | The Zero stores a task locally before acknowledging it. | Implemented | Test |
+| TASK-002 | The Zero keeps its active task during a bus outage and reports it again after reconnecting. | Implemented | Test; Bench: [BUS.md](BUS.md#acceptance-on-hardware) |
+| TASK-003 | A forward task is reported as running only after its configuration and parameters are validated. | Implemented | Test |
+| TASK-004 | The Zero fails unsupported task types and reports the reason. | Implemented | Test |
+| TASK-005 | A cancelled task cannot be resumed. | Implemented | Test |
+
+## Communication
+
+| ID | Requirement | Status | Verification |
+| --- | --- | --- | --- |
+| COM-001 | Both UART receivers reject corrupt or oversized frames and recover at the next valid frame. | Implemented | Test |
+| COM-002 | The host and firmware encode and decode the shared UART test vectors identically. | Implemented | Test |
+| COM-003 | Bus messages with the wrong schema version or robot identity, malformed content, or more than 64 KiB are rejected. | Implemented | Test |
+| COM-004 | A blocked bus request does not interrupt UART servicing on the Zero. | Implemented | Test |
+| COM-005 | Robot state publication recovers after a router restart, and the saved LED target is restored after a server or agent restart. | Implemented | Test; Bench: [BUS.md](BUS.md#acceptance-on-hardware) |
+| COM-006 | In steady operation, 49-51 snapshots/s and 9-11 range results/s arrive, with no gaps, duplicates or reordering. | Implemented | Bench: [BUS.md](BUS.md#acceptance-on-hardware) |
+| COM-007 | The SSH tunnel retries at boot and after connection loss, and rejects an unknown host key. | Implemented | Test; Bench: [BUS.md](BUS.md#acceptance-on-hardware) |
+| COM-008 | A robot is shown as offline when its state reports stop for longer than the configured limit (5 s by default). | Implemented | Test |
+
+## Telemetry
+
+| ID | Requirement | Status | Verification |
+| --- | --- | --- | --- |
+| TEL-001 | The robot reports supply voltage in volts and signed current in amperes from the INA260. | Implemented | Test; Bench: [WIRING.md](WIRING.md#adafruit-4226-ina260-voltage-and-current-monitor) |
+| TEL-002 | A missing or failed INA260 is reported as `error`, and power readings become `unknown` after 1 s without a packet or when the Pico reboots. | Implemented | Test |
+
+## Access
+
+| ID | Requirement | Status | Verification |
+| --- | --- | --- | --- |
+| SEC-001 | The server refuses to bind beyond loopback without a token of at least 32 characters. | Implemented | Test |
+| SEC-002 | When a token is configured, the robot API and live WebSocket reject missing or wrong tokens. | Implemented | Test |
+| SEC-003 | The robot accepts only a loopback TCP address as its Zenoh endpoint. | Implemented | Test |
+
+## Bench records
+
+Add a row each time a bench procedure is run, including failures. Record the
+commit or firmware version that was tested, and the measured values.
+
+| Date | IDs | Robot | Version | Result | Measurements and notes |
+| --- | --- | --- | --- | --- | --- |
+
+No runs are recorded yet.

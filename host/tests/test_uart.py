@@ -128,6 +128,7 @@ class PicoUartLinkTests(unittest.TestCase):
         self.assertEqual(received, [sample, None])
         self.assertEqual(link.decode_errors, 0)
 
+    # Verifies: TEL-001, TEL-002
     def test_power_packets_validate_and_dispatch(self) -> None:
         valid = UartPacket(0x86, 7, b"\x00\xab\x89\xfe\xff")
         error = UartPacket(0x86, 8, b"\x01\x00\x00\x00\x00")

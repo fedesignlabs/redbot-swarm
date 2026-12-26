@@ -213,6 +213,7 @@ class ZeroAgentTests(unittest.TestCase):
         snapshot(8)
         self.assertEqual(report(114.0), {"status": "unknown"})
 
+    # Verifies: TEL-001, TEL-002
     def test_power_reports_units_errors_staleness_and_reboot(self) -> None:
         bus = Mock()
         uart = FakePicoUartLink()
@@ -403,6 +404,7 @@ class ZeroAgentTests(unittest.TestCase):
         )
         self.assertEqual(store.load_button_state(), (True, 1))
 
+    # Verifies: TASK-001
     def test_agent_persists_task_before_acknowledging_it(self) -> None:
         store = AgentStateStore(self.state_path, self.robot_id)
         bus = Mock()
@@ -425,6 +427,7 @@ class ZeroAgentTests(unittest.TestCase):
         self.assertFalse(agent.needs_acknowledgement)
         bus.next_task.assert_called_once_with()
 
+    # Verifies: TASK-002
     def test_unavailable_bus_retains_active_task_for_reannouncement(self) -> None:
         store = AgentStateStore(self.state_path, self.robot_id)
         store.save_active_task(self.task)
@@ -438,6 +441,7 @@ class ZeroAgentTests(unittest.TestCase):
         self.assertEqual(store.load_active_task(), self.task)
         self.assertTrue(agent.needs_acknowledgement)
 
+    # Verifies: SAF-005
     def test_forward_task_sends_bounded_targets_and_stops_at_obstacle(self) -> None:
         task = {
             "task_id": "drive-1",
@@ -479,6 +483,94 @@ class ZeroAgentTests(unittest.TestCase):
         self.assertEqual(agent.active_task["status"], "completed")
         self.assertEqual(agent.active_task["message"], "obstacle detected; stopped")
 
+    def start_forward_task(self, max_duration_s: float = 20):
+        task = {
+            "task_id": "drive-1",
+            "robot_id": self.robot_id,
+            "task_type": "forward_until_obstacle",
+            "parameters": {"speed_m_s": 0.04, "max_duration_s": max_duration_s},
+            "status": "running",
+        }
+        uart = FakePicoUartLink()
+        agent = self.make_agent(uart=uart)
+        agent.robot_config = RobotConfig(
+            self.robot_id,
+            ("front_range", "drive_open_loop"),
+            "tcp/localhost:7447",
+            0.03,
+        )
+        agent.active_task = task
+        self.receive_snapshot(uart, 100.0)
+        agent._service_uart(100.0)
+        self.assertGreater(uart.sent_wheel_targets[-1].left_rad_s, 0.0)
+        return agent, uart
+
+    def receive_snapshot(
+        self, uart, now, *, front_bumper=False, range_age_ms=0,
+        range_status="ok", range_mm=200,
+    ) -> None:
+        with patch("redbot_swarm.agent.time.monotonic", return_value=now):
+            uart.snapshot_handler(BenchSnapshot(
+                7, 1, 20, front_bumper, False, False, 0, range_age_ms,
+                range_status, range_mm,
+            ))
+
+    def assert_motion_finished(self, agent, uart, status, message) -> None:
+        self.assertEqual(uart.sent_wheel_targets[-1], WheelTargets(0.0, 0.0))
+        self.assertEqual(agent.active_task["status"], status)
+        self.assertEqual(agent.active_task["message"], message)
+        sent = len(uart.sent_wheel_targets)
+        self.receive_snapshot(uart, 130.0)
+        agent._service_uart(130.0)
+        self.assertEqual(len(uart.sent_wheel_targets), sent)
+
+    # Verifies: SAF-002
+    def test_forward_task_stops_when_front_bumper_is_pressed(self) -> None:
+        agent, uart = self.start_forward_task()
+        self.receive_snapshot(uart, 100.02, front_bumper=True)
+        agent._service_uart(100.02)
+        self.assert_motion_finished(
+            agent, uart, "failed", "front bumper is pressed"
+        )
+
+    # Verifies: SAF-003
+    def test_forward_task_stops_on_invalid_or_stale_range(self) -> None:
+        for reading in (
+            {"range_status": "timeout", "range_mm": None},
+            {"range_status": "out_of_range", "range_mm": None},
+            {"range_age_ms": 350},
+        ):
+            with self.subTest(reading=reading):
+                agent, uart = self.start_forward_task()
+                self.receive_snapshot(uart, 100.1, **reading)
+                agent._service_uart(100.1)
+                self.assert_motion_finished(
+                    agent, uart, "failed", "front range data is stale or invalid"
+                )
+
+    # Verifies: SAF-003
+    def test_forward_task_stops_when_snapshots_cease(self) -> None:
+        agent, uart = self.start_forward_task()
+        agent._service_uart(100.25)
+        self.assertEqual(agent.active_task["status"], "running")
+        agent._service_uart(100.35)
+        self.assert_motion_finished(
+            agent, uart, "failed", "front range data is stale or invalid"
+        )
+
+    # Verifies: SAF-004
+    def test_forward_task_stops_at_maximum_duration(self) -> None:
+        agent, uart = self.start_forward_task(max_duration_s=2)
+        self.receive_snapshot(uart, 101.9)
+        agent._service_uart(101.9)
+        self.assertEqual(agent.active_task["status"], "running")
+        self.receive_snapshot(uart, 102.0)
+        agent._service_uart(102.0)
+        self.assert_motion_finished(
+            agent, uart, "completed", "maximum duration reached"
+        )
+
+    # Verifies: TASK-003
     def test_forward_task_is_marked_running_only_after_configuration_validation(self) -> None:
         task = {
             "task_id": "drive-1",
@@ -548,6 +640,7 @@ class ZeroAgentTests(unittest.TestCase):
 
         announcer.announce_started.assert_called_once_with("forward_until_obstacle")
 
+    # Verifies: SAF-007
     def test_server_cancellation_stops_wheels_and_clears_the_active_task(self) -> None:
         task = {
             "task_id": "drive-1",
@@ -584,6 +677,7 @@ class ZeroAgentTests(unittest.TestCase):
         self.assertIsNone(store.load_active_task())
         self.assertEqual(uart.sent_wheel_targets, [WheelTargets(0.0, 0.0)])
 
+    # Verifies: SAF-008
     def test_agent_restart_fails_running_task_and_sends_zero_targets(self) -> None:
         task = {
             "task_id": "drive-1",
@@ -608,6 +702,7 @@ class ZeroAgentTests(unittest.TestCase):
         )
         self.assertEqual(uart.sent_wheel_targets, [WheelTargets(0.0, 0.0)])
 
+    # Verifies: COM-004
     def test_uart_service_continues_while_bus_request_is_blocked(self) -> None:
         class StreamingUart(FakePicoUartLink):
             def __init__(self) -> None:
