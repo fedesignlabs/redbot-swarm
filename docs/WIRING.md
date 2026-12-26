@@ -34,6 +34,7 @@ flowchart LR
     motor_driver["L298N module<br/>two H-bridge channels"]
     motors["Left and right motors"]
     buzzer["Active buzzer<br/>transistor driver"]
+    mics["Two Adafruit 6049<br/>I2S microphones"]
     range_sensor["HC-SR04<br/>front range"]
     zero_supply["Zero 5 V supply"]
     pico_supply["Pico supply<br/>(verify source/topology)"]
@@ -43,6 +44,8 @@ flowchart LR
     zero_supply -->|"Micro-USB to PWR IN"| zero
     zero -->|"BCM GPIO17, physical pin 11"| buzzer
     zero_supply -->|"Rated buzzer supply"| buzzer
+    zero -->|"3.3 V; GPIO18 BCLK; GPIO19 LRCL"| mics
+    mics -->|"DOUT -> GPIO20"| zero
     zero -->|"Pin 8 GPIO14 TXD -> Pico pin 12 GP9 UART1 RX<br/>460800 8N1"| pico
     pico -->|"Pin 11 GP8 UART1 TX -> Zero pin 10 GPIO15 RXD<br/>460800 8N1"| zero
     zero ---|"Zero pin 6 GND -> Pico pin 13 GND"| pico
@@ -207,6 +210,55 @@ with motors unpowered: `rpicam-hello --list-cameras` (Bookworm and later) or
 `vcgencmd get_camera`, then a still capture, confirming the sensor is
 detected and the image is upright and in focus at bench distance before
 aiming it on the chassis. Do not hot-plug the CSI cable with power applied.
+
+## Dual Adafruit 6049 microphones on the Zero (I2S)
+
+The two ICS-43434 boards share one stereo I2S bus on the Zero. All signals are
+wired in parallel except SEL, which sets each board's channel. With power off,
+connect:
+
+| Microphone pin | Zero connection | Notes |
+| --- | --- | --- |
+| 3V | 3.3 V, physical pin 1 or 17 | Both boards; never 5 V |
+| GND | GND, for example physical pin 39 | Both boards |
+| BCLK | BCM GPIO18, physical pin 12 | Both boards |
+| LRCL | BCM GPIO19, physical pin 35 | Both boards |
+| DOUT | BCM GPIO20, physical pin 38 | Both boards |
+| SEL, left microphone | GND | Left channel |
+| SEL, right microphone | 3.3 V | Right channel |
+
+Keep the wires short. The microphones are bottom-ported, so leave the hole in
+each board uncovered and facing outward. An optional I2S speaker amplifier
+shares BCLK and LRCL and uses GPIO21 for its data.
+
+Install the recorder and give the agent's service user access to audio:
+
+```sh
+sudo apt install alsa-utils
+sudo usermod -aG audio <service-user>
+```
+
+Add this line to `/boot/firmware/config.txt` (`/boot/config.txt` before
+Bookworm), then reboot:
+
+```ini
+dtoverlay=googlevoicehat-soundcard
+```
+
+This overlay handles both capture and playback. Do not load a second I2S
+overlay for a speaker. It also drives BCM GPIO16 (physical pin 36), so leave
+that pin free.
+
+Before enabling the capability, stop the agent and check the card and both
+channels. The right-hand meter should respond to the right microphone:
+
+```sh
+arecord -l
+arecord -D plughw:CARD=sndrpigooglevoi -c 2 -r 48000 -f S32_LE -t wav -V stereo -d 10 test.wav
+```
+
+Then enable `mic` as described in [BUS.md](BUS.md#microphone-levels). Capture
+has not yet been verified on hardware.
 
 ## Zero 2 W button buzzer
 

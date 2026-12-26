@@ -185,6 +185,8 @@
         <small>Axes follow the IMU board, not necessarily the chassis. Tilt is an uncalibrated gravity estimate and is unreliable while accelerating. No heading or position is estimated.</small>
         <p class="section-label">Temperature and humidity</p>
         <p id="environment-reading" role="status">Unknown</p>
+        <p class="section-label">Microphones</p>
+        <p id="microphone-reading">Not configured</p>
         <p class="section-label">Health</p>
         <p id="health-status" role="status">Unknown</p>
         <ul id="health-reasons"></ul>
@@ -728,6 +730,16 @@
           ? `${temperature.toFixed(1)} °C · ${humidity.toFixed(1)}% RH` : "Unknown or stale";
       }
 
+      function microphoneReading(robot) {
+        if (!serverAvailable || !robot.online) return "Stale";
+        const microphones = (robot.sensors || {}).microphones;
+        if (!microphones) return "Not configured";
+        if (microphones.status === "error") return "Microphones unavailable";
+        if (microphones.status !== "ok") return "Unknown or stale";
+        const level = value => Number.isFinite(value) ? `${value.toFixed(1)} dBFS` : "No signal";
+        return `Left: ${level(microphones.left_dbfs)} · Right: ${level(microphones.right_dbfs)}`;
+      }
+
       function renderImu(robot) {
         const imu = (robot.sensors || {}).imu || {};
         const fieldsValid = ["accel_g", "gyro_dps"].every(field =>
@@ -894,6 +906,7 @@
         document.getElementById("rear-bumper").textContent = bumperReading(selected, "rear");
         renderImu(selected);
         document.getElementById("environment-reading").textContent = environmentReading(selected);
+        document.getElementById("microphone-reading").textContent = microphoneReading(selected);
         renderHealth(selected);
         document.getElementById("diagram-description").textContent =
           `Front range: ${rangeReading(selected)}. Front bumper: ${bumperReading(selected, "front")}. Rear bumper: ${bumperReading(selected, "rear")}. Both wheel speeds are unknown.`;

@@ -430,6 +430,9 @@ isolating experimental C/C++ code and kids' scripts from hardware ownership:
      Zero 2 W, runs C++ voice-activity / wake-word detection, and either
      decodes short commands locally or streams short Opus/PCM utterances to the
      Fleet Server.
+     *Implementation status:* the Python agent reports stereo I2S microphone
+     levels per ADR-0018; voice detection and audio streaming remain future
+     work.
 4. **`redbot-sandbox` (isolated kids' Python runner):**
    - Spawned as an unprivileged OS subprocess when a script is started; stopped
      cleanly (`SIGTERM` → timeout → `SIGKILL`) on user cancel, task switch, or

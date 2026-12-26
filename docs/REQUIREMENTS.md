@@ -90,6 +90,14 @@ when changing a requirement or its tests.
 | SEC-002 | When a token is configured, the robot API and live WebSocket reject missing or wrong tokens. | Implemented | Test |
 | SEC-003 | The robot accepts only a loopback TCP address as its Zenoh endpoint. | Implemented | Test |
 
+## Audio
+
+| ID | Requirement | Status | Verification |
+| --- | --- | --- | --- |
+| AUD-001 | A robot with the `mic` capability reports separate left and right sound levels. | Implemented | Test; Bench: [BUS.md](BUS.md#microphone-levels) |
+| AUD-002 | Microphone status is `error` when capture fails and `stale` after 5 s without a reading. | Implemented | Test |
+| AUD-003 | Microphone audio is neither stored nor sent off the robot. | Implemented | Gap: checked by code review only |
+
 ## Bench records
 
 Add a row each time a bench procedure is run, including failures. Record the
