@@ -58,6 +58,7 @@ static void test_wheel_target_normalization(void) {
     assert(command == 42.0f);
 }
 
+// Verifies: SAF-006
 static void test_obstacle_guard_profile_and_hysteresis(void) {
     redbot_obstacle_guard_t guard;
     assert(redbot_obstacle_guard_init(&guard, 100U, 50U, 75U, 300U));
@@ -306,6 +307,7 @@ static bool fake_ina260_write(uint8_t reg, uint16_t value) {
     return true;
 }
 
+// Verifies: TEL-001, TEL-002
 static void test_ina260_initialization_and_samples(void) {
     const ina260_bus_t bus = {fake_ina260_read, fake_ina260_write};
     ina260_registers[0x00] = 0x6127;
@@ -344,6 +346,7 @@ static void test_ina260_initialization_and_samples(void) {
     assert(!ina260_read(&bus, NULL));
 }
 
+// Verifies: TEL-001, TEL-002
 static void test_power_packet(void) {
     const ina260_sample_t sample = {.voltage_raw = 0x89ab, .current_raw = -2};
     const uint8_t expected[] = {0, 0xab, 0x89, 0xfe, 0xff};
@@ -359,6 +362,7 @@ static void test_power_packet(void) {
     assert(!redbot_bench_power_packet(&sample, 0, NULL));
 }
 
+// Verifies: TEL-003
 static void test_odom_packet(void) {
     const uint8_t expected[] = {
         0xef, 0xcd, 0xab, 0x89, 0x04, 0x03, 0x02, 0x01, 0xfe, 0xff, 0xff, 0xff,
@@ -371,6 +375,7 @@ static void test_odom_packet(void) {
     assert(!redbot_bench_odom_packet(0, 0, 0, 0, NULL));
 }
 
+// Verifies: SAF-001
 static void test_watchdog_expiry_and_rollover(void) {
     redbot_watchdog_t watchdog;
     bool expired;
@@ -435,6 +440,7 @@ static const redbot_bench_health_t vector_health = {
     .task_age_ms = {1U, 10U, 95U, 4999U},
 };
 
+// Verifies: COM-002
 static void test_packet_protocol_shared_vectors(void) {
     FILE *vectors = fopen("protocol/uart_v1_test_vectors.tsv", "r");
     assert(vectors != NULL);
@@ -660,6 +666,7 @@ static void test_bench_wheel_target_validation(void) {
     ));
 }
 
+// Verifies: COM-001
 static void test_bench_receiver_recovers_after_invalid_frames(void) {
     const redbot_packet_t command = {
         .message_type = REDBOT_BENCH_CMD_LEDS,
@@ -714,6 +721,7 @@ static void test_bench_receiver_recovers_after_invalid_frames(void) {
     assert(!redbot_bench_receiver_discard(NULL));
 }
 
+// Verifies: COM-001
 static void test_packet_protocol_rejects_invalid_frames(void) {
     redbot_packet_t packet = {
         .message_type = 0x01U,

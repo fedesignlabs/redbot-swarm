@@ -74,6 +74,9 @@ test suites on every push and pull request, and can be started manually from
 GitHub Actions. Its firmware build uses Debug mode to keep assertions active
 and treats compiler warnings as errors. Outdated runs are cancelled, and job
 and test timeouts bound stalled runs. CTest fails if no tests are discovered.
+CI also checks that tests are linked to the [requirements](docs/REQUIREMENTS.md),
+and cross-compiles the bench controller for the Pico 2 and Pico 2 W and the
+hardware check for the Pico 2 W. It does not run them on hardware.
 
 Run the host-side unit tests from the repository root:
 
@@ -288,7 +291,7 @@ firmware version and FreeRTOS task-health report. Sequence-drop counters are
 not yet reported. See the [controller README](firmware/pico2_controller/README.md)
 for its software stack, tasks and motor stop behavior.
 
-Install the Pico SDK/toolchain as above, and obtain FreeRTOS-Kernel V11.2.0
+Install the Pico SDK/toolchain as above, and obtain FreeRTOS-Kernel V11.3.3
 with its Community-Supported-Ports submodule. Set `FREERTOS_KERNEL_PATH` to
 that checkout. For example, from the repository root in PowerShell:
 

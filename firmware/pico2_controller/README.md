@@ -126,6 +126,66 @@ Current limitations:
 
 Always provide a motor power cutoff that does not depend on the Pico.
 
+## Motor stop bench test
+
+This procedure checks the motor outputs behind SAF-001, SAF-002, SAF-006,
+SAF-011 and SAF-012. Add the results, including failures, to the
+[bench records](../../docs/REQUIREMENTS.md#bench-records).
+
+### Setup
+
+1. Disconnect motor power. Check the wiring against
+   [WIRING.md](../../docs/WIRING.md).
+2. Connect a logic analyzer to GP9 (commands from the Zero), GP10 and GP11
+   (motor enables), and GP12, GP13, GP18 and GP19 (directions). Share ground.
+3. Open the UART0 debug log and note the firmware version it prints at boot.
+4. Stop the agent on the Zero with `sudo systemctl stop redbot-agent`.
+5. Place a flat target 300 mm or more in front of the range sensor.
+
+Unless a step says otherwise, "send the forward command" means running this on
+the Zero. It requests 2 rad/s, which is 40% duty on GP10 and GP11:
+
+```sh
+redbot-uart-test --device /dev/serial0 --wheel-radius-m 0.03 \
+  --track-width-m 0.15 --linear-m-s 0.06 --angular-rad-s 0 \
+  --duration-seconds 60
+```
+
+### Signal checks with motor power disconnected
+
+1. **Boot (SAF-011):** start a capture, then power-cycle the Pico and wait 10 s
+   without sending commands. GP10 and GP11 must stay low throughout. Repeat with
+   a reset instead of a power cycle.
+2. **Command watchdog (SAF-001):** send the forward command and confirm 40% duty.
+   From a second shell, run `pkill -KILL -f redbot-uart-test`, which prevents the
+   tool from sending its final zero target. Measure from the end of the last
+   frame on GP9 until GP10 and GP11 stay low: expect 800 to 850 ms. Repeat five
+   times and record the longest.
+3. **Obstacle guard (SAF-006):** send the forward command and move the target
+   slowly closer. Duty must fall below 100 mm and reach zero at 50 mm. Move the
+   target away: duty must stay zero until 75 mm, then return at about 20%.
+4. **Invalid range (SAF-006):** while the forward command runs, disconnect the
+   ECHO signal on the Pico side of the level shifter. GP10 and GP11 must go low,
+   and the log must report the range as invalid. Reconnect it afterwards.
+5. **Front bumper (SAF-002):** start the agent with the
+   [forward task enabled](../../docs/MOTION_TASKS.md), queue the task, and press
+   the front bumper while GP10 and GP11 are active. Both must go low, and the
+   dashboard must show the task as failed. Record the delay, then stop the agent.
+6. **Stalled firmware (SAF-012):** build with `-DREDBOT_STALL_TEST=ON` in a
+   separate build directory and flash it. The log must show `STALL TEST BUILD`.
+   Send the forward command and press the GP14 button. GP10 and GP11 must go low
+   within about 500 ms and stay low while commands keep arriving, and the log must
+   show `FATAL: hardware watchdog reset`. **Flash the normal build again** and
+   confirm that the `STALL TEST BUILD` line is gone.
+
+### Powered checks with wheels raised
+
+Continue only if every signal check passed and the independent motor power
+cutoff works. Raise both wheels, keep the cutoff within reach, connect motor
+power, and repeat steps 1, 2, 3 and 5. The wheels must stop each time; coasting
+after the outputs go low is expected. This does not measure stopping distance on
+the floor.
+
 ## Diagnosing problems
 
 UART0 prints startup, command, sensor and error messages at 115200 baud, 8N1.

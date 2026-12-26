@@ -57,6 +57,10 @@ add_executable(redbot_pico2_bench_controller
 pico_generate_pio_header(redbot_pico2_bench_controller
     "${CMAKE_CURRENT_LIST_DIR}/../rp2350/quadrature_encoder.pio"
 )
+option(REDBOT_STALL_TEST "Stall the uart task on a button press (bench test only)" OFF)
+if(REDBOT_STALL_TEST)
+    target_compile_definitions(redbot_pico2_bench_controller PRIVATE REDBOT_STALL_TEST)
+endif()
 find_package(Git QUIET)
 set(REDBOT_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 add_custom_target(redbot_firmware_version
