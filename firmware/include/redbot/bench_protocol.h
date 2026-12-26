@@ -17,6 +17,7 @@ enum {
     REDBOT_BENCH_DRIVE_OPEN_LOOP = 1,
     REDBOT_BENCH_DRIVE_CLOSED_LOOP = 2,
     REDBOT_BENCH_TEL_INFO_ACK = 0x81,
+    REDBOT_BENCH_TEL_ODOM_RAW = 0x82,
     REDBOT_BENCH_TEL_IMU = 0x83,
     REDBOT_BENCH_TEL_SAFETY_IO = 0x84,
     REDBOT_BENCH_TEL_RANGE = 0x85,
@@ -127,6 +128,13 @@ bool redbot_bench_info_packet(
 );
 bool redbot_bench_health_packet(
     const redbot_bench_health_t *health,
+    uint8_t sequence,
+    redbot_packet_t *packet
+);
+bool redbot_bench_odom_packet(
+    uint32_t sampled_at_us,
+    int32_t left_count,
+    int32_t right_count,
     uint8_t sequence,
     redbot_packet_t *packet
 );

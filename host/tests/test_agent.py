@@ -27,6 +27,7 @@ from redbot_swarm.uart import (
     TEL_SAFETY_IO,
     TEL_SNAPSHOT,
     BenchSnapshot,
+    EncoderSample,
     EnvironmentSample,
     FirmwareInfo,
     ImuSample,
@@ -54,6 +55,9 @@ class FakePicoUartLink:
 
     def set_power_handler(self, handler) -> None:
         self.power_handler = handler
+
+    def set_encoder_handler(self, handler) -> None:
+        self.encoder_handler = handler
 
     def set_info_handler(self, handler) -> None:
         self.info_handler = handler
@@ -243,6 +247,32 @@ class ZeroAgentTests(unittest.TestCase):
         self.assertEqual(report(102.0), {"status": "error"})
         snapshot(8)
         self.assertEqual(report(102.0), {"status": "unknown"})
+
+    def test_encoders_report_counts_staleness_and_reboot(self) -> None:
+        bus = Mock()
+        uart = FakePicoUartLink()
+        agent = self.make_agent(bus=bus, uart=uart)
+
+        def report(now: float) -> dict:
+            with patch("redbot_swarm.agent.time.monotonic", return_value=now):
+                agent._report_state()
+            return bus.report_state.call_args.args[0]["sensors"]["encoders"]
+
+        def snapshot(boot_id: int) -> None:
+            uart.snapshot_handler(BenchSnapshot(
+                boot_id, 1, 20, False, False, False, 0, 0, "timeout", None,
+            ))
+
+        self.assertEqual(report(99.0), {"status": "unknown"})
+        snapshot(7)
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
+            uart.encoder_handler(EncoderSample(5000, 1200, -3))
+        self.assertEqual(
+            report(100.5), {"status": "ok", "left_count": 1200, "right_count": -3}
+        )
+        self.assertEqual(report(101.5), {"status": "unknown"})
+        snapshot(8)
+        self.assertEqual(report(100.5), {"status": "unknown"})
 
     def test_health_reports_pico_task_heap_link_and_staleness(self) -> None:
         bus = Mock()

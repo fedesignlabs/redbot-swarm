@@ -27,6 +27,7 @@ from redbot_swarm.task_audio import TaskAnnouncer, TaskAnnouncementError
 from redbot_swarm.uart import (
     PICO_TASKS,
     BenchSnapshot,
+    EncoderSample,
     EnvironmentSample,
     FirmwareInfo,
     ImuSample,
@@ -47,6 +48,7 @@ RANGE_STATE_STALE_AFTER_SECONDS = 1.0
 IMU_STATE_STALE_AFTER_SECONDS = 12.0
 ENVIRONMENT_STATE_STALE_AFTER_SECONDS = 12.0
 POWER_STATE_STALE_AFTER_SECONDS = 1.0
+ENCODER_STATE_STALE_AFTER_SECONDS = 1.0
 HEALTH_STATE_STALE_AFTER_SECONDS = 3.0
 CAMERA_FRAME_STALE_AFTER_SECONDS = 5.0
 LINK_ERROR_WINDOW_SECONDS = 10.0
@@ -275,6 +277,7 @@ class ZeroAgent:
         uart_link.set_imu_handler(self._receive_imu)
         uart_link.set_environment_handler(self._receive_environment)
         uart_link.set_power_handler(self._receive_power)
+        uart_link.set_encoder_handler(self._receive_encoders)
         uart_link.set_info_handler(self._receive_info)
         uart_link.set_health_handler(self._receive_health)
         self._imu_received_at: float | None = None
@@ -283,6 +286,8 @@ class ZeroAgent:
         self._environment_sample: EnvironmentSample | None = None
         self._power_received_at: float | None = None
         self._power_sample: PowerSample | None = None
+        self._encoder_received_at: float | None = None
+        self._encoder_sample: EncoderSample | None = None
         self._firmware_info: FirmwareInfo | None = None
         self._pico_health: PicoHealth | None = None
         self._pico_health_received_at: float | None = None
@@ -334,6 +339,8 @@ class ZeroAgent:
                 self._environment_received_at = None
                 self._power_sample = None
                 self._power_received_at = None
+                self._encoder_sample = None
+                self._encoder_received_at = None
                 self._pico_health = None
                 self._pico_health_received_at = None
                 self._link_error_counters = None
@@ -393,6 +400,11 @@ class ZeroAgent:
         with self._sensor_lock:
             self._power_sample = sample
             self._power_received_at = time.monotonic()
+
+    def _receive_encoders(self, sample: EncoderSample) -> None:
+        with self._sensor_lock:
+            self._encoder_sample = sample
+            self._encoder_received_at = time.monotonic()
 
     def _receive_info(self, info: FirmwareInfo) -> None:
         with self._sensor_lock:
@@ -503,6 +515,8 @@ class ZeroAgent:
             environment_sample = self._environment_sample
             power_received_at = self._power_received_at
             power_sample = self._power_sample
+            encoder_received_at = self._encoder_received_at
+            encoder_sample = self._encoder_sample
             pico_health = self._pico_health
             pico_health_received_at = self._pico_health_received_at
             link_errors_at = self._link_errors_at
@@ -586,6 +600,18 @@ class ZeroAgent:
                 "voltage_v": power_sample.voltage_raw / 800.0,
                 "current_a": power_sample.current_raw / 800.0,
             }
+        if (
+            encoder_sample is None
+            or encoder_received_at is None
+            or now - encoder_received_at > ENCODER_STATE_STALE_AFTER_SECONDS
+        ):
+            encoder_sensor = {"status": "unknown"}
+        else:
+            encoder_sensor = {
+                "status": "ok",
+                "left_count": encoder_sample.left_count,
+                "right_count": encoder_sample.right_count,
+            }
         sensors = {
             "button": button_sensor,
             "bumpers": bumper_sensor,
@@ -596,6 +622,7 @@ class ZeroAgent:
             "imu": imu_sensor,
             "environment": environment_sensor,
             "power": power_sensor,
+            "encoders": encoder_sensor,
             "camera": self._camera_report(now),
         }
         report = {

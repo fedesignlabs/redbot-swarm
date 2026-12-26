@@ -153,8 +153,8 @@ See [MOTION_TASKS.md](docs/MOTION_TASKS.md) for its configuration, limits, and
 server API. The agent requires the binary Pico UART and reports button
 state/count, bumpers, and front range from the Pico's 50 Hz snapshots. It also
 reports health from the Pico's task telemetry and the Zero host, Pico
-firmware, and Pico board versions; measured motion remains unknown without
-encoders.
+firmware, and Pico board versions. It reports raw encoder counts, but measured
+motion remains unknown because counts are not yet converted to wheel speed.
 
 Configure the Zero W serial port before connecting it to the Pico:
 
@@ -245,7 +245,8 @@ shifter on the HC-SR04's 5 V ECHO output. Results are printed on UART0
 
 1. At boot, each LED lights in turn while its name is printed.
 2. Button and bumper changes are printed as they happen. Range, IMU,
-   SHT41, and INA260 readings, or specific errors, are printed once a second.
+   SHT41, and INA260 readings, or specific errors, and encoder counts are
+   printed once a second. Turn each wheel by hand to check its encoder.
 3. Raise the wheels, connect motor power, and press the GP14 button. After
    three seconds the left motor, right motor, then both run forward and
    reverse. Each run ramps from 20% to 100% duty in 10% steps, two seconds
@@ -282,9 +283,9 @@ disconnected or unpowered during initial bring-up**: motor outputs start low,
 but a valid wheel-target command drives them open-loop. They stop when no
 valid command arrives for 800 ms. It also provides the four LEDs, debounced button
 and bumpers, HC-SR04 readings, MPU-6050 samples, SHT41 readings, INA260
-supply voltage and current, and a once-per-second firmware version and
-FreeRTOS task-health report. Encoder drivers are not yet implemented, and
-sequence-drop counters are not yet reported. See the [controller README](firmware/pico2_controller/README.md)
+supply voltage and current, raw wheel encoder counts, and a once-per-second
+firmware version and FreeRTOS task-health report. Sequence-drop counters are
+not yet reported. See the [controller README](firmware/pico2_controller/README.md)
 for its software stack, tasks and motor stop behavior.
 
 Install the Pico SDK/toolchain as above, and obtain FreeRTOS-Kernel V11.2.0
@@ -296,6 +297,10 @@ $env:FREERTOS_KERNEL_PATH = "C:\path\to\FreeRTOS-Kernel"
 cmake -S firmware\pico2_controller -B firmware\build\pico2w-bench -G Ninja -DPICO_BOARD=pico2_w
 cmake --build firmware\build\pico2w-bench --parallel
 ```
+
+Both Pico images assemble a PIO program with `pioasm`. The Raspberry Pi Pico
+extension installs it; without the extension, the SDK builds it and needs a
+native C++ compiler.
 
 Use `-DPICO_BOARD=pico2` for a Pico 2. Each build embeds the output of
 `git describe --tags --always --dirty` (or `unknown` without Git) as the
