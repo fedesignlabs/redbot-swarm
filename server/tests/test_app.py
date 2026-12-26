@@ -94,6 +94,7 @@ class ServerApiTests(unittest.TestCase):
             websocket.send_text("refresh")
             self.assertEqual(websocket.receive_json()[0]["robot_id"], "robot-01")
 
+    # Verifies: SEC-002
     def test_websocket_rejects_wrong_token_and_cross_origin(self) -> None:
         client = self.make_client(self.database_path, auth_token="secret")
         with self.assertRaises(WebSocketDisconnect) as denied:
@@ -107,6 +108,7 @@ class ServerApiTests(unittest.TestCase):
             ):
                 self.fail("cross-origin connection was accepted")
 
+    # Verifies: COM-008
     def test_websocket_marks_robot_stale_without_another_state_report(self) -> None:
         client = self.make_client(
             Path(self.temp_dir.name) / "stale.sqlite3",
@@ -120,6 +122,7 @@ class ServerApiTests(unittest.TestCase):
             self.assertTrue(websocket.receive_json()[0]["online"])
             self.assertFalse(websocket.receive_json()[0]["online"])
 
+    # Verifies: SEC-002
     def test_api_requires_bearer_token_when_configured(self) -> None:
         client = self.make_client(
             Path(self.temp_dir.name) / "authenticated.sqlite3",
@@ -217,6 +220,7 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertIsNone(self.client.get("/api/directors").json()["active"])
 
+    # Verifies: SAF-009
     def test_task_catalog_and_forward_parameter_validation(self) -> None:
         catalog = self.client.get("/api/task-types").json()
         self.assertEqual([task["id"] for task in catalog], ["forward_until_obstacle"])
@@ -276,6 +280,7 @@ class ServerApiTests(unittest.TestCase):
             },
         )
 
+    # Verifies: COM-008
     def test_robot_state_is_stale_when_heartbeat_expires(self) -> None:
         client = self.make_client(
             Path(self.temp_dir.name) / "stale-now.sqlite3",
@@ -297,6 +302,7 @@ class ServerApiTests(unittest.TestCase):
         tasks = self.client.get("/api/robots/robot-01/tasks").json()
         self.assertEqual([task["task_id"] for task in tasks], [created.json()["task_id"]])
 
+    # Verifies: TASK-005
     def test_running_task_can_be_cancelled_and_cannot_be_resumed(self) -> None:
         task = self.client.post(
             "/api/robots/robot-01/tasks",

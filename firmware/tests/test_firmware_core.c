@@ -57,6 +57,7 @@ static void test_wheel_target_normalization(void) {
     assert(command == 42.0f);
 }
 
+// Verifies: SAF-006
 static void test_obstacle_guard_profile_and_hysteresis(void) {
     redbot_obstacle_guard_t guard;
     assert(redbot_obstacle_guard_init(&guard, 100U, 50U, 75U, 300U));
@@ -283,6 +284,7 @@ static void test_environment_packet(void) {
     assert(!redbot_bench_environment_packet(&sample, 0, NULL));
 }
 
+// Verifies: SAF-001
 static void test_watchdog_expiry_and_rollover(void) {
     redbot_watchdog_t watchdog;
     bool expired;
@@ -347,6 +349,7 @@ static const redbot_bench_health_t vector_health = {
     .task_age_ms = {1U, 10U, 95U, 4999U},
 };
 
+// Verifies: COM-002
 static void test_packet_protocol_shared_vectors(void) {
     FILE *vectors = fopen("protocol/uart_v1_test_vectors.tsv", "r");
     assert(vectors != NULL);
@@ -572,6 +575,7 @@ static void test_bench_wheel_target_validation(void) {
     ));
 }
 
+// Verifies: COM-001
 static void test_bench_receiver_recovers_after_invalid_frames(void) {
     const redbot_packet_t command = {
         .message_type = REDBOT_BENCH_CMD_LEDS,
@@ -626,6 +630,7 @@ static void test_bench_receiver_recovers_after_invalid_frames(void) {
     assert(!redbot_bench_receiver_discard(NULL));
 }
 
+// Verifies: COM-001
 static void test_packet_protocol_rejects_invalid_frames(void) {
     redbot_packet_t packet = {
         .message_type = 0x01U,

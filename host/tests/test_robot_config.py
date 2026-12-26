@@ -23,6 +23,7 @@ class RobotConfigTests(unittest.TestCase):
         self.assertEqual(config.capabilities, ("leds", "front_range"))
         self.assertIsNone(config.wheel_radius_m)
 
+    # Verifies: SAF-010
     def test_drive_capability_requires_front_range_and_wheel_radius(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "robot.toml"
@@ -144,6 +145,7 @@ class RobotConfigTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     load(capability, table)
 
+    # Verifies: SEC-003
     def test_rejects_unsafe_endpoints(self) -> None:
         for endpoint in (
             "tcp/0.0.0.0:7447", "tcp/192.168.1.2:7447",
