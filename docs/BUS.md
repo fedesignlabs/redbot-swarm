@@ -99,6 +99,9 @@ optionally, a `[camera]` table with `fps` (1–5), `width`/`height`
 (160–1920), and `quality` (10–95); see
 [Camera preview](#camera-preview).
 
+For stereo I2S microphones, add `"mic"`; see
+[Microphone levels](#microphone-levels).
+
 The protected `/etc/redbot-swarm/agent.env` contains the robot TOML, UART
 device, and optional buzzer configuration, but no server URL, agent token,
 UART mode, or telemetry flag:
@@ -404,6 +407,31 @@ snapshots/s still holds; stop the preview and confirm frames cease, the
 cached frame clears, and the sensor reports `disabled`. Block the camera
 (e.g. disconnect the CSI cable) and confirm the state reports `error` while
 LED/task behaviour is unchanged.
+
+## Microphone levels
+
+Robots with the `mic` capability report left and right sound levels in
+`sensors.microphones` in the 1 Hz state report. Wire and test the microphones
+first, following [WIRING.md](WIRING.md#dual-adafruit-6049-microphones-on-the-zero-i2s),
+then add `"mic"` to `capabilities` and restart the agent. Set `device` in an
+optional `[mic]` table if the ALSA card name differs from the default
+`plughw:CARD=sndrpigooglevoi`.
+
+| Field | Meaning |
+| --- | --- |
+| `status` | `ok`, `unknown` before the first reading, `stale` after 5 s without one, or `error` |
+| `left_dbfs`, `right_dbfs` | RMS level over about one second, where a full-scale sine is 0 dBFS; null when the channel has no signal |
+| `error` | Failure detail when `status` is `error` |
+
+Capture runs whenever the capability is configured, but audio is processed in
+memory and is never stored or sent off the robot. After a failure the agent
+retries every 30 seconds; `arecord` details appear in the agent's journal.
+Microphone failures do not affect robot health, tasks, or UART servicing.
+
+Acceptance on hardware: make a sound close to each microphone and confirm the
+matching dashboard level rises, then run the snapshot monitor and confirm
+49–51 snapshots/s still holds. See
+[ADR-0017](adr/0017-report-stereo-microphone-levels.md).
 
 ## Rollback
 

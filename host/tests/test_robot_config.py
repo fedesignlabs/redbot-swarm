@@ -2,7 +2,11 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from redbot_swarm.robot_config import RobotConfig, validate_bus_endpoint
+from redbot_swarm.robot_config import (
+    MIC_DEFAULT_DEVICE,
+    RobotConfig,
+    validate_bus_endpoint,
+)
 
 
 class RobotConfigTests(unittest.TestCase):
@@ -113,6 +117,32 @@ class RobotConfigTests(unittest.TestCase):
                 with self.subTest(camera_table=camera_table, capabilities=capabilities):
                     with self.assertRaises(ValueError):
                         RobotConfig.load(path)
+
+    def test_mic_capability_loads_and_validates_device(self) -> None:
+        def load(capability: str, table: str) -> RobotConfig:
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "robot.toml"
+                path.write_text(
+                    f'robot_id = "robot-01"\ncapabilities = ["{capability}"]\n'
+                    f'{table}[zenoh]\nendpoint = "tcp/127.0.0.1:7447"\n',
+                    encoding="utf-8",
+                )
+                return RobotConfig.load(path)
+
+        self.assertIsNone(load("leds", "").mic_device)
+        self.assertEqual(load("mic", "").mic_device, MIC_DEFAULT_DEVICE)
+        self.assertEqual(
+            load("mic", '[mic]\ndevice = "plughw:1"\n').mic_device, "plughw:1"
+        )
+        for capability, table in (
+            ("mic", '[mic]\ndevice = ""\n'),
+            ("mic", "[mic]\ndevice = 1\n"),
+            ("mic", "mic = 1\n"),
+            ("leds", '[mic]\ndevice = "plughw:1"\n'),
+        ):
+            with self.subTest(capability=capability, table=table):
+                with self.assertRaises(ValueError):
+                    load(capability, table)
 
     def test_rejects_unsafe_endpoints(self) -> None:
         for endpoint in (

@@ -696,6 +696,20 @@ class ZeroAgentTests(unittest.TestCase):
             camera_sensor(), {"status": "error", "error": "no camera found"}
         )
 
+    def test_microphone_levels_are_reported_only_when_configured(self) -> None:
+        levels = {"status": "ok", "left_dbfs": -40.0, "right_dbfs": None}
+        for microphones in (None, Mock(**{"report.return_value": levels})):
+            bus = Mock()
+            agent = ZeroAgent(
+                self.robot_id, AgentStateStore(self.state_path, self.robot_id),
+                1.0, FakePicoUartLink(), bus, microphones=microphones,
+            )
+            agent._report_state()
+            sensors = bus.report_state.call_args.args[0]["sensors"]
+            self.assertEqual(
+                sensors.get("microphones"), levels if microphones else None
+            )
+
     def test_camera_command_applies_on_network_step_not_uart_loop(self) -> None:
         bus = Mock()
         bus.take_led_levels.return_value = None

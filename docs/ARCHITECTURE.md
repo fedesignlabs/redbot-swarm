@@ -37,7 +37,9 @@ flowchart TB
             agentdb[("Local SQLite<br/>accepted task")]
             buzzer["Active buzzer<br/>BCM GPIO17"]
             camera["Camera Module v2.1<br/>CSI, opt-in preview"]
+            mics["Two I2S microphones<br/>levels only"]
             supervisor -->|"starts / restarts"| zero_agent
+            mics -->|"capture thread (capability-gated)"| zero_agent
             zero_agent -->|"persist task"| agentdb
             zero_agent -->|"Pico button state"| buzzer
             zero_agent -->|"capture thread (capability-gated)"| camera
@@ -234,6 +236,10 @@ command after an agent restart, and camera failures degrade `sensors.camera`
 in state reports without affecting UART servicing. The camera is not a safety
 input and never feeds motion control. See
 [ADR-0015](adr/0015-add-on-demand-camera-preview.md).
+
+Robots with the `mic` capability measure stereo sound levels on a dedicated
+thread and report them as `sensors.microphones`; audio does not leave the
+robot. See [BUS.md](BUS.md#microphone-levels).
 
 The current inter-board link is 3.3 V binary UART: the Zero uses
 `/dev/serial0`, and the Pico uses UART1 on GP8 (TX) and GP9 (RX), at 460800

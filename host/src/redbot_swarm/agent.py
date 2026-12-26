@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from redbot_swarm.buzzer import BuzzerError, GpioBuzzer
 from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
 from redbot_swarm.camera import CameraStream, Picamera2Backend
+from redbot_swarm.microphones import MicrophoneMonitor
 from redbot_swarm.motion.forward_task import (
     FORWARD_TASK_TYPE,
     ForwardTaskParameters,
@@ -244,6 +245,7 @@ class ZeroAgent:
         robot_config: RobotConfig | None = None,
         task_announcer: TaskAnnouncer | None = None,
         camera_stream: CameraStream | None = None,
+        microphones: MicrophoneMonitor | None = None,
     ) -> None:
         if not math.isfinite(interval_seconds) or interval_seconds <= 0.0:
             raise AgentStateError("report interval must be finite and positive")
@@ -256,6 +258,7 @@ class ZeroAgent:
         self.bus = bus
         self.robot_config = robot_config
         self.camera_stream = camera_stream
+        self.microphones = microphones
         self._camera_status = "unknown"
         self._camera_error: str | None = None
         self._camera_last_frame_at: float | None = None
@@ -570,6 +573,8 @@ class ZeroAgent:
             "environment": environment_sensor,
             "camera": self._camera_report(now),
         }
+        if self.microphones is not None:
+            sensors["microphones"] = self.microphones.report(now)
         report = {
             "mode": (
                 "task_running"
@@ -1112,6 +1117,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 camera_stream = CameraStream(
                     Picamera2Backend, _publish_frame, _camera_status
                 )
+            microphones = None
+            if robot_config.mic_device is not None:
+                microphones = MicrophoneMonitor(robot_config.mic_device)
+                microphones.start()
+                stack.callback(microphones.stop)
             with buzzer_context as buzzer:
                 agent = ZeroAgent(
                     robot_config.robot_id,
@@ -1123,6 +1133,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     robot_config=robot_config,
                     task_announcer=task_announcer,
                     camera_stream=camera_stream,
+                    microphones=microphones,
                 )
                 try:
                     agent.run()

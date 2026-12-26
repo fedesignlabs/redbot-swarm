@@ -27,6 +27,8 @@ CAMERA_DEFAULT_FPS = 2
 CAMERA_DEFAULT_WIDTH = 640
 CAMERA_DEFAULT_HEIGHT = 480
 CAMERA_DEFAULT_QUALITY = 75
+# ALSA card name created by the googlevoicehat-soundcard overlay.
+MIC_DEFAULT_DEVICE = "plughw:CARD=sndrpigooglevoi"
 
 
 def _camera_integer(data: dict, name: str, default: int) -> int:
@@ -102,6 +104,7 @@ class RobotConfig:
     endpoint: str
     wheel_radius_m: float | None = None
     camera: CameraConfig | None = None
+    mic_device: str | None = None
 
     @classmethod
     def load(cls, path: Path) -> "RobotConfig":
@@ -137,10 +140,21 @@ class RobotConfig:
             camera = CameraConfig.from_table(data.get("camera"))
         elif "camera" in data:
             raise ValueError("camera configuration requires the camera capability")
+        mic_device = None
+        if "mic" in capabilities:
+            mic = data.get("mic", {})
+            if not isinstance(mic, dict):
+                raise ValueError("mic configuration must be a table")
+            mic_device = mic.get("device", MIC_DEFAULT_DEVICE)
+            if not isinstance(mic_device, str) or not mic_device.strip():
+                raise ValueError("mic.device must be a non-empty ALSA device name")
+        elif "mic" in data:
+            raise ValueError("mic configuration requires the mic capability")
         return cls(
             robot_id,
             capabilities,
             validate_bus_endpoint(bus["endpoint"]),
             wheel_radius_m,
             camera,
+            mic_device,
         )
