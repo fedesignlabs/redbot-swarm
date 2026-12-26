@@ -46,18 +46,18 @@ when changing a requirement or its tests.
 
 | ID | Requirement | Status | Verification |
 | --- | --- | --- | --- |
-| SAF-001 | The Pico stops both motors when no valid wheel command arrives for 800 ms. | Implemented | Test; Gap: the 800 ms setting and motor outputs in the Pico application are untested |
-| SAF-002 | The forward task sends zero wheel targets and fails when the front bumper is pressed. | Implemented | Test; Gap: not checked with a physical bumper and motors |
+| SAF-001 | The Pico stops both motors when no valid wheel command arrives for 800 ms. | Implemented | Test; Bench: [motor stop test](../firmware/pico2_controller/README.md#motor-stop-bench-test) |
+| SAF-002 | The forward task sends zero wheel targets and fails when the front bumper is pressed. | Implemented | Test; Bench: [motor stop test](../firmware/pico2_controller/README.md#motor-stop-bench-test) |
 | SAF-003 | The forward task sends zero wheel targets and fails when front range data is invalid or older than 300 ms. | Implemented | Test |
 | SAF-004 | The forward task sends zero wheel targets and completes at its maximum duration. | Implemented | Test |
 | SAF-005 | The forward task sends zero wheel targets and completes when front range is 50 mm or less. | Implemented | Test; Gap: physical stopping distance is not measured |
-| SAF-006 | The Pico tapers forward speed from 100 mm to zero at 50 mm, resumes at 75 mm, and blocks forward motion when range is invalid or older than 300 ms. | Implemented | Test; Gap: the guard's connection to the motor outputs is untested |
+| SAF-006 | The Pico tapers forward speed from 100 mm to zero at 50 mm, resumes at 75 mm, and blocks forward motion when range is invalid or older than 300 ms. | Implemented | Test; Bench: [motor stop test](../firmware/pico2_controller/README.md#motor-stop-bench-test) |
 | SAF-007 | When the Zero observes that its forward task was cancelled, it sends zero wheel targets. | Implemented | Test |
 | SAF-008 | After an agent restart, a task that was running is failed and zero wheel targets are sent. | Implemented | Test |
 | SAF-009 | Forward task speed is limited to 0.25 m/s and duration to 60 s; requests outside the limits are rejected. | Implemented | Test |
 | SAF-010 | Motion requires the `drive_open_loop` and `front_range` capabilities and a valid wheel radius. | Implemented | Test |
-| SAF-011 | Motor outputs stay off after boot until a valid open-loop wheel command arrives. | Implemented | Gap: no automated test or bench procedure |
-| SAF-012 | If the Pico's `uart` task stalls for 500 ms, the Pico resets and keeps the motors off until it is reset again. | Implemented | Gap: no automated test or bench procedure |
+| SAF-011 | Motor outputs stay off after boot until a valid open-loop wheel command arrives. | Implemented | Bench: [motor stop test](../firmware/pico2_controller/README.md#motor-stop-bench-test) |
+| SAF-012 | If the Pico's `uart` task stalls for 500 ms, the Pico resets and keeps the motors off until it is reset again. | Implemented | Bench: [motor stop test](../firmware/pico2_controller/README.md#motor-stop-bench-test) |
 
 ## Tasks
 

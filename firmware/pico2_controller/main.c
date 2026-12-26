@@ -516,6 +516,14 @@ static void uart_task(void *argument) {
     for (;;) {
         watchdog_update();
         check_in(REDBOT_BENCH_TASK_UART);
+#ifdef REDBOT_STALL_TEST
+        taskENTER_CRITICAL();
+        const bool stall = sensors.button;
+        taskEXIT_CRITICAL();
+        while (stall) {
+            tight_loop_contents();
+        }
+#endif
         imu_report_t imu_report;
         if (xQueueReceive(imu_report_queue, &imu_report, 0) == pdTRUE) {
             redbot_packet_t packet;
@@ -997,6 +1005,9 @@ int main(void) {
     uart_init(uart0, 115200);
     uart_puts(uart0, "RedBot static FreeRTOS controller " REDBOT_FIRMWARE_VERSION
                      "; motor outputs default disabled\r\n");
+#ifdef REDBOT_STALL_TEST
+    uart_puts(uart0, "STALL TEST BUILD: a button press stalls the uart task\r\n");
+#endif
     if (watchdog_enable_caused_reboot()) {
         // Clear the SDK's marker so the next manual reset boots normally.
         watchdog_hw->scratch[4] = 0;
