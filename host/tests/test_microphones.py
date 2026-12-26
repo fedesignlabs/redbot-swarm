@@ -34,6 +34,7 @@ def wait_for_status(monitor: MicrophoneMonitor, status: str) -> dict:
 
 
 class ChannelLevelTests(unittest.TestCase):
+    # Verifies: AUD-001
     def test_keeps_left_and_right_separate(self) -> None:
         left, right = channel_levels(stereo_chunk(1.0, 0.1))
         self.assertAlmostEqual(left, 0.0, delta=0.1)
@@ -50,6 +51,7 @@ class ChannelLevelTests(unittest.TestCase):
 
 
 class MicrophoneMonitorTests(unittest.TestCase):
+    # Verifies: AUD-001, AUD-002
     def test_reports_levels_then_stale(self) -> None:
         released = threading.Event()
         audio = stereo_chunk(0.1, 0.01)
@@ -91,6 +93,7 @@ class MicrophoneMonitorTests(unittest.TestCase):
         self.assertEqual(command[command.index("-D") + 1], "plughw:1")
         self.assertFalse(monitor._thread.is_alive())
 
+    # Verifies: AUD-002
     def test_reports_missing_and_failed_arecord(self) -> None:
         failed = Mock(stdout=io.BytesIO(b""))
         failed.wait.return_value = 1

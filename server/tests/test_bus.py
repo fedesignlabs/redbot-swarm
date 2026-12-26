@@ -100,6 +100,7 @@ class BusContractTests(unittest.TestCase):
             with self.subTest(info=info), self.assertRaises(ValueError):
                 software_versions(info)
 
+    # Verifies: COM-003
     def test_rejects_wrong_version_malformed_and_oversized_messages(self) -> None:
         message = RobotState(schema_version=2, robot_id="robot-01", mode="idle")
         for payload, error in (
@@ -202,6 +203,7 @@ class ZenohIntegrationTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail("Zenoh condition did not converge before timeout")
 
+    # Verifies: AUD-004, AUD-005
     def test_audio_lease_and_frames_cross_the_bus(self) -> None:
         leases, talked, heard = [], [], []
         self.agent.open_audio(leases.append, talked.append)
@@ -379,6 +381,7 @@ class ZenohIntegrationTests(unittest.TestCase):
         self.assertEqual(message.button_count, 8)
         self.assertEqual(self.store.list_robots(5), [])
 
+    # Verifies: COM-005
     def test_state_capabilities_and_led_targets_survive_restart(self) -> None:
         self.eventually(
             lambda: self.agent.report_state(self.report),
@@ -443,6 +446,7 @@ class ZenohIntegrationTests(unittest.TestCase):
         self.eventually(lambda: None, lambda: self.store.get_led_levels("robot-01") == dark)
         self.eventually(poll, lambda: LedLevels(**dark) in received)
 
+    # Verifies: COM-005
     def test_router_restart_recovers_state_publication(self) -> None:
         self.eventually(
             lambda: self.agent.report_state(self.report),
@@ -605,6 +609,7 @@ class ZenohIntegrationTests(unittest.TestCase):
         self.assertEqual(completed["message"], "accepted by agent")
         self.assertIsNone(self.store.list_robots(5)[0]["active_task_id"])
 
+    # Verifies: SAF-007
     def test_running_status_heartbeat_observes_server_cancellation(self) -> None:
         self.assertIsNone(self.poll_task_when_server_answers())
         created = self.store.create_task("robot-01", "forward_until_obstacle", {})
@@ -662,6 +667,7 @@ class ZenohIntegrationTests(unittest.TestCase):
             with self.assertRaisesRegex(BusRejectedError, "retrieve the queued task"):
                 self.agent.next_task()
 
+    # Verifies: TASK-004
     def test_zero_agent_fails_unsupported_task_over_the_bus(self) -> None:
         created = self.store.create_task("robot-01", "patrol", {"zone": "north"})
         agent_store = AgentStateStore(Path(self.temp.name) / "agent.sqlite3", "robot-01")
@@ -685,6 +691,7 @@ class ZenohIntegrationTests(unittest.TestCase):
         )
         self.assertFalse(zero_agent.needs_acknowledgement)
 
+    # Verifies: COM-003
     def test_state_decoder_preserves_absent_task_and_rejects_wrong_identity(self) -> None:
         message = RobotState(schema_version=SCHEMA_VERSION, robot_id="robot-01", mode="idle")
         self.assertIsNone(state_report(message)["active_task_id"])

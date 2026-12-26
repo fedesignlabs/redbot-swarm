@@ -35,7 +35,7 @@ and preserve the existing assignments in [WIRING.md](WIRING.md).
 | Front/rear bumper switches | Pico: GP1/pin 2 and GP15/pin 20 | Prototype firmware reports both as debounced, active-high inputs; wiring and switch topology remain to be verified. |
 | 2D lidar | Zero 2 W USB OTG | Choose a USB model; a powered OTG hub may be required. Avoid competing for the UART used by the Pico. |
 | Camera | Zero CSI connector | Camera Module v2.1 selected and connected to the interim Zero W (15-pin CSI cable). Operator-requested JPEG preview implemented (ADR-0015); detection not yet implemented. |
-| Two Adafruit 6049 (ICS-43434) I2S microphones | Zero I2S: `BCLK`=BCM GPIO18, `LRCL`=BCM GPIO19, `DOUT`=BCM GPIO20 | Stereo level reporting implemented (ADR-0017); capture still needs hardware verification. See [WIRING.md](WIRING.md#dual-adafruit-6049-microphones-on-the-zero-i2s). |
+| Two Adafruit 6049 (ICS-43434) I2S microphones | Zero I2S: `BCLK`=BCM GPIO18, `LRCL`=BCM GPIO19, `DOUT`=BCM GPIO20 | Stereo level reporting implemented (ADR-0018); capture still needs hardware verification. See [WIRING.md](WIRING.md#dual-adafruit-6049-microphones-on-the-zero-i2s). |
 
 The HC-SR04 remains on Pico GP20/pin 26 (TRIG) and GP21/pin 27 (ECHO through
 a divider) in the current prototype. Decide whether it is sufficient for the

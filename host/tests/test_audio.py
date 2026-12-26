@@ -47,6 +47,7 @@ class SpeechDownmixerTests(unittest.TestCase):
 
 
 class AudioSessionTests(unittest.TestCase):
+    # Verifies: AUD-003, AUD-004
     def test_streams_only_while_lease_is_live(self) -> None:
         published: list[bytes] = []
         session = AudioSession(published.append, None)
@@ -68,6 +69,7 @@ class AudioSessionTests(unittest.TestCase):
             session.handle_capture(chunk)
             self.assertEqual(len(published), 1)
 
+    # Verifies: AUD-006
     def test_chimes_once_mutes_during_playback_and_ignores_talk_when_off(self) -> None:
         speaker = Mock(active=False)
         publish = Mock()

@@ -1,4 +1,4 @@
-# ADR-0018: Add push-to-talk live audio
+# ADR-0019: Add push-to-talk live audio
 
 - Status: Proposed
 - Date: 2026-12-25
@@ -6,7 +6,7 @@
 ## Context
 
 Operators want to hear and speak to people near a robot from the dashboard.
-ADR-0017 deliberately kept microphone audio on the robot until its access
+ADR-0018 deliberately kept microphone audio on the robot until its access
 controls were designed. The microphones sit close to the robot's own speaker,
 the interim Zero W has one slow core, and browsers allow microphone access only
 on localhost or over HTTPS.
@@ -26,7 +26,7 @@ on localhost or over HTTPS.
 - Offer HTTPS in the server through certificate options. Keep the bearer token,
   because HTTPS does not identify the client.
 
-ADR-0017 still applies when no session is live.
+ADR-0018 still applies when no session is live.
 
 ## Alternatives considered
 

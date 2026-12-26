@@ -244,7 +244,7 @@ thread and report them as `sensors.microphones`. Audio leaves the robot only
 while a dashboard operator holds a live session, which can also play the
 operator's voice on robots with `speaker_i2s`. See
 [BUS.md](BUS.md#live-audio) and
-[ADR-0018](adr/0018-add-push-to-talk-live-audio.md).
+[ADR-0019](adr/0019-add-push-to-talk-live-audio.md).
 
 The current inter-board link is 3.3 V binary UART: the Zero uses
 `/dev/serial0`, and the Pico uses UART1 on GP8 (TX) and GP9 (RX), at 460800

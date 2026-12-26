@@ -147,6 +147,7 @@ class SupervisedTunnelTests(unittest.TestCase):
             self.sshd.terminate()
             self.sshd.wait(timeout=10)
 
+    # Verifies: COM-007
     def test_boot_retry_host_verification_and_connection_recovery(self):
         subprocess.run(["systemctl", "start", self.unit], check=True)
         self.wait_for(lambda: self.restarts() >= 1)

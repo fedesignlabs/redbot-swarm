@@ -35,8 +35,9 @@ historical record of why that design was chosen.
 - [ADR-0014: Carry Zero task traffic over Zenoh and drop its HTTP token](0014-carry-zero-tasks-over-zenoh.md)
 - [ADR-0015: Add an operator-requested camera preview on the Zero](0015-add-on-demand-camera-preview.md)
 - [ADR-0016: Use binary packets as the only Zero-to-Pico UART protocol](0016-use-binary-packets-as-only-uart-protocol.md)
-- [ADR-0017: Report stereo microphone levels from the Zero](0017-report-stereo-microphone-levels.md)
-- [ADR-0018: Add push-to-talk live audio](0018-add-push-to-talk-live-audio.md)
+- [ADR-0017: Track requirements in the repository with test tags](0017-track-requirements-with-test-tags.md)
+- [ADR-0018: Report stereo microphone levels from the Zero](0018-report-stereo-microphone-levels.md)
+- [ADR-0019: Add push-to-talk live audio](0019-add-push-to-talk-live-audio.md)
 
 ## Template
 

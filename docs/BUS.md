@@ -432,7 +432,7 @@ Microphone failures do not affect robot health, tasks, or UART servicing.
 Acceptance on hardware: make a sound close to each microphone and confirm the
 matching dashboard level rises, then run the snapshot monitor and confirm
 49–51 snapshots/s still holds. See
-[ADR-0017](adr/0017-report-stereo-microphone-levels.md).
+[ADR-0018](adr/0018-report-stereo-microphone-levels.md).
 
 ## Live audio
 
@@ -479,7 +479,7 @@ works either way. Choose one:
 Acceptance on hardware: confirm the chime, both directions, and that the robot
 stops streaming within three seconds of closing the browser. Run the snapshot
 monitor during a session and confirm 49–51 snapshots/s still holds. See
-[ADR-0018](adr/0018-add-push-to-talk-live-audio.md).
+[ADR-0019](adr/0019-add-push-to-talk-live-audio.md).
 
 ## Rollback
 
