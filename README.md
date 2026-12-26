@@ -114,7 +114,8 @@ The simulator and Zero use Zenoh for robot state, task, and LED traffic.
 `REDBOT_ZENOH_ENDPOINT` defaults to `tcp/127.0.0.1:7447`; keep the router
 loopback-only. Set `REDBOT_SERVER_TOKEN` when binding the HTTP server beyond
 localhost; this token protects dashboard/admin access only and is never placed
-on the robot.
+on the robot. For HTTPS and live audio from another computer, see
+[BUS.md](docs/BUS.md#live-audio).
 
 For Zero deployment, SSH key provisioning, and the boot-supervised tunnel,
 follow the required [Zenoh deployment guide](docs/BUS.md). Do not expose the

@@ -36,6 +36,7 @@ historical record of why that design was chosen.
 - [ADR-0015: Add an operator-requested camera preview on the Zero](0015-add-on-demand-camera-preview.md)
 - [ADR-0016: Use binary packets as the only Zero-to-Pico UART protocol](0016-use-binary-packets-as-only-uart-protocol.md)
 - [ADR-0017: Report stereo microphone levels from the Zero](0017-report-stereo-microphone-levels.md)
+- [ADR-0018: Add push-to-talk live audio](0018-add-push-to-talk-live-audio.md)
 
 ## Template
 

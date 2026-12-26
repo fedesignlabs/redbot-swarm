@@ -1,7 +1,9 @@
 import os
+import tempfile
 import unittest
 from contextlib import redirect_stderr
 from io import StringIO
+from pathlib import Path
 from unittest.mock import patch
 
 from redbot_swarm_server.cli import _is_loopback_host, main
@@ -50,6 +52,26 @@ class ServerCliTests(unittest.TestCase):
             host="0.0.0.0",
             port=8123,
         )
+
+    def test_https_requires_both_existing_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            cert, key = Path(directory) / "cert.pem", Path(directory) / "key.pem"
+            cert.touch()
+            key.touch()
+            with patch.dict(os.environ, {}, clear=True), patch("uvicorn.run") as run:
+                self.assertEqual(main([
+                    "--ssl-certfile", str(cert), "--ssl-keyfile", str(key),
+                ]), 0)
+                self.assertEqual(run.call_args.kwargs["ssl_certfile"], str(cert))
+                self.assertEqual(run.call_args.kwargs["ssl_keyfile"], str(key))
+                for arguments in (
+                    ["--ssl-certfile", str(cert)],
+                    ["--ssl-certfile", str(cert), "--ssl-keyfile", "missing.pem"],
+                ):
+                    with self.subTest(arguments=arguments), redirect_stderr(
+                        StringIO()
+                    ), self.assertRaises(SystemExit):
+                        main(arguments)
 
     def test_director_robot_is_passed_to_server_and_validated(self) -> None:
         with patch.dict(os.environ, {}, clear=True), patch("uvicorn.run"):

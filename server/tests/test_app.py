@@ -1,5 +1,6 @@
 import sqlite3
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from importlib.metadata import version
@@ -10,6 +11,7 @@ import zenoh
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from redbot_swarm.audio import AUDIO_FRAME_BYTES
 from redbot_swarm_server.app import create_app
 from redbot_swarm_server.store import (
     InvalidTaskTransitionError,
@@ -474,6 +476,58 @@ class ServerApiTests(unittest.TestCase):
             self.client.get("/api/robots/robot-01/camera.jpg").status_code,
             404,
         )
+
+    def audio_client(self, capabilities: list[str]) -> TestClient:
+        client = self.make_client(self.database_path, auth_token="secret")
+        self.report_state(client)
+        client.app.state.store.set_robot_info("robot-01", capabilities, {})
+        return client
+
+    def test_audio_relays_both_directions_and_closes_the_channel(self) -> None:
+        client = self.audio_client(["mic", "speaker_i2s"])
+        frame = b"\x01\x02" * (AUDIO_FRAME_BYTES // 2)
+        talked = threading.Event()
+        channel = Mock()
+        channel.talk.side_effect = lambda _: talked.set()
+
+        def open_audio(robot_id, receive):
+            receive(frame)
+            return channel
+
+        client.app.state.bus.open_audio.side_effect = open_audio
+        with client.websocket_connect("/api/robots/robot-01/audio") as websocket:
+            websocket.send_json({"token": "secret"})
+            self.assertEqual(
+                websocket.receive_json(), {"type": "ready", "talk": True}
+            )
+            self.assertEqual(websocket.receive_bytes(), frame)
+            websocket.send_text("ping")
+            websocket.send_bytes(frame)
+            self.assertTrue(talked.wait(5.0))
+            websocket.send_bytes(b"short")
+            with self.assertRaises(WebSocketDisconnect):
+                websocket.receive_bytes()
+        channel.renew.assert_called()
+        channel.talk.assert_called_once_with(frame)
+        channel.close.assert_called_once()
+
+    def test_audio_rejects_bad_token_missing_mic_and_second_operator(self) -> None:
+        for token, capabilities, reason in (
+            ("wrong", ["mic"], "token"),
+            ("secret", ["leds"], "mic capability"),
+            ("secret", ["mic"], "another operator"),
+        ):
+            with self.subTest(reason=reason):
+                client = self.audio_client(capabilities)
+                client.app.state.bus.open_audio.return_value = None
+                with self.assertRaises(WebSocketDisconnect) as denied:
+                    with client.websocket_connect(
+                        "/api/robots/robot-01/audio"
+                    ) as websocket:
+                        websocket.send_json({"token": token})
+                        websocket.receive_json()
+                self.assertEqual(denied.exception.code, 1008)
+                self.assertIn(reason, denied.exception.reason)
 
     def test_invalid_robot_id_and_blank_task_type_are_rejected(self) -> None:
         self.assertEqual(

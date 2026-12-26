@@ -1,5 +1,6 @@
 import shutil
 import subprocess
+import threading
 
 
 class TaskAnnouncementError(Exception):
@@ -7,7 +8,8 @@ class TaskAnnouncementError(Exception):
 
 
 class TaskAnnouncer:
-    def __init__(self) -> None:
+    def __init__(self, speaker_lock: threading.Lock | None = None) -> None:
+        self._speaker_lock = speaker_lock or threading.Lock()
         executable = shutil.which("espeak-ng")
         if executable is None:
             raise TaskAnnouncementError(
@@ -19,6 +21,8 @@ class TaskAnnouncer:
     def announce_started(self, task_type: str) -> None:
         task_name = task_type.replace("_", " ")
         message = f"Starting task: {task_name}"
+        if not self._speaker_lock.acquire(blocking=False):
+            raise TaskAnnouncementError("speaker is in use by live audio")
         try:
             subprocess.run(
                 [self._executable, message],
@@ -34,3 +38,5 @@ class TaskAnnouncer:
             raise TaskAnnouncementError(
                 f"could not announce task {task_type!r}{suffix}"
             ) from exc
+        finally:
+            self._speaker_lock.release()

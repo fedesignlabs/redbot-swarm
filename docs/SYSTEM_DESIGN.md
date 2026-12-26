@@ -431,8 +431,8 @@ isolating experimental C/C++ code and kids' scripts from hardware ownership:
      decodes short commands locally or streams short Opus/PCM utterances to the
      Fleet Server.
      *Implementation status:* the Python agent reports stereo I2S microphone
-     levels per ADR-0017; voice detection and audio streaming remain future
-     work.
+     levels per ADR-0017 and carries push-to-talk live audio per ADR-0018;
+     voice detection remains future work.
 4. **`redbot-sandbox` (isolated kids' Python runner):**
    - Spawned as an unprivileged OS subprocess when a script is started; stopped
      cleanly (`SIGTERM` → timeout → `SIGKILL`) on user cancel, task switch, or

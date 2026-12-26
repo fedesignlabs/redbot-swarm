@@ -187,6 +187,12 @@
         <p id="environment-reading" role="status">Unknown</p>
         <p class="section-label">Microphones</p>
         <p id="microphone-reading">Not configured</p>
+        <p class="section-label">Live audio</p>
+        <div class="camera-controls">
+          <button id="audio-listen" type="button" aria-pressed="false">Listen</button>
+          <button id="audio-talk" type="button" aria-pressed="false" disabled>Hold to talk</button>
+        </div>
+        <p id="audio-message" class="muted" aria-live="polite">Off. Nothing is recorded.</p>
         <p class="section-label">Health</p>
         <p id="health-status" role="status">Unknown</p>
         <ul id="health-reasons"></ul>
@@ -320,6 +326,39 @@
       let cameraFrameTimer = null;
       let cameraStatusTimer = null;
       let cameraBusy = false;
+      const audioListen = document.getElementById("audio-listen");
+      const audioTalk = document.getElementById("audio-talk");
+      const audioMessage = document.getElementById("audio-message");
+      const audioRate = 16000;
+      const audioFrameSamples = 640;
+      let audioSession = null;
+      const talkWorklet = `
+        registerProcessor("talk-encoder", class extends AudioWorkletProcessor {
+          constructor({processorOptions}) {
+            super();
+            this.step = processorOptions.rate / sampleRate;
+            this.size = processorOptions.frameSamples;
+            this.frame = new Int16Array(this.size);
+            this.length = this.phase = this.sum = this.count = 0;
+          }
+          process([[samples]]) {
+            for (const sample of samples || []) {
+              this.sum += sample;
+              this.count += 1;
+              this.phase += this.step;
+              if (this.phase < 1) continue;
+              this.phase -= 1;
+              const value = Math.max(-1, Math.min(1, this.sum / this.count));
+              this.sum = this.count = 0;
+              this.frame[this.length++] = value * 32767;
+              if (this.length < this.size) continue;
+              this.port.postMessage(this.frame.buffer, [this.frame.buffer]);
+              this.frame = new Int16Array(this.size);
+              this.length = 0;
+            }
+            return true;
+          }
+        });`;
       const imuAxes = {};
       for (const [kind, limit] of [["accel", 2], ["gyro", 250]]) {
         imuAxes[kind] = {};
@@ -737,7 +776,140 @@
         if (microphones.status === "error") return "Microphones unavailable";
         if (microphones.status !== "ok") return "Unknown or stale";
         const level = value => Number.isFinite(value) ? `${value.toFixed(1)} dBFS` : "No signal";
-        return `Left: ${level(microphones.left_dbfs)} · Right: ${level(microphones.right_dbfs)}`;
+        const live = microphones.streaming ? " · Live audio on" : "";
+        return `Left: ${level(microphones.left_dbfs)} · Right: ${level(microphones.right_dbfs)}${live}`;
+      }
+
+      function stopAudio(text = "Off. Nothing is recorded.") {
+        const session = audioSession;
+        if (!session) return;
+        audioSession = null;
+        session.talking = false;
+        window.clearInterval(session.heartbeat);
+        session.socket.close();
+        session.output.close();
+        session.input?.close();
+        session.stream?.getTracks().forEach(track => track.stop());
+        audioListen.textContent = "Listen";
+        audioListen.setAttribute("aria-pressed", "false");
+        audioTalk.disabled = true;
+        audioTalk.setAttribute("aria-pressed", "false");
+        audioMessage.textContent = text;
+      }
+
+      function playAudioFrame(session, data) {
+        if (session.talking) return;
+        const samples = new Int16Array(data);
+        const {output} = session;
+        if (session.nextTime < output.currentTime) session.nextTime = output.currentTime + 0.12;
+        if (session.nextTime > output.currentTime + 0.5) return;
+        const buffer = output.createBuffer(1, samples.length, audioRate);
+        const channel = buffer.getChannelData(0);
+        for (let i = 0; i < samples.length; i += 1) channel[i] = samples[i] / 32768;
+        const source = output.createBufferSource();
+        source.buffer = buffer;
+        source.connect(output.destination);
+        source.start(session.nextTime);
+        session.nextTime += buffer.duration;
+      }
+
+      function startAudio() {
+        const robotId = selectedRobotId;
+        if (!robotId) return;
+        const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+        const socket = new WebSocket(
+          `${scheme}//${location.host}/api/robots/${encodeURIComponent(robotId)}/audio`);
+        socket.binaryType = "arraybuffer";
+        const session = {
+          robotId, socket, output: new AudioContext({sampleRate: audioRate}),
+          nextTime: 0, talking: false, canTalk: false, heard: false,
+        };
+        audioSession = session;
+        session.output.resume();
+        audioListen.textContent = "Stop";
+        audioListen.setAttribute("aria-pressed", "true");
+        audioMessage.textContent = "Connecting…";
+        socket.onopen = () => {
+          socket.send(JSON.stringify({token: apiTokenInput.value.trim()}));
+          session.heartbeat = window.setInterval(() => {
+            if (socket.readyState === WebSocket.OPEN) socket.send("ping");
+          }, 1000);
+        };
+        socket.onmessage = event => {
+          if (audioSession !== session) return;
+          if (typeof event.data === "string") {
+            session.canTalk = JSON.parse(event.data).talk;
+            audioTalk.disabled = !session.canTalk || !window.isSecureContext;
+            audioMessage.textContent = "Connected; waiting for audio…";
+            return;
+          }
+          if (!session.heard) {
+            session.heard = true;
+            audioMessage.textContent = `Listening to ${robotId}.` + (!session.canTalk
+              ? " This robot has no speaker configured."
+              : !window.isSecureContext ? " Talk needs HTTPS or localhost." : "");
+          }
+          playAudioFrame(session, event.data);
+        };
+        socket.onclose = event => {
+          if (audioSession === session) {
+            stopAudio(event.reason ? `Audio stopped: ${event.reason}` : "Audio disconnected.");
+          }
+        };
+      }
+
+      async function openTalkInput(session) {
+        session.stream = await navigator.mediaDevices.getUserMedia({
+          audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true},
+        });
+        session.input = new AudioContext();
+        const url = URL.createObjectURL(new Blob([talkWorklet], {type: "text/javascript"}));
+        try {
+          await session.input.audioWorklet.addModule(url);
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+        const encoder = new AudioWorkletNode(session.input, "talk-encoder", {
+          numberOfOutputs: 0,
+          processorOptions: {rate: audioRate, frameSamples: audioFrameSamples},
+        });
+        encoder.port.onmessage = event => {
+          if (session.talking && session.socket.readyState === WebSocket.OPEN) {
+            session.socket.send(event.data);
+          }
+        };
+        session.input.createMediaStreamSource(session.stream).connect(encoder);
+      }
+
+      async function beginTalk() {
+        const session = audioSession;
+        if (!session || session.talking || audioTalk.disabled) return;
+        session.talking = true;
+        audioTalk.setAttribute("aria-pressed", "true");
+        try {
+          session.inputReady ??= openTalkInput(session);
+          await session.inputReady;
+        } catch (error) {
+          session.inputReady = null;
+          session.stream?.getTracks().forEach(track => track.stop());
+          endTalk();
+          if (audioSession === session) audioMessage.textContent = `Microphone unavailable: ${error.message}`;
+          return;
+        }
+        if (audioSession !== session) {
+          session.stream.getTracks().forEach(track => track.stop());
+          if (session.input.state !== "closed") session.input.close();
+        } else if (session.talking) {
+          audioMessage.textContent = `Talking to ${session.robotId}…`;
+        }
+      }
+
+      function endTalk() {
+        const session = audioSession;
+        if (!session?.talking) return;
+        session.talking = false;
+        audioTalk.setAttribute("aria-pressed", "false");
+        audioMessage.textContent = `Listening to ${session.robotId}.`;
       }
 
       function renderImu(robot) {
@@ -870,6 +1042,7 @@
         else updateTaskAvailability();
         const selected = robots.find(robot => robot.robot_id === selectedRobotId);
         robotDetail.hidden = !selected;
+        if (audioSession && audioSession.robotId !== selected?.robot_id) stopAudio();
         if (!selected) {
           ledLevelsRobotId = null;
           ledLevelsRequestId += 1;
@@ -1086,6 +1259,26 @@
           output.value = input.value;
         });
       }
+
+      audioListen.addEventListener("click", () => {
+        if (audioSession) stopAudio();
+        else startAudio();
+      });
+      audioTalk.addEventListener("pointerdown", event => {
+        audioTalk.setPointerCapture(event.pointerId);
+        beginTalk();
+      });
+      for (const name of ["pointerup", "pointercancel", "blur"]) {
+        audioTalk.addEventListener(name, endTalk);
+      }
+      audioTalk.addEventListener("keydown", event => {
+        if (event.key !== " " && event.key !== "Enter") return;
+        event.preventDefault();
+        if (!event.repeat) beginTalk();
+      });
+      audioTalk.addEventListener("keyup", event => {
+        if (event.key === " " || event.key === "Enter") endTalk();
+      });
 
       cameraForm.addEventListener("submit", async (event) => {
         event.preventDefault();
