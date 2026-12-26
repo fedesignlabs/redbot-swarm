@@ -32,6 +32,7 @@ from redbot_swarm.uart import (
     ImuSample,
     PicoHealth,
     PicoUartLink,
+    PowerSample,
     UARTError,
 )
 
@@ -45,12 +46,13 @@ BUMPER_STATE_STALE_AFTER_SECONDS = 1.0
 RANGE_STATE_STALE_AFTER_SECONDS = 1.0
 IMU_STATE_STALE_AFTER_SECONDS = 12.0
 ENVIRONMENT_STATE_STALE_AFTER_SECONDS = 12.0
+POWER_STATE_STALE_AFTER_SECONDS = 1.0
 HEALTH_STATE_STALE_AFTER_SECONDS = 3.0
 CAMERA_FRAME_STALE_AFTER_SECONDS = 5.0
 LINK_ERROR_WINDOW_SECONDS = 10.0
 MIN_FREE_STACK_WORDS = 32
 MIN_FREE_HEAP_BYTES = 2048
-# Each Pico task checks in once per loop; the IMU task loops every 5 s.
+# The IMU task looped every 5 s in firmware without power telemetry.
 PICO_TASK_LATE_AFTER_MS = {"uart": 250, "inputs": 250, "range": 1000, "imu": 12000}
 DEFAULT_BUZZER_GPIO = 17
 T = TypeVar("T")
@@ -272,12 +274,15 @@ class ZeroAgent:
         uart_link.set_snapshot_handler(self._publish_snapshot)
         uart_link.set_imu_handler(self._receive_imu)
         uart_link.set_environment_handler(self._receive_environment)
+        uart_link.set_power_handler(self._receive_power)
         uart_link.set_info_handler(self._receive_info)
         uart_link.set_health_handler(self._receive_health)
         self._imu_received_at: float | None = None
         self._imu_sample: ImuSample | None = None
         self._environment_received_at: float | None = None
         self._environment_sample: EnvironmentSample | None = None
+        self._power_received_at: float | None = None
+        self._power_sample: PowerSample | None = None
         self._firmware_info: FirmwareInfo | None = None
         self._pico_health: PicoHealth | None = None
         self._pico_health_received_at: float | None = None
@@ -327,6 +332,8 @@ class ZeroAgent:
                 self._imu_received_at = None
                 self._environment_sample = None
                 self._environment_received_at = None
+                self._power_sample = None
+                self._power_received_at = None
                 self._pico_health = None
                 self._pico_health_received_at = None
                 self._link_error_counters = None
@@ -381,6 +388,11 @@ class ZeroAgent:
         with self._sensor_lock:
             self._environment_sample = sample
             self._environment_received_at = time.monotonic()
+
+    def _receive_power(self, sample: PowerSample | None) -> None:
+        with self._sensor_lock:
+            self._power_sample = sample
+            self._power_received_at = time.monotonic()
 
     def _receive_info(self, info: FirmwareInfo) -> None:
         with self._sensor_lock:
@@ -489,6 +501,8 @@ class ZeroAgent:
             imu_sample = self._imu_sample
             environment_received_at = self._environment_received_at
             environment_sample = self._environment_sample
+            power_received_at = self._power_received_at
+            power_sample = self._power_sample
             pico_health = self._pico_health
             pico_health_received_at = self._pico_health_received_at
             link_errors_at = self._link_errors_at
@@ -559,6 +573,19 @@ class ZeroAgent:
                 ),
                 "relative_humidity_percent": min(max(humidity, 0.0), 100.0),
             }
+        if (
+            power_received_at is None
+            or now - power_received_at > POWER_STATE_STALE_AFTER_SECONDS
+        ):
+            power_sensor = {"status": "unknown"}
+        elif power_sample is None:
+            power_sensor = {"status": "error"}
+        else:
+            power_sensor = {
+                "status": "ok",
+                "voltage_v": power_sample.voltage_raw / 800.0,
+                "current_a": power_sample.current_raw / 800.0,
+            }
         sensors = {
             "button": button_sensor,
             "bumpers": bumper_sensor,
@@ -568,6 +595,7 @@ class ZeroAgent:
             "front_range_status": range_status,
             "imu": imu_sensor,
             "environment": environment_sensor,
+            "power": power_sensor,
             "camera": self._camera_report(now),
         }
         report = {

@@ -79,7 +79,7 @@ On the Zero W, enable the serial hardware and disable the serial login
 console; the host device is `/dev/serial0`. See the Raspberry Pi setup steps in
 the [README](../README.md). The configured `redbot-agent` owns this device
 when enabled, sending binary LED commands and receiving the Pico's debounced
-button, bumper, range, IMU, and SHT41 telemetry. It mirrors the button state to the
+button, bumper, range, IMU, SHT41, and INA260 telemetry. It mirrors the button state to the
 Zero-side buzzer and sends wheel targets only for the opt-in forward task. The standalone
 `redbot-uart-test` sends binary motor targets, while `redbot-led-test` sends
 only LED levels. Only one process may own the UART at a time.
@@ -188,6 +188,41 @@ unaffected. The standalone hardware check prints readings once a second.
 Update the Zero agent before or together with the Pico firmware: an older
 agent counts the new packets as UART errors and reports degraded health.
 
+## Adafruit 4226 INA260 voltage and current monitor
+
+The INA260 shares I2C1 with the GY-521 and SHT41. It has a built-in 2 mohm
+shunt, so no external shunt is needed. With all power disconnected, connect:
+
+| Board pin | Connection |
+| --- | --- |
+| VCC | Pico 3V3_OUT, header pin 36 |
+| GND | Pico GND, shared with the motor-supply ground |
+| SDA | GP26, header pin 31 |
+| SCL | GP27, header pin 32 |
+| Vin+ | Motor supply positive, after the fuse and power cutoff |
+| Vin- | L298N motor-supply input |
+| VBus | Not connected; the board ties it to Vin+ |
+| Alert | Not connected |
+
+Leave the A0 and A1 solder jumpers open for address `0x40`, and leave the VB
+jumper intact. Power VCC from 3.3 V only: the board accepts 5 V, but its I2C
+pull-ups follow VCC and would then exceed the Pico's GPIO limit. Never connect
+the motor supply to VCC or an I2C pin.
+
+The board is rated for up to 36 V and 15 A continuous, DC only. Current is
+positive when it flows from Vin+ to Vin-. Voltage is measured at Vin+, before the
+shunt. Only current that passes through the sensor is measured,
+so the Pico and Zero are excluded unless they are powered from the Vin- side.
+
+The bench controller reports a reading or an error five times a second, and the
+dashboard shows the latest voltage and current. Each reading is an average over
+about 141 ms, so short current peaks are not visible. The sensor is optional;
+without it the dashboard shows "Sensor unavailable" and robot health is
+unaffected. It does not protect the battery or motors: keep the fuse and the
+independent power cutoff. The standalone hardware check prints readings once a
+second; compare them with a multimeter before relying on them. Update the Zero
+agent before or together with the Pico firmware, as for the SHT41.
+
 ## Camera Module v2.1 on the Zero (CSI)
 
 The Camera Module v2.1 (OV5647, fixed focus) connects to the Zero's CSI
@@ -279,7 +314,7 @@ The FreeRTOS controller logs changed wheel and LED commands, applied wheel
 targets and signed PWM duty, obstacle-guard decisions, button and bumper
 transitions, range status changes, and errors. Duty changes are reported at
 most once a second unless a command or guard state changes. Repeated
-wheel-target refreshes and raw IMU and SHT41 samples are not printed. Debug output is
+wheel-target refreshes and raw IMU, SHT41, and INA260 samples are not printed. Debug output is
 buffered without waiting for the serial monitor; if the buffer fills, a later
 message reports the number of dropped messages. An applied PWM command is not
 proof of motor motion.

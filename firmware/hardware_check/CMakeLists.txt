@@ -28,6 +28,7 @@ pico_sdk_init()
 add_executable(redbot_hardware_check
     main.c
     ../drivers/hcsr04.c
+    ../drivers/ina260.c
     ../drivers/mpu6050.c
     ../drivers/sht4x.c
     ../src/hbridge.c

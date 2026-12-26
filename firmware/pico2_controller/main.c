@@ -7,6 +7,7 @@
 #include "hardware/uart.h"
 #include "hardware/watchdog.h"
 #include "hcsr04.h"
+#include "ina260.h"
 #include "mpu6050.h"
 #include "pico/stdlib.h"
 #include "pico/rand.h"
@@ -47,7 +48,9 @@ enum {
     IMU_SCL = REDBOT_PIN_IMU_SCL,
     IMU_ADDRESS = 0x68,
     SHT41_ADDRESS = 0x44,
+    INA260_ADDRESS = 0x40,
     IMU_I2C_TIMEOUT_US = 3000,
+    POWER_REPORT_INTERVAL_MS = 200,
     IMU_REPORT_INTERVAL_MS = 5000,
     STATUS_REPORT_INTERVAL_MS = 1000,
     MOTOR_PWM_WRAP = 6249,
@@ -75,6 +78,7 @@ static const uint motor_direction_pins[] = {
 static QueueHandle_t uart_rx_queue;
 static QueueHandle_t imu_report_queue;
 static QueueHandle_t environment_report_queue;
+static QueueHandle_t power_report_queue;
 static QueueHandle_t debug_queue;
 static uint32_t debug_dropped;
 static TaskHandle_t task_handles[REDBOT_BENCH_TASK_COUNT];
@@ -104,6 +108,11 @@ typedef struct {
     bool valid;
     sht4x_sample_t sample;
 } environment_report_t;
+
+typedef struct {
+    bool valid;
+    ina260_sample_t sample;
+} power_report_t;
 
 typedef struct {
     float left_rad_s;
@@ -481,6 +490,7 @@ static void uart_task(void *argument) {
     uint8_t sequence = 0;
     int imu_status = -1;
     int environment_status = -1;
+    int power_status = -1;
     int last_range_status = -1;
     int last_guard_status = -1;
     int last_left_duty = 0;
@@ -554,6 +564,23 @@ static void uart_task(void *argument) {
                 debug_log(new_status == 0
                     ? "SHT41: ready" : "ERROR: SHT41 read failed; retrying");
                 environment_status = new_status;
+            }
+        }
+        power_report_t power_report;
+        if (xQueueReceive(power_report_queue, &power_report, 0) == pdTRUE) {
+            redbot_packet_t packet;
+            if (!redbot_bench_power_packet(
+                    power_report.valid ? &power_report.sample : NULL,
+                    sequence, &packet)) {
+                fail("Could not build power telemetry");
+            }
+            send_packet(&packet);
+            ++sequence;
+            const int new_status = power_report.valid ? 0 : 1;
+            if (new_status != power_status) {
+                debug_log(new_status == 0
+                    ? "INA260: ready" : "ERROR: INA260 read failed; retrying");
+                power_status = new_status;
             }
         }
         debug_drain();
@@ -822,7 +849,42 @@ static void sht41_delay_ms(uint32_t duration_ms) {
     vTaskDelay(pdMS_TO_TICKS(duration_ms));
 }
 
-// Also reads the SHT41 so that one task owns I2C1.
+static bool ina260_read_register(uint8_t reg, uint8_t *data, size_t length) {
+    return i2c_write_timeout_us(
+               i2c1, INA260_ADDRESS, &reg, 1, true, IMU_I2C_TIMEOUT_US
+           ) == 1 &&
+           i2c_read_timeout_us(
+               i2c1, INA260_ADDRESS, data, length, false, IMU_I2C_TIMEOUT_US
+           ) == (int)length;
+}
+
+static bool ina260_write_register(uint8_t reg, uint16_t value) {
+    const uint8_t data[] = {reg, (uint8_t)(value >> 8), (uint8_t)value};
+    return i2c_write_timeout_us(
+        i2c1, INA260_ADDRESS, data, sizeof(data), false, IMU_I2C_TIMEOUT_US
+    ) == (int)sizeof(data);
+}
+
+static void report_power(void) {
+    static const ina260_bus_t bus = {ina260_read_register, ina260_write_register};
+    static bool ready;
+    power_report_t report = {0};
+    if (!ready) {
+        ready = ina260_initialize(&bus);
+        if (ready) {
+            // The first average is not complete until the next interval.
+            return;
+        }
+    } else {
+        report.valid = ina260_read(&bus, &report.sample);
+        ready = report.valid;
+    }
+    if (xQueueSend(power_report_queue, &report, portMAX_DELAY) != pdTRUE) {
+        fail("Could not queue INA260 report");
+    }
+}
+
+// Also reads the SHT41 and INA260 so that one task owns I2C1.
 static void imu_task(void *argument) {
     (void)argument;
     const mpu6050_bus_t bus = {imu_read_registers, imu_write_register};
@@ -834,10 +896,17 @@ static void imu_task(void *argument) {
     gpio_pull_up(IMU_SCL);
 
     bool ready = false;
+    uint32_t since_imu_report_ms = 0;
     TickType_t last_sample = xTaskGetTickCount();
     for (;;) {
         check_in(REDBOT_BENCH_TASK_IMU);
-        vTaskDelayUntil(&last_sample, pdMS_TO_TICKS(IMU_REPORT_INTERVAL_MS));
+        vTaskDelayUntil(&last_sample, pdMS_TO_TICKS(POWER_REPORT_INTERVAL_MS));
+        report_power();
+        since_imu_report_ms += POWER_REPORT_INTERVAL_MS;
+        if (since_imu_report_ms < IMU_REPORT_INTERVAL_MS) {
+            continue;
+        }
+        since_imu_report_ms = 0;
         imu_report_t report = {0};
         if (!ready) {
             ready = mpu6050_initialize(&bus);
@@ -1009,9 +1078,11 @@ int main(void) {
     uart_rx_queue = xQueueCreate(256, sizeof(uint8_t));
     imu_report_queue = xQueueCreate(1, sizeof(imu_report_t));
     environment_report_queue = xQueueCreate(1, sizeof(environment_report_t));
+    power_report_queue = xQueueCreate(1, sizeof(power_report_t));
     debug_queue = xQueueCreate(DEBUG_QUEUE_LENGTH, DEBUG_MESSAGE_SIZE);
     if (uart_rx_queue == NULL || imu_report_queue == NULL ||
-        environment_report_queue == NULL || debug_queue == NULL ||
+        environment_report_queue == NULL || power_report_queue == NULL ||
+        debug_queue == NULL ||
         xTaskCreate(uart_task, "uart", 768, NULL, 3,
                     &task_handles[REDBOT_BENCH_TASK_UART]) != pdPASS ||
         xTaskCreate(input_task, "inputs", 256, NULL, 2,

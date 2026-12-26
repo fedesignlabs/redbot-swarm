@@ -15,6 +15,7 @@ TEL_INFO_ACK = 0x81
 TEL_IMU = 0x83
 TEL_SAFETY_IO = 0x84
 TEL_RANGE = 0x85
+TEL_POWER = 0x86
 TEL_SNAPSHOT = 0x87
 TEL_HEALTH = 0x88
 TEL_ENVIRONMENT = 0x89
@@ -106,6 +107,23 @@ def decode_environment(packet: UartPacket) -> EnvironmentSample | None:
 
 
 @dataclass(frozen=True)
+class PowerSample:
+    voltage_raw: int
+    current_raw: int
+
+
+def decode_power(packet: UartPacket) -> PowerSample | None:
+    if packet.message_type != TEL_POWER or len(packet.payload) != 5:
+        raise ValueError("invalid power packet length or type")
+    status, voltage, current = struct.unpack("<BHh", packet.payload)
+    if status == 1 and not voltage and not current:
+        return None
+    if status != 0:
+        raise ValueError("invalid power status")
+    return PowerSample(voltage, current)
+
+
+@dataclass(frozen=True)
 class BenchSnapshot:
     boot_id: int
     snapshot_index: int
@@ -181,6 +199,7 @@ class PicoUartLink:
         self._snapshot_handler: Callable[[BenchSnapshot], None] | None = None
         self._imu_handler: Callable[[ImuSample | None], None] | None = None
         self._environment_handler: Callable[[EnvironmentSample | None], None] | None = None
+        self._power_handler: Callable[[PowerSample | None], None] | None = None
         self._info_handler: Callable[[FirmwareInfo], None] | None = None
         self._health_handler: Callable[[PicoHealth], None] | None = None
         self.invalid_frames = 0
@@ -241,6 +260,9 @@ class PicoUartLink:
     ) -> None:
         self._environment_handler = handler
 
+    def set_power_handler(self, handler: Callable[[PowerSample | None], None]) -> None:
+        self._power_handler = handler
+
     def set_info_handler(self, handler: Callable[[FirmwareInfo], None]) -> None:
         self._info_handler = handler
 
@@ -267,6 +289,11 @@ class PicoUartLink:
                     environment = decode_environment(packet)
                     if self._environment_handler is not None:
                         self._environment_handler(environment)
+                    continue
+                elif packet.message_type == TEL_POWER:
+                    power = decode_power(packet)
+                    if self._power_handler is not None:
+                        self._power_handler(power)
                     continue
                 elif packet.message_type == TEL_INFO_ACK:
                     info = decode_info(packet)
