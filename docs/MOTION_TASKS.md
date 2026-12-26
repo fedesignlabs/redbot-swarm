@@ -26,7 +26,7 @@ wheel_radius_m = 0.03 # Replace with the measured radius of the fitted wheel.
 ```
 
 `0.03` is an example only. The task maps linear speed to equal open-loop wheel
-angular targets using this radius; there is no encoder feedback, so actual
+angular targets using this radius; encoder counts are not used, so actual
 speed depends on the motor, supply, load, and surface.
 
 ## Enable task voice announcements

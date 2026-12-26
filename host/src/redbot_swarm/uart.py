@@ -12,6 +12,7 @@ CMD_WHEEL_VEL = 0x02
 CMD_LEDS = 0x03
 DRIVE_OPEN_LOOP_BENCH = 1
 TEL_INFO_ACK = 0x81
+TEL_ODOM_RAW = 0x82
 TEL_IMU = 0x83
 TEL_SAFETY_IO = 0x84
 TEL_RANGE = 0x85
@@ -124,6 +125,20 @@ def decode_power(packet: UartPacket) -> PowerSample | None:
 
 
 @dataclass(frozen=True)
+class EncoderSample:
+    # Pico time; wraps at 32 bits.
+    sampled_at_us: int
+    left_count: int
+    right_count: int
+
+
+def decode_odometry(packet: UartPacket) -> EncoderSample:
+    if packet.message_type != TEL_ODOM_RAW or len(packet.payload) != 12:
+        raise ValueError("invalid odometry packet length or type")
+    return EncoderSample(*struct.unpack("<Iii", packet.payload))
+
+
+@dataclass(frozen=True)
 class BenchSnapshot:
     boot_id: int
     snapshot_index: int
@@ -200,6 +215,7 @@ class PicoUartLink:
         self._imu_handler: Callable[[ImuSample | None], None] | None = None
         self._environment_handler: Callable[[EnvironmentSample | None], None] | None = None
         self._power_handler: Callable[[PowerSample | None], None] | None = None
+        self._encoder_handler: Callable[[EncoderSample], None] | None = None
         self._info_handler: Callable[[FirmwareInfo], None] | None = None
         self._health_handler: Callable[[PicoHealth], None] | None = None
         self.invalid_frames = 0
@@ -263,6 +279,9 @@ class PicoUartLink:
     def set_power_handler(self, handler: Callable[[PowerSample | None], None]) -> None:
         self._power_handler = handler
 
+    def set_encoder_handler(self, handler: Callable[[EncoderSample], None]) -> None:
+        self._encoder_handler = handler
+
     def set_info_handler(self, handler: Callable[[FirmwareInfo], None]) -> None:
         self._info_handler = handler
 
@@ -294,6 +313,11 @@ class PicoUartLink:
                     power = decode_power(packet)
                     if self._power_handler is not None:
                         self._power_handler(power)
+                    continue
+                elif packet.message_type == TEL_ODOM_RAW:
+                    encoders = decode_odometry(packet)
+                    if self._encoder_handler is not None:
+                        self._encoder_handler(encoders)
                     continue
                 elif packet.message_type == TEL_INFO_ACK:
                     info = decode_info(packet)

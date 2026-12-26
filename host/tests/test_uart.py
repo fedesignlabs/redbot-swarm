@@ -12,12 +12,14 @@ from redbot_swarm.protocol import UartPacket, decode_packet, encode_packet
 from redbot_swarm.uart import (
     TEL_HEALTH,
     TEL_INFO_ACK,
+    EncoderSample,
     EnvironmentSample,
     PicoUartLink,
     PowerSample,
     decode_environment,
     decode_health,
     decode_info,
+    decode_odometry,
     decode_power,
     decode_snapshot,
     decode_imu,
@@ -162,6 +164,40 @@ class PicoUartLinkTests(unittest.TestCase):
             link.set_power_handler(received.append)
             link.read_frames()
         self.assertEqual(received, [sample, None])
+        self.assertEqual(link.decode_errors, 0)
+
+    # Verifies: TEL-003
+    def test_odometry_packets_validate_and_dispatch(self) -> None:
+        valid = UartPacket(
+            0x82, 7, b"\xef\xcd\xab\x89\x04\x03\x02\x01\xfe\xff\xff\xff"
+        )
+        sample = EncoderSample(0x89ABCDEF, 0x01020304, -2)
+        self.assertEqual(decode_odometry(valid), sample)
+        for invalid in (
+            UartPacket(0x86, 0, valid.payload),
+            UartPacket(0x82, 0, valid.payload[:-1]),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                decode_odometry(invalid)
+
+        class FakeSerialPort:
+            def __init__(self, **kwargs):
+                self.incoming = encode_packet(valid)
+
+            def read(self, size):
+                result, self.incoming = self.incoming[:size], self.incoming[size:]
+                return result
+
+        serial_module = types.SimpleNamespace(
+            Serial=FakeSerialPort, SerialException=OSError,
+            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+        )
+        received = []
+        with patch.dict(sys.modules, {"serial": serial_module}):
+            link = PicoUartLink("/dev/ttyTEST")
+            link.set_encoder_handler(received.append)
+            link.read_frames()
+        self.assertEqual(received, [sample])
         self.assertEqual(link.decode_errors, 0)
 
     def test_info_and_health_packets_validate_and_dispatch(self) -> None:

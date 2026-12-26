@@ -88,6 +88,8 @@ when changing a requirement or its tests.
 | --- | --- | --- | --- |
 | TEL-001 | The robot reports supply voltage in volts and signed current in amperes from the INA260. | Implemented | Test; Bench: [WIRING.md](WIRING.md#adafruit-4226-ina260-voltage-and-current-monitor) |
 | TEL-002 | A missing or failed INA260 is reported as `error`, and power readings become `unknown` after 1 s without a packet or when the Pico reboots. | Implemented | Test |
+| TEL-003 | The robot reports a signed count of every quadrature edge for each wheel, rising when channel A leads B. | Implemented | Test; Bench: [WIRING.md](WIRING.md#wheel-encoders); Gap: the PIO counting program has no automated test, and missed edges at full motor speed are not measured |
+| TEL-004 | Encoder counts become `unknown` after 1 s without a packet or when the Pico reboots. | Implemented | Test |
 
 ## Access
 

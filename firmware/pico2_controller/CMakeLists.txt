@@ -47,11 +47,15 @@ add_executable(redbot_pico2_bench_controller
     ../drivers/ina260.c
     ../drivers/mpu6050.c
     ../drivers/sht4x.c
+    ../rp2350/quadrature_encoder.c
     ../src/bench_protocol.c
     ../src/hbridge.c
     ../src/obstacle_guard.c
     ../src/packet_protocol.c
     ../src/watchdog.c
+)
+pico_generate_pio_header(redbot_pico2_bench_controller
+    "${CMAKE_CURRENT_LIST_DIR}/../rp2350/quadrature_encoder.pio"
 )
 option(REDBOT_STALL_TEST "Stall the uart task on a button press (bench test only)" OFF)
 if(REDBOT_STALL_TEST)
@@ -70,10 +74,10 @@ add_custom_target(redbot_firmware_version
 )
 add_dependencies(redbot_pico2_bench_controller redbot_firmware_version)
 target_include_directories(redbot_pico2_bench_controller PRIVATE
-    ../include ../drivers "${REDBOT_GENERATED_DIR}"
+    ../include ../drivers ../rp2350 "${REDBOT_GENERATED_DIR}"
 )
 target_link_libraries(redbot_pico2_bench_controller PRIVATE
-    pico_stdlib pico_rand hardware_i2c hardware_irq hardware_pwm hardware_uart hardware_watchdog FreeRTOS-Kernel-Heap4
+    pico_stdlib pico_rand hardware_i2c hardware_irq hardware_pio hardware_pwm hardware_uart hardware_watchdog FreeRTOS-Kernel-Heap4
 )
 pico_enable_stdio_usb(redbot_pico2_bench_controller 0)
 pico_enable_stdio_uart(redbot_pico2_bench_controller 0)

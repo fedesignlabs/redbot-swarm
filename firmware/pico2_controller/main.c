@@ -11,6 +11,7 @@
 #include "mpu6050.h"
 #include "pico/stdlib.h"
 #include "pico/rand.h"
+#include "quadrature_encoder.h"
 #include "redbot/bench_protocol.h"
 #include "redbot/board_pins.h"
 #include "redbot/hbridge.h"
@@ -75,6 +76,8 @@ static const uint motor_direction_pins[] = {
     REDBOT_PIN_MOTOR_LEFT_IN1, REDBOT_PIN_MOTOR_LEFT_IN2,
     REDBOT_PIN_MOTOR_RIGHT_IN3, REDBOT_PIN_MOTOR_RIGHT_IN4,
 };
+static quadrature_encoder_t left_encoder;
+static quadrature_encoder_t right_encoder;
 static QueueHandle_t uart_rx_queue;
 static QueueHandle_t imu_report_queue;
 static QueueHandle_t environment_report_queue;
@@ -426,6 +429,19 @@ static void send_snapshot(uint64_t boot_id, uint32_t index) {
         fail("Could not build snapshot telemetry");
     }
     send_packet(&packet);
+}
+
+static void send_odometry(uint8_t *sequence) {
+    redbot_packet_t packet;
+    const uint32_t sampled_at_us = time_us_32();
+    const int32_t left_count = quadrature_encoder_read(&left_encoder);
+    const int32_t right_count = quadrature_encoder_read(&right_encoder);
+    if (!redbot_bench_odom_packet(
+            sampled_at_us, left_count, right_count, *sequence, &packet)) {
+        fail("Could not build odometry telemetry");
+    }
+    send_packet(&packet);
+    ++*sequence;
 }
 
 static void check_in(size_t task) {
@@ -820,6 +836,7 @@ static void uart_task(void *argument) {
             snapshot_index += (uint32_t)slots;
             last_snapshot += slots * snapshot_period;
             send_snapshot(boot_id, snapshot_index);
+            send_odometry(&sequence);
         }
         vTaskDelay(pdMS_TO_TICKS(1));
     }
@@ -1082,6 +1099,10 @@ int main(void) {
         watchdog_hw->scratch[4] = 0;
         fail("hardware watchdog reset; reset the Pico to continue");
     }
+    quadrature_encoder_init(&left_encoder, pio0,
+                            REDBOT_PIN_ENCODER_LEFT_A, REDBOT_PIN_ENCODER_LEFT_B);
+    quadrature_encoder_init(&right_encoder, pio1,
+                            REDBOT_PIN_ENCODER_RIGHT_A, REDBOT_PIN_ENCODER_RIGHT_B);
     gpio_set_function(HOST_TX, UART_FUNCSEL_NUM(uart1, HOST_TX));
     gpio_set_function(HOST_RX, UART_FUNCSEL_NUM(uart1, HOST_RX));
     uart_init(uart1, 460800);

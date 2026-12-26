@@ -338,3 +338,25 @@ bool redbot_bench_health_packet(
     *packet = result;
     return true;
 }
+
+bool redbot_bench_odom_packet(
+    uint32_t sampled_at_us,
+    int32_t left_count,
+    int32_t right_count,
+    uint8_t sequence,
+    redbot_packet_t *packet
+) {
+    if (packet == NULL) {
+        return false;
+    }
+    redbot_packet_t result = {
+        .message_type = REDBOT_BENCH_TEL_ODOM_RAW,
+        .sequence = sequence,
+        .payload_length = 12U,
+    };
+    put_u32(&result.payload[0], sampled_at_us);
+    put_u32(&result.payload[4], (uint32_t)left_count);
+    put_u32(&result.payload[8], (uint32_t)right_count);
+    *packet = result;
+    return true;
+}

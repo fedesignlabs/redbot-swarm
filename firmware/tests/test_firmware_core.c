@@ -362,6 +362,19 @@ static void test_power_packet(void) {
     assert(!redbot_bench_power_packet(&sample, 0, NULL));
 }
 
+// Verifies: TEL-003
+static void test_odom_packet(void) {
+    const uint8_t expected[] = {
+        0xef, 0xcd, 0xab, 0x89, 0x04, 0x03, 0x02, 0x01, 0xfe, 0xff, 0xff, 0xff,
+    };
+    redbot_packet_t packet;
+    assert(redbot_bench_odom_packet(0x89abcdefU, 0x01020304, -2, 7, &packet));
+    assert(packet.message_type == REDBOT_BENCH_TEL_ODOM_RAW);
+    assert(packet.sequence == 7 && packet.payload_length == sizeof(expected));
+    assert(memcmp(packet.payload, expected, sizeof(expected)) == 0);
+    assert(!redbot_bench_odom_packet(0, 0, 0, 0, NULL));
+}
+
 // Verifies: SAF-001
 static void test_watchdog_expiry_and_rollover(void) {
     redbot_watchdog_t watchdog;
@@ -816,6 +829,7 @@ int main(void) {
     test_environment_packet();
     test_ina260_initialization_and_samples();
     test_power_packet();
+    test_odom_packet();
     test_watchdog_expiry_and_rollover();
     test_watchdog_configuration();
     test_packet_protocol_shared_vectors();

@@ -1,0 +1,43 @@
+; Counts every edge of a quadrature encoder on any two pins, in Y.
+; Based on the jump-table method of the pico-examples quadrature encoder.
+; IN base is channel A. The count rises when A leads B.
+
+.program quadrature_encoder
+.origin 0
+
+; Jump table indexed by previous A, previous B, A, B.
+    jmp update              ; 00 -> 00
+    jmp decrement           ; 00 -> 01
+    jmp increment           ; 00 -> 10
+    jmp update              ; 00 -> 11 (invalid)
+    jmp increment           ; 01 -> 00
+    jmp update              ; 01 -> 01
+    jmp update              ; 01 -> 10 (invalid)
+    jmp decrement           ; 01 -> 11
+    jmp decrement           ; 10 -> 00
+    jmp update              ; 10 -> 01 (invalid)
+    jmp update              ; 10 -> 10
+    jmp increment           ; 10 -> 11
+    jmp update              ; 11 -> 00 (invalid)
+    jmp increment           ; 11 -> 01
+decrement:
+    jmp y--, update         ; 11 -> 10
+.wrap_target
+update:
+    mov isr, y              ; 11 -> 11
+    push noblock
+public sample:
+    out isr, 2              ; previous A and B
+    mov osr, pins           ; one read, so A and B are from the same instant
+    in osr, 1
+public skip_to_b:
+    out null, 1             ; patched to the distance from A to B
+    in osr, 1
+    mov osr, isr
+    mov pc, isr
+increment:
+    mov y, ~y
+    jmp y--, increment_done
+increment_done:
+    mov y, ~y
+.wrap

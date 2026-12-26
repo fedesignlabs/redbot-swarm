@@ -133,8 +133,9 @@ The dashboard/admin API binds to localhost by default. LAN binding requires a
 server bearer token; it protects HTTP and WebSocket administration, not Zenoh.
 Robot traffic is secured by the dedicated SSH tunnel and the router must not be
 exposed directly to the LAN. Do not port-forward the server. Button, bumper,
-and HC-SR04 telemetry and button-driven buzzer output are supported; encoder
-feedback and broader navigation tasks remain unimplemented.
+and HC-SR04 telemetry, raw encoder counts, and button-driven buzzer output are
+supported; encoder-based speed control and broader navigation tasks remain
+unimplemented.
 Supported task types and fields depend on the robot's eventual sensors and
 localization support.
 
@@ -340,7 +341,7 @@ standalone UART motor diagnostic use it. The Zero agent does not accept
 arbitrary body-velocity commands or turns. The Pico maps wheel targets
 linearly to PWM, with 5 rad/s as the full-duty scale and saturation beyond
 it. That is a bench-test mapping, not calibrated speed control; replace it
-with encoder-based control when encoders are available.
+with encoder-based control once the encoders are calibrated.
 
 ### Portable firmware core and hardware check
 
@@ -353,7 +354,8 @@ The portable core provides:
   valid wheel-target frames stop arriving.
 
 Generic sensor drivers live in `firmware/drivers` and have no project
-dependencies. `firmware/include/redbot/board_pins.h` holds the pin map shared
+dependencies. `firmware/rp2350` holds the PIO encoder counter, which needs the
+Pico SDK. `firmware/include/redbot/board_pins.h` holds the pin map shared
 by the bench controller and `firmware/hardware_check`, a standalone image that
 exercises each sensor and actuator on a new robot without the Zero.
 
@@ -383,6 +385,11 @@ its latest voltage and current as `sensors.power`, with the same status values.
 These readings are for display only: nothing stops the motors or changes robot
 health on low voltage or high current.
 
+Two PIO state machines count the wheel encoders without CPU involvement. The
+Pico sends the counts at 50 Hz, and the Zero reports the latest pair as
+`sensors.encoders`. They are raw counts since the Pico started: nothing converts
+them to speed or distance or uses them for motor control.
+
 ## Scale-out conventions
 
 - Every robot has a distinct `robot_id`.
@@ -410,5 +417,5 @@ health on low voltage or high current.
    task retention across a tunnel outage, and recovery after router/server
    restarts.
 5. Validate the opt-in forward task with motors disconnected/unpowered, then
-   at low speed with a physical power disconnect available. Add encoder
-   feedback before treating targets as measured speed or expanding to turns.
+   at low speed with a physical power disconnect available. Add encoder-based
+   speed control before treating targets as measured speed or expanding to turns.
