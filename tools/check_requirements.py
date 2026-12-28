@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TEST_GLOBS = (
     "host/tests/test_*.py",
     "server/tests/test_*.py",
+    "tests/sil/test_*.py",
     "tools/test_*.py",
     "firmware/tests/test_*.c",
 )
