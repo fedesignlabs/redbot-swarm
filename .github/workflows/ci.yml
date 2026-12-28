@@ -33,6 +33,23 @@ jobs:
       - name: Check formatting
         run: ruff format --check host server tools
 
+  actionlint:
+    name: Workflow lint (actionlint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install actionlint
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSL -o actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz" | sha256sum -c -
+          tar -xzf actionlint.tar.gz actionlint
+
+      - name: Lint workflows
+        run: '"$RUNNER_TEMP/actionlint" -color'
+
   requirements:
     name: Requirement links
     runs-on: ubuntu-latest
@@ -94,13 +111,37 @@ jobs:
           cmake -S firmware -B firmware/build
           -DBUILD_TESTING=ON
           -DCMAKE_BUILD_TYPE=Debug
-          -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
+          -DCMAKE_C_FLAGS="-Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all"
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
 
       - name: Build
         run: cmake --build firmware/build --parallel
 
       - name: Run tests
         run: ctest --test-dir firmware/build --output-on-failure --no-tests=error --timeout 60
+
+  firmware-static-analysis:
+    name: Firmware static analysis (cppcheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cppcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cppcheck
+
+      - name: Run cppcheck
+        run: >-
+          cppcheck
+          --enable=warning,style,performance,portability
+          --std=c11
+          --inline-suppr
+          --error-exitcode=1
+          --suppress=missingIncludeSystem
+          -Ifirmware/include -Ifirmware/drivers
+          firmware/src firmware/drivers firmware/include
 
   pico-build:
     name: Pico build (${{ matrix.name }})
