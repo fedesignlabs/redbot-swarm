@@ -3,23 +3,33 @@ import logging
 from collections.abc import Callable
 from importlib.metadata import PackageNotFoundError, version
 from queue import Empty, Full, Queue
-from typing import TypeVar
+from typing import Literal, TypeVar
 
+import zenoh
 from google.protobuf.json_format import MessageToDict
 from google.protobuf.message import DecodeError
-import zenoh
-
+from redbot.v1.robot_pb2 import BenchSnapshot as BenchSnapshotMessage
 from redbot.v1.robot_pb2 import (
-    BenchSnapshot as BenchSnapshotMessage,
-    CameraCommand, LedCommand, NextTaskReply, RobotInfo, RobotState, Task,
+    CameraCommand,
+    LedCommand,
+    NextTaskReply,
+    RobotInfo,
+    RobotState,
+    Task,
     TaskStatusUpdate,
 )
+
 from redbot_swarm.audio import AUDIO_FRAME_BYTES
 from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
-from redbot_swarm.models import MAX_JPEG_BYTES, CameraSettings, LedLevels, is_valid_jpeg
+from redbot_swarm.models import CameraSettings, LedLevels, is_valid_jpeg
 from redbot_swarm.robot_config import (
-    CAMERA_MAX_DIMENSION, CAMERA_MAX_FPS, CAMERA_MAX_QUALITY,
-    CAMERA_MIN_DIMENSION, CAMERA_MIN_FPS, CAMERA_MIN_QUALITY, RobotConfig,
+    CAMERA_MAX_DIMENSION,
+    CAMERA_MAX_FPS,
+    CAMERA_MAX_QUALITY,
+    CAMERA_MIN_DIMENSION,
+    CAMERA_MIN_FPS,
+    CAMERA_MIN_QUALITY,
+    RobotConfig,
     validate_bus_endpoint,
 )
 from redbot_swarm.uart import BenchSnapshot
@@ -33,22 +43,32 @@ AUDIO_LISTEN_SUFFIX = "cmd/audio/listen"
 AUDIO_TALK_SUFFIX = "cmd/audio/pcm"
 BusMessage = TypeVar(
     "BusMessage",
-    RobotInfo, RobotState, LedCommand, Task, NextTaskReply, TaskStatusUpdate,
-    BenchSnapshotMessage, CameraCommand,
+    RobotInfo,
+    RobotState,
+    LedCommand,
+    Task,
+    NextTaskReply,
+    TaskStatusUpdate,
+    BenchSnapshotMessage,
+    CameraCommand,
 )
 
 
 def open_bus(endpoint: str) -> zenoh.Session:
     validate_bus_endpoint(endpoint)
-    config = zenoh.Config.from_json5(json.dumps({
-        "mode": "client",
-        "connect": {
-            "endpoints": [endpoint],
-            "timeout_ms": 3000,
-            "exit_on_failure": True,
-        },
-        "scouting": {"multicast": {"enabled": False}},
-    }))
+    config = zenoh.Config.from_json5(
+        json.dumps(
+            {
+                "mode": "client",
+                "connect": {
+                    "endpoints": [endpoint],
+                    "timeout_ms": 3000,
+                    "exit_on_failure": True,
+                },
+                "scouting": {"multicast": {"enabled": False}},
+            }
+        )
+    )
     return zenoh.open(config)
 
 
@@ -221,7 +241,7 @@ class AgentBus:
     def __enter__(self) -> "AgentBus":
         return self
 
-    def __exit__(self, exc_type, exc_value, traceback) -> bool:
+    def __exit__(self, exc_type, exc_value, traceback) -> Literal[False]:
         self._session.close()
         return False
 
@@ -259,7 +279,9 @@ class AgentBus:
             try:
                 self._levels.put_nowait(levels)
             except Full:
-                LOGGER.warning("Discarded concurrent LED update; next query will recover it")
+                LOGGER.warning(
+                    "Discarded concurrent LED update; next query will recover it"
+                )
         except (DecodeError, ValueError) as exc:
             LOGGER.warning("Discarded invalid LED bus command: %s", exc)
 
@@ -281,7 +303,9 @@ class AgentBus:
             try:
                 self._camera_commands.put_nowait(command)
             except Full:
-                LOGGER.warning("Discarded concurrent camera update; next query will recover it")
+                LOGGER.warning(
+                    "Discarded concurrent camera update; next query will recover it"
+                )
         except (DecodeError, ValueError) as exc:
             LOGGER.warning("Discarded invalid camera bus command: %s", exc)
 
@@ -326,7 +350,9 @@ class AgentBus:
                 timeout=1.0,
             )
         except zenoh.ZError as exc:
-            raise BusUnavailableError(f"could not request camera command: {exc}") from exc
+            raise BusUnavailableError(
+                f"could not request camera command: {exc}"
+            ) from exc
 
     def take_camera_command(self) -> tuple[bool, CameraSettings] | None:
         try:
@@ -374,7 +400,8 @@ class AgentBus:
     def publish_audio(self, frame: bytes) -> None:
         try:
             self._session.put(
-                robot_key(self.config.robot_id, AUDIO_CAPTURE_SUFFIX), frame,
+                robot_key(self.config.robot_id, AUDIO_CAPTURE_SUFFIX),
+                frame,
                 congestion_control=zenoh.CongestionControl.DROP,
                 express=True,
             )
@@ -452,25 +479,30 @@ class AgentBus:
 
     def _request(self, suffix: str, payload: bytes | None = None) -> bytes:
         try:
-            replies = list(self._session.get(
-                robot_key(self.config.robot_id, suffix),
-                payload=payload,
-                encoding=(
-                    zenoh.Encoding.APPLICATION_PROTOBUF
-                    if payload is not None else None
-                ),
-                timeout=TASK_REQUEST_TIMEOUT_SECONDS,
-            ))
+            replies = list(
+                self._session.get(
+                    robot_key(self.config.robot_id, suffix),
+                    payload=payload,
+                    encoding=(
+                        zenoh.Encoding.APPLICATION_PROTOBUF
+                        if payload is not None
+                        else None
+                    ),
+                    timeout=TASK_REQUEST_TIMEOUT_SECONDS,
+                )
+            )
         except zenoh.ZError as exc:
             raise BusUnavailableError(f"bus request {suffix} failed: {exc}") from exc
         if not replies:
             raise BusUnavailableError(f"no server answered the {suffix} request")
         reply = replies[0]
         if reply.ok is None:
-            raise BusRejectedError(
-                f"server rejected the {suffix} request: "
-                f"{reply.err.payload.to_string()}"
+            detail = (
+                reply.err.payload.to_string()
+                if reply.err is not None
+                else "unknown error"
             )
+            raise BusRejectedError(f"server rejected the {suffix} request: {detail}")
         return reply.ok.payload.to_bytes()
 
     def next_task(self) -> dict | None:
@@ -500,8 +532,6 @@ class AgentBus:
             update.message = message
         payload = self._request("task/status", update.SerializeToString())
         try:
-            return task_report(
-                decode_message(Task, payload, self.config.robot_id)
-            )
+            return task_report(decode_message(Task, payload, self.config.robot_id))
         except (DecodeError, ValueError) as exc:
             raise BusRejectedError(f"invalid task status reply: {exc}") from exc

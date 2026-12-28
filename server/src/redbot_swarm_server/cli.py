@@ -3,6 +3,7 @@ import ipaddress
 import os
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -44,7 +45,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(
             "LAN binding requires REDBOT_SERVER_TOKEN with at least 32 characters"
         )
-    tls = {}
+    tls: dict[str, Any] = {}
     if args.ssl_certfile is not None or args.ssl_keyfile is not None:
         if args.ssl_certfile is None or args.ssl_keyfile is None:
             parser.error("--ssl-certfile and --ssl-keyfile must be used together")

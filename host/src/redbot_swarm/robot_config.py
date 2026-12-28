@@ -1,15 +1,15 @@
-from dataclasses import dataclass
 import math
-from pathlib import Path
 import re
 import tomllib
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TypeGuard
 
 from redbot_swarm.remote.keys import velocity_command_key
 
 
 def _is_finite_number(value: object) -> TypeGuard[int | float]:
-    if type(value) not in (int, float):
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
         return False
     try:
         return math.isfinite(value)
@@ -59,7 +59,9 @@ def validate_capabilities(capabilities: object) -> tuple[str, ...]:
         )
         or len(set(capabilities)) != len(capabilities)
     ):
-        raise ValueError("capabilities must be up to 64 unique lowercase capability names")
+        raise ValueError(
+            "capabilities must be up to 64 unique lowercase capability names"
+        )
     return tuple(capabilities)
 
 
@@ -111,6 +113,8 @@ class RobotConfig:
         with path.open("rb") as source:
             data = tomllib.load(source)
         robot_id = data.get("robot_id")
+        if not isinstance(robot_id, str):
+            raise ValueError("robot configuration requires robot_id")
         velocity_command_key(robot_id)
         capabilities = validate_capabilities(data.get("capabilities"))
         bus = data.get("zenoh")
@@ -122,10 +126,7 @@ class RobotConfig:
             if not isinstance(drive, dict):
                 raise ValueError("drive configuration must be a table")
             radius = drive.get("wheel_radius_m")
-            if (
-                not _is_finite_number(radius)
-                or radius <= 0.0
-            ):
+            if not _is_finite_number(radius) or radius <= 0.0:
                 raise ValueError(
                     "drive.wheel_radius_m must be finite and greater than zero"
                 )

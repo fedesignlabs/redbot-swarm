@@ -4,9 +4,8 @@ import threading
 import time
 from collections.abc import Callable
 
-from google.protobuf.message import DecodeError
 import zenoh
-
+from google.protobuf.message import DecodeError
 from redbot.v1.robot_pb2 import BenchSnapshot
 from redbot_swarm.bus import decode_message, open_bus, robot_key
 from redbot_swarm.telemetry_monitor import SnapshotMonitor
@@ -42,7 +41,11 @@ class RangeLedDirector:
         self._state = "waiting"
         self._last_error: str | None = None
         self._pending: tuple[int, float, int | None, int | None, int | None] | None = (
-            0, time.monotonic(), None, None, None
+            0,
+            time.monotonic(),
+            None,
+            None,
+            None,
         )
         self._session = open_bus(endpoint)
         try:
@@ -52,7 +55,10 @@ class RangeLedDirector:
             raise
         self._thread = threading.Thread(target=self._run, name="range-led-director")
         self._thread.start()
-        print(f"Range-to-LED director enabled for {robot_id}; waiting for range.", flush=True)
+        print(
+            f"Range-to-LED director enabled for {robot_id}; waiting for range.",
+            flush=True,
+        )
 
     def _receive(self, sample: zenoh.Sample) -> None:
         received = time.monotonic()
@@ -88,17 +94,24 @@ class RangeLedDirector:
                 self._off_requested = False
                 self._state = "active"
                 self._pending = (
-                    range_brightness(message.range_mm), received, age, message.range_mm,
+                    range_brightness(message.range_mm),
+                    received,
+                    age,
+                    message.range_mm,
                     message.snapshot_index,
                 )
                 self._flush()
         except (DecodeError, ValueError) as exc:
-            LOGGER.warning("Discarded invalid director snapshot for %s: %s", self.robot_id, exc)
+            LOGGER.warning(
+                "Discarded invalid director snapshot for %s: %s", self.robot_id, exc
+            )
 
     def _invalidate(self, now: float, reason: str) -> None:
         self._state = "stale"
         if not self._off_requested:
-            LOGGER.warning("Director turning LEDs off for %s: %s", self.robot_id, reason)
+            LOGGER.warning(
+                "Director turning LEDs off for %s: %s", self.robot_id, reason
+            )
             self._pending = (0, now, None, None, None)
             self._off_requested = True
         self._deadline = None
@@ -113,7 +126,9 @@ class RangeLedDirector:
             self._set_led_levels(self.robot_id, levels)
         except (sqlite3.Error, zenoh.ZError) as exc:
             self._last_error = str(exc) or type(exc).__name__
-            LOGGER.exception("Director could not save or publish LED target; will retry")
+            LOGGER.exception(
+                "Director could not save or publish LED target; will retry"
+            )
             return
         self._pending = None
         self._last_error = None
@@ -141,7 +156,10 @@ class RangeLedDirector:
     def status(self) -> dict[str, str | None]:
         with self._lock:
             if not self._thread.is_alive():
-                return {"status": "error", "error": "director worker stopped unexpectedly"}
+                return {
+                    "status": "error",
+                    "error": "director worker stopped unexpectedly",
+                }
             return {
                 "status": "error" if self._last_error else self._state,
                 "error": self._last_error,
@@ -185,7 +203,9 @@ class DirectorManager:
         with self._lock:
             if self._director is not None:
                 raise DirectorConflictError("stop the active director first")
-            self._director = self._factory(robot_id, self._endpoint, self._set_led_levels)
+            self._director = self._factory(
+                robot_id, self._endpoint, self._set_led_levels
+            )
             self._last_error = None
 
     def stop(self) -> None:
@@ -205,7 +225,9 @@ class DirectorManager:
     def set_manual_led_levels(self, robot_id: str, levels: dict[str, int]) -> None:
         with self._lock:
             if self._director is not None and self._director.robot_id == robot_id:
-                raise DirectorConflictError("stop the director before setting LEDs manually")
+                raise DirectorConflictError(
+                    "stop the director before setting LEDs manually"
+                )
             self._set_led_levels(robot_id, levels)
 
     def status(self) -> dict:

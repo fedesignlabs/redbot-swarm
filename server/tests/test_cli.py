@@ -61,18 +61,28 @@ class ServerCliTests(unittest.TestCase):
             cert.touch()
             key.touch()
             with patch.dict(os.environ, {}, clear=True), patch("uvicorn.run") as run:
-                self.assertEqual(main([
-                    "--ssl-certfile", str(cert), "--ssl-keyfile", str(key),
-                ]), 0)
+                self.assertEqual(
+                    main(
+                        [
+                            "--ssl-certfile",
+                            str(cert),
+                            "--ssl-keyfile",
+                            str(key),
+                        ]
+                    ),
+                    0,
+                )
                 self.assertEqual(run.call_args.kwargs["ssl_certfile"], str(cert))
                 self.assertEqual(run.call_args.kwargs["ssl_keyfile"], str(key))
                 for arguments in (
                     ["--ssl-certfile", str(cert)],
                     ["--ssl-certfile", str(cert), "--ssl-keyfile", "missing.pem"],
                 ):
-                    with self.subTest(arguments=arguments), redirect_stderr(
-                        StringIO()
-                    ), self.assertRaises(SystemExit):
+                    with (
+                        self.subTest(arguments=arguments),
+                        redirect_stderr(StringIO()),
+                        self.assertRaises(SystemExit),
+                    ):
                         main(arguments)
 
     def test_director_robot_is_passed_to_server_and_validated(self) -> None:

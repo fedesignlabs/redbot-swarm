@@ -1,7 +1,6 @@
 import json
-from pathlib import Path
-import sqlite3
 import socket
+import sqlite3
 import struct
 import sys
 import tempfile
@@ -9,6 +8,7 @@ import threading
 import time
 import types
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import zenoh
@@ -17,8 +17,14 @@ from redbot.v1.robot_pb2 import BenchSnapshot, RobotInfo, RobotState, TaskStatus
 from redbot_swarm.agent import AgentStateStore, AgentUnavailableError, ZeroAgent
 from redbot_swarm.audio import AUDIO_FRAME_BYTES
 from redbot_swarm.bus import (
-    AgentBus, MAX_MESSAGE_BYTES, SCHEMA_VERSION, decode_message,
-    host_version, open_bus, robot_key, state_report,
+    MAX_MESSAGE_BYTES,
+    SCHEMA_VERSION,
+    AgentBus,
+    decode_message,
+    host_version,
+    open_bus,
+    robot_key,
+    state_report,
 )
 from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
 from redbot_swarm.models import LedLevels
@@ -54,12 +60,18 @@ class BusContractTests(unittest.TestCase):
             bridge._camera_frames = {}
             bridge._closed = False
             bridge._session = Mock()
-            command = {"enabled": True, "fps": 3, "width": 320,
-                       "height": 240, "quality": 60}
+            command = {
+                "enabled": True,
+                "fps": 3,
+                "width": 320,
+                "height": 240,
+                "quality": 60,
+            }
             bridge.set_camera_command("robot-01", command)
             self.assertEqual(store.get_camera_command("robot-01"), command)
 
             jpeg = b"\xff\xd8" + b"\x00" * 8 + b"\xff\xd9"
+
             class Sample:
                 key_expr = "swarm/robot/robot-01/sensor/camera/jpeg"
 
@@ -69,28 +81,35 @@ class BusContractTests(unittest.TestCase):
                         return jpeg
 
             bridge._receive_camera_frame(Sample())
-            self.assertEqual(
-                bridge.latest_camera_frame("robot-01").jpeg, jpeg
-            )
+            self.assertEqual(bridge.latest_camera_frame("robot-01").jpeg, jpeg)
 
             invalid = Sample()
-            invalid.payload = type("P", (), {
-                "to_bytes": staticmethod(lambda: b"not a jpeg"),
-            })()
+            invalid.payload = type(
+                "P",
+                (),
+                {
+                    "to_bytes": staticmethod(lambda: b"not a jpeg"),
+                },
+            )()
             bridge._receive_camera_frame(invalid)
-            self.assertEqual(
-                bridge.latest_camera_frame("robot-01").jpeg, jpeg
-            )
+            self.assertEqual(bridge.latest_camera_frame("robot-01").jpeg, jpeg)
 
-            off = {"enabled": False, "fps": None, "width": None,
-                   "height": None, "quality": None}
+            off = {
+                "enabled": False,
+                "fps": None,
+                "width": None,
+                "height": None,
+                "quality": None,
+            }
             bridge.set_camera_command("robot-01", off)
             self.assertIsNone(bridge.latest_camera_frame("robot-01"))
             self.assertEqual(store.get_camera_command("robot-01"), off)
 
     def test_software_versions_are_optional_and_validated(self) -> None:
         self.assertEqual(
-            software_versions(RobotInfo(host_version="0.2.0", firmware_board="pico2_w")),
+            software_versions(
+                RobotInfo(host_version="0.2.0", firmware_board="pico2_w")
+            ),
             {"host_version": "0.2.0", "firmware_board": "pico2_w"},
         )
         for info in (
@@ -116,8 +135,11 @@ class BusContractTests(unittest.TestCase):
 
         def observe(boot, index, uptime, age=None, status="unknown"):
             message = BenchSnapshot(
-                schema_version=SCHEMA_VERSION, robot_id="robot-01",
-                boot_id=boot, snapshot_index=index, uptime_ms=uptime,
+                schema_version=SCHEMA_VERSION,
+                robot_id="robot-01",
+                boot_id=boot,
+                snapshot_index=index,
+                uptime_ms=uptime,
                 range_status=status,
             )
             if age is not None:
@@ -133,8 +155,9 @@ class BusContractTests(unittest.TestCase):
         observe(2, 1, 20)
         counts, _, reading = monitor.read()
         self.assertEqual((counts.received, counts.gaps, counts.duplicates), (7, 1, 1))
-        self.assertEqual((counts.out_of_order, counts.restarts, counts.range_results),
-                         (1, 1, 2))
+        self.assertEqual(
+            (counts.out_of_order, counts.restarts, counts.range_results), (1, 1, 2)
+        )
         self.assertEqual(reading.status, "unknown")
         with self.assertRaises(ValueError):
             observe(2, 2, 40, 0, "unknown")
@@ -149,16 +172,20 @@ class BusContractTests(unittest.TestCase):
 
         with self.assertLogs("redbot_swarm.bus", level="WARNING") as captured:
             agent.publish_snapshot(snapshot)
-        self.assertIn("Could not publish bench telemetry; will retry", captured.output[0])
+        self.assertIn(
+            "Could not publish bench telemetry; will retry", captured.output[0]
+        )
         self.assertTrue(agent._snapshot_publish_failed)
 
         agent._session.put.side_effect = None
         with self.assertLogs("redbot_swarm.bus", level="INFO") as captured:
             agent.publish_snapshot(snapshot)
-        self.assertTrue(any(
-            "Bench telemetry publication recovered" in line
-            for line in captured.output
-        ))
+        self.assertTrue(
+            any(
+                "Bench telemetry publication recovered" in line
+                for line in captured.output
+            )
+        )
         self.assertFalse(agent._snapshot_publish_failed)
 
 
@@ -170,26 +197,32 @@ class ZenohIntegrationTests(unittest.TestCase):
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         self.endpoint = f"tcp/127.0.0.1:{port}"
-        self.router_config = zenoh.Config.from_json5(json.dumps({
-            "mode": "router",
-            "listen": {"endpoints": [self.endpoint]},
-            "scouting": {"multicast": {"enabled": False}},
-        }))
+        self.router_config = zenoh.Config.from_json5(
+            json.dumps(
+                {
+                    "mode": "router",
+                    "listen": {"endpoints": [self.endpoint]},
+                    "scouting": {"multicast": {"enabled": False}},
+                }
+            )
+        )
         self.router = zenoh.open(self.router_config)
         self.addCleanup(lambda: self.router.close())
         self.store = ServerStore(Path(self.temp.name) / "bus.sqlite3")
         self.bridge = ServerBus(self.store, self.endpoint)
         self.addCleanup(lambda: self.bridge.close())
-        self.agent = AgentBus(RobotConfig(
-            "robot-01", ("leds", "button", "front_range"), self.endpoint
-        ))
+        self.agent = AgentBus(
+            RobotConfig("robot-01", ("leds", "button", "front_range"), self.endpoint)
+        )
         self.addCleanup(lambda: self.agent.__exit__(None, None, None))
         self.report = {
-            "mode": "idle", "motion": {"status": "unknown"},
+            "mode": "idle",
+            "motion": {"status": "unknown"},
             "health": {"status": "unknown"},
             "sensors": {
                 "button": {"pressed": False, "press_count": 3},
-                "front_range_m": 0.234, "front_range_status": "ok",
+                "front_range_m": 0.234,
+                "front_range_status": "ok",
             },
             "active_task_id": None,
         }
@@ -212,9 +245,7 @@ class ZenohIntegrationTests(unittest.TestCase):
         frame = b"\x01\x02" * (AUDIO_FRAME_BYTES // 2)
         self.eventually(channel.renew, lambda: True in leases)
         self.eventually(lambda: channel.talk(frame), lambda: frame in talked)
-        self.eventually(
-            lambda: self.agent.publish_audio(frame), lambda: frame in heard
-        )
+        self.eventually(lambda: self.agent.publish_audio(frame), lambda: frame in heard)
         channel.close()
         self.eventually(lambda: None, lambda: leases[-1] is False)
         reopened = self.bridge.open_audio("robot-01", heard.append)
@@ -234,18 +265,26 @@ class ZenohIntegrationTests(unittest.TestCase):
                 pass
 
         serial_module = types.SimpleNamespace(
-            Serial=FakeSerialPort, SerialException=OSError,
-            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+            Serial=FakeSerialPort,
+            SerialException=OSError,
+            EIGHTBITS=8,
+            PARITY_NONE="N",
+            STOPBITS_ONE=1,
         )
         with patch.dict(sys.modules, {"serial": serial_module}):
             link = PicoUartLink("/dev/ttyTEST")
         self.addCleanup(link.close)
         store = AgentStateStore(Path(self.temp.name) / "agent.sqlite3", "robot-01")
         robot = ZeroAgent("robot-01", store, 1.0, link, self.agent)
-        link._port.incoming = encode_packet(UartPacket(
-            0x83, 1, struct.pack("<B6h", 0, 0, -8192, 16384, 131, -262, 0),
-        ))
+        link._port.incoming = encode_packet(
+            UartPacket(
+                0x83,
+                1,
+                struct.pack("<B6h", 0, 0, -8192, 16384, 131, -262, 0),
+            )
+        )
         link.read_frames()
+
         def imu_state():
             robots = self.store.list_robots(5)
             return robots[0]["sensors"].get("imu") if robots else None
@@ -273,8 +312,11 @@ class ZenohIntegrationTests(unittest.TestCase):
                 pass
 
         serial_module = types.SimpleNamespace(
-            Serial=FakeSerialPort, SerialException=OSError,
-            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+            Serial=FakeSerialPort,
+            SerialException=OSError,
+            EIGHTBITS=8,
+            PARITY_NONE="N",
+            STOPBITS_ONE=1,
         )
         with patch.dict(sys.modules, {"serial": serial_module}):
             link = PicoUartLink("/dev/ttyTEST")
@@ -286,28 +328,61 @@ class ZenohIntegrationTests(unittest.TestCase):
             # Resend like the Pico's 1 Hz status so health never goes stale.
             link._port.incoming = encode_packet(
                 UartPacket(0x81, 1, b"\x01\x02v0.2.0-1-g7b20b34")
-            ) + encode_packet(UartPacket(0x88, 2, struct.pack(
-                "<6I8H", 5000, 20000, 18000, 0, 0, 0,
-                300, 150, 180, 260, 1, 10, 95, 4999,
-            )))
+            ) + encode_packet(
+                UartPacket(
+                    0x88,
+                    2,
+                    struct.pack(
+                        "<6I8H",
+                        5000,
+                        20000,
+                        18000,
+                        0,
+                        0,
+                        0,
+                        300,
+                        150,
+                        180,
+                        260,
+                        1,
+                        10,
+                        95,
+                        4999,
+                    ),
+                )
+            )
             link.read_frames()
             robot._report_state()
 
         def reported():
             robots = self.store.list_robots(5)
-            return (robots[0]["software"], robots[0]["health"]["status"]) if robots else None
+            return (
+                (robots[0]["software"], robots[0]["health"]["status"])
+                if robots
+                else None
+            )
 
-        self.eventually(report_status, lambda: reported() == ({
-            "host_version": host_version(),
-            "firmware_version": "v0.2.0-1-g7b20b34",
-            "firmware_board": "pico2_w",
-        }, "ok"))
+        self.eventually(
+            report_status,
+            lambda: (
+                reported()
+                == (
+                    {
+                        "host_version": host_version(),
+                        "firmware_version": "v0.2.0-1-g7b20b34",
+                        "firmware_board": "pico2_w",
+                    },
+                    "ok",
+                )
+            ),
+        )
         health = self.store.list_robots(5)[0]["health"]
         self.assertEqual(
             health["pico"]["tasks"]["imu"], {"stack_free_words": 260, "age_ms": 4999}
         )
         self.assertEqual(
-            self.store.get_robot_info("robot-01")["software"]["firmware_board"], "pico2_w"
+            self.store.get_robot_info("robot-01")["software"]["firmware_board"],
+            "pico2_w",
         )
 
     def test_uart_snapshot_reaches_zenoh_without_state_database_writes(self) -> None:
@@ -323,8 +398,11 @@ class ZenohIntegrationTests(unittest.TestCase):
                 pass
 
         serial_module = types.SimpleNamespace(
-            Serial=FakeSerialPort, SerialException=OSError,
-            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+            Serial=FakeSerialPort,
+            SerialException=OSError,
+            EIGHTBITS=8,
+            PARITY_NONE="N",
+            STOPBITS_ONE=1,
         )
         received = []
         arrived = threading.Event()
@@ -340,7 +418,7 @@ class ZenohIntegrationTests(unittest.TestCase):
             else:
                 arrived.set()
 
-        subscriber = listener.declare_subscriber(
+        _subscriber = listener.declare_subscriber(
             robot_key("robot-01", "telemetry/bench"), receive
         )
         with patch.dict(sys.modules, {"serial": serial_module}):
@@ -349,11 +427,15 @@ class ZenohIntegrationTests(unittest.TestCase):
             link.set_snapshot_handler(self.agent.publish_snapshot)
 
             def send(boot_id, index, age):
-                link._port.incoming += encode_packet(UartPacket(
-                    0x87, index & 0xFF,
-                    struct.pack("<IBBHIQIH", index * 20, 5, 0, 234, age,
-                                boot_id, index, 8),
-                ))
+                link._port.incoming += encode_packet(
+                    UartPacket(
+                        0x87,
+                        index & 0xFF,
+                        struct.pack(
+                            "<IBBHIQIH", index * 20, 5, 0, 234, age, boot_id, index, 8
+                        ),
+                    )
+                )
                 link.read_frames()
 
             self.eventually(lambda: send(1, 0, 0), arrived.is_set)
@@ -365,17 +447,24 @@ class ZenohIntegrationTests(unittest.TestCase):
             self.assertGreaterEqual(send_rate, 47.5)
             self.assertLessEqual(send_rate, 52.5)
             self.eventually(lambda: None, lambda: len(received) == 50)
-        self.assertEqual([message.snapshot_index for message in received], list(range(1, 51)))
+        self.assertEqual(
+            [message.snapshot_index for message in received], list(range(1, 51))
+        )
         monitor = SnapshotMonitor()
         for message in received:
             monitor.observe(message, time.monotonic())
         counts, _, _ = monitor.read()
-        self.assertEqual((counts.received, counts.gaps, counts.range_results), (50, 0, 10))
+        self.assertEqual(
+            (counts.received, counts.gaps, counts.range_results), (50, 0, 10)
+        )
         message = received[0]
-        self.assertEqual((message.boot_id, message.snapshot_index, message.uptime_ms),
-                         (42, 1, 20))
-        self.assertEqual((message.range_status, message.range_mm, message.range_age_ms),
-                         ("ok", 234, 0))
+        self.assertEqual(
+            (message.boot_id, message.snapshot_index, message.uptime_ms), (42, 1, 20)
+        )
+        self.assertEqual(
+            (message.range_status, message.range_mm, message.range_age_ms),
+            ("ok", 234, 0),
+        )
         self.assertTrue(message.front_bumper_pressed)
         self.assertTrue(message.button_pressed)
         self.assertEqual(message.button_count, 8)
@@ -385,8 +474,10 @@ class ZenohIntegrationTests(unittest.TestCase):
     def test_state_capabilities_and_led_targets_survive_restart(self) -> None:
         self.eventually(
             lambda: self.agent.report_state(self.report),
-            lambda: bool(self.store.list_robots(5)) and
-            self.store.get_robot_info("robot-01") is not None,
+            lambda: (
+                bool(self.store.list_robots(5))
+                and self.store.get_robot_info("robot-01") is not None
+            ),
         )
         robot = self.store.list_robots(5)[0]
         self.assertEqual(robot["sensors"], self.report["sensors"])
@@ -423,9 +514,14 @@ class ZenohIntegrationTests(unittest.TestCase):
             nonlocal sequence
             sequence += 1
             message = BenchSnapshot(
-                schema_version=SCHEMA_VERSION, robot_id="robot-01", boot_id=123,
-                snapshot_index=sequence, uptime_ms=sequence * 100,
-                range_status="ok", range_age_ms=0, range_mm=20,
+                schema_version=SCHEMA_VERSION,
+                robot_id="robot-01",
+                boot_id=123,
+                snapshot_index=sequence,
+                uptime_ms=sequence * 100,
+                range_status="ok",
+                range_age_ms=0,
+                range_mm=20,
             )
             self.agent._session.put(
                 robot_key("robot-01", "telemetry/bench"),
@@ -433,7 +529,9 @@ class ZenohIntegrationTests(unittest.TestCase):
             )
 
         bright = dict.fromkeys(("left_a", "left_b", "right_a", "right_b"), 255)
-        self.eventually(publish, lambda: self.store.get_led_levels("robot-01") == bright)
+        self.eventually(
+            publish, lambda: self.store.get_led_levels("robot-01") == bright
+        )
         received = []
 
         def poll():
@@ -443,7 +541,9 @@ class ZenohIntegrationTests(unittest.TestCase):
 
         self.eventually(poll, lambda: LedLevels(**bright) in received)
         dark = dict.fromkeys(bright, 0)
-        self.eventually(lambda: None, lambda: self.store.get_led_levels("robot-01") == dark)
+        self.eventually(
+            lambda: None, lambda: self.store.get_led_levels("robot-01") == dark
+        )
         self.eventually(poll, lambda: LedLevels(**dark) in received)
 
     # Verifies: COM-005
@@ -465,9 +565,11 @@ class ZenohIntegrationTests(unittest.TestCase):
         from redbot_swarm_server.app import create_app
 
         self.bridge.close()
-        with TestClient(create_app(
-            Path(self.temp.name) / "bus.sqlite3", zenoh_endpoint=self.endpoint
-        )) as client:
+        with TestClient(
+            create_app(
+                Path(self.temp.name) / "bus.sqlite3", zenoh_endpoint=self.endpoint
+            )
+        ) as client:
             self.eventually(
                 lambda: self.agent.report_state(self.report),
                 lambda: client.get("/api/robots/robot-01/info").status_code == 200,
@@ -488,9 +590,9 @@ class ZenohIntegrationTests(unittest.TestCase):
         from redbot.v1.robot_pb2 import CameraCommand
         from redbot_swarm.robot_config import CameraConfig
 
-        camera_agent = AgentBus(RobotConfig(
-            "robot-01", ("camera",), self.endpoint, camera=CameraConfig()
-        ))
+        camera_agent = AgentBus(
+            RobotConfig("robot-01", ("camera",), self.endpoint, camera=CameraConfig())
+        )
         self.addCleanup(lambda: camera_agent.__exit__(None, None, None))
 
         # Defaults flow from the stored command with zero = robot default.
@@ -506,9 +608,7 @@ class ZenohIntegrationTests(unittest.TestCase):
                 taken.append(command)
             return bool(taken)
 
-        self.eventually(
-            lambda: camera_agent.request_camera_command(), take_once
-        )
+        self.eventually(lambda: camera_agent.request_camera_command(), take_once)
         enabled, settings = taken[0]
         self.assertTrue(enabled)
         self.assertEqual(
@@ -536,8 +636,11 @@ class ZenohIntegrationTests(unittest.TestCase):
         # already in flight from the publish loop above, which can otherwise
         # land after a single clear and repopulate it.
         stop_command = {
-            "enabled": False, "fps": None, "width": None,
-            "height": None, "quality": None,
+            "enabled": False,
+            "fps": None,
+            "width": None,
+            "height": None,
+            "quality": None,
         }
         self.eventually(
             lambda: self.bridge.set_camera_command("robot-01", stop_command),
@@ -557,7 +660,10 @@ class ZenohIntegrationTests(unittest.TestCase):
         camera_agent._session.put(
             "swarm/robot/robot-01/cmd/camera",
             CameraCommand(
-                schema_version=1, robot_id="robot-01", enabled=True, fps=99,
+                schema_version=1,
+                robot_id="robot-01",
+                enabled=True,
+                fps=99,
             ).SerializeToString(),
             encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
         )
@@ -599,11 +705,17 @@ class ZenohIntegrationTests(unittest.TestCase):
         self.report["active_task_id"] = created["task_id"]
         self.eventually(
             lambda: self.agent.report_state(self.report),
-            lambda: self.store.list_robots(5)[0]["active_task_id"] == created["task_id"],
+            lambda: (
+                self.store.list_robots(5)[0]["active_task_id"] == created["task_id"]
+            ),
         )
-        running = self.agent.update_task_status(created["task_id"], "running", 0.5, None)
+        running = self.agent.update_task_status(
+            created["task_id"], "running", 0.5, None
+        )
         self.assertEqual((running["status"], running["progress"]), ("running", 0.5))
-        completed = self.agent.update_task_status(created["task_id"], "completed", None, None)
+        completed = self.agent.update_task_status(
+            created["task_id"], "completed", None, None
+        )
         self.assertEqual(completed["status"], "completed")
         self.assertEqual(completed["progress"], 0.5)
         self.assertEqual(completed["message"], "accepted by agent")
@@ -618,7 +730,10 @@ class ZenohIntegrationTests(unittest.TestCase):
         self.agent.update_task_status(created["task_id"], "accepted", 0.0, None)
         self.agent.update_task_status(created["task_id"], "running", 0.0, None)
         self.store.update_task_status(
-            "robot-01", created["task_id"], "cancelled", None,
+            "robot-01",
+            created["task_id"],
+            "cancelled",
+            None,
             "cancelled by operator",
         )
 
@@ -628,6 +743,7 @@ class ZenohIntegrationTests(unittest.TestCase):
 
         self.assertEqual(response["status"], "cancelled")
         self.assertIsNone(self.store.list_robots(5)[0]["active_task_id"])
+
     def test_task_status_requests_are_rejected_without_changing_state(self) -> None:
         self.assertIsNone(self.poll_task_when_server_answers())
         created = self.store.create_task("robot-01", "patrol", {})
@@ -643,13 +759,18 @@ class ZenohIntegrationTests(unittest.TestCase):
         self.assertEqual(self.store.list_tasks("robot-01")[0]["status"], "queued")
 
         spoofed = TaskStatusUpdate(
-            schema_version=SCHEMA_VERSION, robot_id="other-robot",
-            task_id=created["task_id"], status="accepted",
+            schema_version=SCHEMA_VERSION,
+            robot_id="other-robot",
+            task_id=created["task_id"],
+            status="accepted",
         )
-        replies = list(self.agent._session.get(
-            robot_key("robot-01", "task/status"),
-            payload=spoofed.SerializeToString(), timeout=3.0,
-        ))
+        replies = list(
+            self.agent._session.get(
+                robot_key("robot-01", "task/status"),
+                payload=spoofed.SerializeToString(),
+                timeout=3.0,
+            )
+        )
         self.assertEqual(len(replies), 1)
         self.assertIsNone(replies[0].ok)
         self.assertEqual(self.store.list_tasks("robot-01")[0]["status"], "queued")
@@ -669,8 +790,10 @@ class ZenohIntegrationTests(unittest.TestCase):
 
     # Verifies: TASK-004
     def test_zero_agent_fails_unsupported_task_over_the_bus(self) -> None:
-        created = self.store.create_task("robot-01", "patrol", {"zone": "north"})
-        agent_store = AgentStateStore(Path(self.temp.name) / "agent.sqlite3", "robot-01")
+        self.store.create_task("robot-01", "patrol", {"zone": "north"})
+        agent_store = AgentStateStore(
+            Path(self.temp.name) / "agent.sqlite3", "robot-01"
+        )
         uart = Mock(invalid_frames=0, decode_errors=0)
         zero_agent = ZeroAgent("robot-01", agent_store, 1.0, uart, self.agent)
 
@@ -692,8 +815,12 @@ class ZenohIntegrationTests(unittest.TestCase):
         self.assertFalse(zero_agent.needs_acknowledgement)
 
     # Verifies: COM-003
-    def test_state_decoder_preserves_absent_task_and_rejects_wrong_identity(self) -> None:
-        message = RobotState(schema_version=SCHEMA_VERSION, robot_id="robot-01", mode="idle")
+    def test_state_decoder_preserves_absent_task_and_rejects_wrong_identity(
+        self,
+    ) -> None:
+        message = RobotState(
+            schema_version=SCHEMA_VERSION, robot_id="robot-01", mode="idle"
+        )
         self.assertIsNone(state_report(message)["active_task_id"])
         self.eventually(
             lambda: self.agent.report_state(self.report),

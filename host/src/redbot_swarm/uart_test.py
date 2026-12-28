@@ -18,9 +18,7 @@ def _positive_finite_float(value: str) -> float:
     except ValueError as exc:
         raise argparse.ArgumentTypeError("value must be a number") from exc
     if not math.isfinite(parsed) or parsed <= 0.0:
-        raise argparse.ArgumentTypeError(
-            "value must be finite and greater than zero"
-        )
+        raise argparse.ArgumentTypeError("value must be finite and greater than zero")
     return parsed
 
 
@@ -76,9 +74,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     uart.send_wheel_targets(targets)
                     remaining = deadline - time.monotonic()
                     if remaining > 0.0:
-                        time.sleep(
-                            min(TRANSMIT_INTERVAL_SECONDS, remaining)
-                        )
+                        time.sleep(min(TRANSMIT_INTERVAL_SECONDS, remaining))
             except KeyboardInterrupt:
                 print(
                     "Interrupted; sending a zero target.",

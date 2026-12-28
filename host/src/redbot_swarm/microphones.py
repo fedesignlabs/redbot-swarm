@@ -46,9 +46,20 @@ class MicrophoneMonitor:
     def __init__(self, device: str, audio: AudioSession | None = None) -> None:
         self._audio = audio
         self._command = [
-            "arecord", "-q", "-D", device, "-t", "raw", "-f", "S32_LE",
-            "-c", str(CHANNELS), "-r", str(SAMPLE_RATE_HZ),
-            "--buffer-time=400000", "--period-time=40000",
+            "arecord",
+            "-q",
+            "-D",
+            device,
+            "-t",
+            "raw",
+            "-f",
+            "S32_LE",
+            "-c",
+            str(CHANNELS),
+            "-r",
+            str(SAMPLE_RATE_HZ),
+            "--buffer-time=400000",
+            "--period-time=40000",
         ]
         self._stop = threading.Event()
         self._process: subprocess.Popen[bytes] | None = None
@@ -99,7 +110,8 @@ class MicrophoneMonitor:
         except OSError as exc:
             return f"could not start arecord: {exc}"
         self._process = process
-        pending = []
+        assert process.stdout is not None
+        pending: list[bytes] = []
         with process.stdout:
             while not self._stop.is_set():
                 chunk = process.stdout.read(CHUNK_BYTES)
@@ -110,7 +122,8 @@ class MicrophoneMonitor:
                 pending.append(chunk)
                 if len(pending) == CHUNKS_PER_LEVEL:
                     self._levels = (
-                        time.monotonic(), *channel_levels(b"".join(pending))
+                        time.monotonic(),
+                        *channel_levels(b"".join(pending)),
                     )
                     self._error = None
                     pending.clear()

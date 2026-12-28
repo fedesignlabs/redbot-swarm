@@ -16,7 +16,9 @@ class DirectorTests(unittest.TestCase):
             "redbot_swarm_server.director.open_bus", return_value=self.session
         )
         self.thread_patch = patch("redbot_swarm_server.director.threading.Thread")
-        self.clock_patch = patch("redbot_swarm_server.director.time.monotonic", return_value=100.0)
+        self.clock_patch = patch(
+            "redbot_swarm_server.director.time.monotonic", return_value=100.0
+        )
         self.clock = self.clock_patch.start()
         self.bus_patch.start()
         self.thread_patch.start()
@@ -28,24 +30,31 @@ class DirectorTests(unittest.TestCase):
 
     def receive(self, index, uptime, age=0, distance=1010, status="ok", boot=1):
         message = BenchSnapshot(
-            schema_version=SCHEMA_VERSION, robot_id="robot-01", boot_id=boot,
-            snapshot_index=index, uptime_ms=uptime, range_status=status,
+            schema_version=SCHEMA_VERSION,
+            robot_id="robot-01",
+            boot_id=boot,
+            snapshot_index=index,
+            uptime_ms=uptime,
+            range_status=status,
         )
         if status != "unknown":
             message.range_age_ms = age
         if status == "ok":
             message.range_mm = distance
-        self.director._receive(types.SimpleNamespace(
-            payload=types.SimpleNamespace(to_bytes=message.SerializeToString)
-        ))
+        self.director._receive(
+            types.SimpleNamespace(
+                payload=types.SimpleNamespace(to_bytes=message.SerializeToString)
+            )
+        )
 
     def test_mapping_and_fresh_sample_deduplication(self):
-        self.assertEqual([range_brightness(x) for x in (20, 1010, 2000, 4000)],
-                         [255, 128, 0, 0])
+        self.assertEqual(
+            [range_brightness(x) for x in (20, 1010, 2000, 4000)], [255, 128, 0, 0]
+        )
         self.receive(1, 100, distance=20)
-        self.output.assert_called_once_with("robot-01", dict.fromkeys(
-            ("left_a", "left_b", "right_a", "right_b"), 255
-        ))
+        self.output.assert_called_once_with(
+            "robot-01", dict.fromkeys(("left_a", "left_b", "right_a", "right_b"), 255)
+        )
         self.receive(2, 120, age=20, distance=20)
         self.receive(1, 100, distance=20)
         self.assertEqual(self.output.call_count, 1)
@@ -91,8 +100,11 @@ class DirectorTests(unittest.TestCase):
 
     def test_invalid_or_other_robot_snapshot_does_not_command_leds(self):
         message = BenchSnapshot(
-            schema_version=SCHEMA_VERSION, robot_id="other", range_status="ok",
-            range_age_ms=0, range_mm=20,
+            schema_version=SCHEMA_VERSION,
+            robot_id="other",
+            range_status="ok",
+            range_age_ms=0,
+            range_mm=20,
         )
         sample = types.SimpleNamespace(
             payload=types.SimpleNamespace(to_bytes=message.SerializeToString)

@@ -3,14 +3,13 @@ import tempfile
 import threading
 import unittest
 from contextlib import closing
+from datetime import UTC
 from importlib.metadata import version
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import zenoh
 from fastapi.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
-
 from redbot_swarm.audio import AUDIO_FRAME_BYTES
 from redbot_swarm_server.app import create_app
 from redbot_swarm_server.store import (
@@ -18,12 +17,14 @@ from redbot_swarm_server.store import (
     ServerStore,
     UnknownActiveTaskError,
 )
+from starlette.websockets import WebSocketDisconnect
 
 
 class ServerApiTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         self.database_path = Path(self.temp_dir.name) / "server.sqlite3"
+
         def make_bus(store, endpoint):
             bus = Mock()
             bus.set_led_levels.side_effect = store.set_led_levels
@@ -75,11 +76,12 @@ class ServerApiTests(unittest.TestCase):
 
     def test_director_is_opt_in_and_stopped_with_server(self) -> None:
         with patch("redbot_swarm_server.app.RangeLedDirector") as factory:
-            with TestClient(create_app(
-                self.database_path, director_robot_id="robot-01"
-            )) as client:
+            with TestClient(
+                create_app(self.database_path, director_robot_id="robot-01")
+            ) as client:
                 factory.assert_called_once_with(
-                    "robot-01", "tcp/127.0.0.1:7447",
+                    "robot-01",
+                    "tcp/127.0.0.1:7447",
                     client.app.state.bus.set_led_levels,
                 )
             factory.return_value.close.assert_called_once()
@@ -167,32 +169,52 @@ class ServerApiTests(unittest.TestCase):
         client = self.client
         self.assertIsNone(client.get("/api/directors").json()["active"])
         request = {"director_id": "range_to_led", "robot_id": "robot-01"}
-        self.assertEqual(client.post("/api/directors/start", json=request).status_code, 409)
+        self.assertEqual(
+            client.post("/api/directors/start", json=request).status_code, 409
+        )
         self.report_state(client)
-        self.assertEqual(client.post("/api/directors/start", json=request).status_code, 409)
+        self.assertEqual(
+            client.post("/api/directors/start", json=request).status_code, 409
+        )
         client.app.state.store.set_robot_info("robot-01", ["leds", "front_range"], {})
-        self.assertEqual(client.post(
-            "/api/directors/start", json={**request, "director_id": "missing"}
-        ).status_code, 422)
+        self.assertEqual(
+            client.post(
+                "/api/directors/start", json={**request, "director_id": "missing"}
+            ).status_code,
+            422,
+        )
         director = Mock(robot_id="robot-01")
         director.status.return_value = {"status": "active", "error": None}
         client.app.state.director_manager._factory = Mock(return_value=director)
         started = client.post("/api/directors/start", json=request)
         self.assertEqual(started.status_code, 200)
-        self.assertEqual(started.json()["active"], {
-            "id": "range_to_led", "robot_id": "robot-01",
-            "status": "active", "error": None,
-        })
-        self.assertEqual(client.post("/api/directors/start", json=request).status_code, 409)
+        self.assertEqual(
+            started.json()["active"],
+            {
+                "id": "range_to_led",
+                "robot_id": "robot-01",
+                "status": "active",
+                "error": None,
+            },
+        )
+        self.assertEqual(
+            client.post("/api/directors/start", json=request).status_code, 409
+        )
         levels = dict.fromkeys(("left_a", "left_b", "right_a", "right_b"), 10)
-        self.assertEqual(client.put("/api/robots/robot-01/leds", json=levels).status_code, 409)
-        self.assertEqual(client.put("/api/robots/robot-02/leds", json=levels).status_code, 200)
+        self.assertEqual(
+            client.put("/api/robots/robot-01/leds", json=levels).status_code, 409
+        )
+        self.assertEqual(
+            client.put("/api/robots/robot-02/leds", json=levels).status_code, 200
+        )
         self.assertEqual(client.post("/api/directors/stop").status_code, 422)
         stopped = client.post("/api/directors/stop", json={})
         self.assertEqual(stopped.status_code, 200)
         self.assertIsNone(stopped.json()["active"])
         director.close.assert_called_once()
-        self.assertEqual(client.put("/api/robots/robot-01/leds", json=levels).status_code, 200)
+        self.assertEqual(
+            client.put("/api/robots/robot-01/leds", json=levels).status_code, 200
+        )
         self.assertEqual(client.post("/api/directors/stop", json={}).status_code, 409)
 
     def test_director_stop_failure_is_reported_and_releases_ownership(self) -> None:
@@ -202,7 +224,9 @@ class ServerApiTests(unittest.TestCase):
         manager = self.client.app.state.director_manager
         manager._factory = Mock(return_value=director)
         manager.start("range_to_led", "robot-01")
-        self.assertEqual(self.client.get("/api/directors").json()["active"]["status"], "error")
+        self.assertEqual(
+            self.client.get("/api/directors").json()["active"]["status"], "error"
+        )
         response = self.client.post("/api/directors/stop", json={})
         self.assertEqual(response.status_code, 503)
         state = self.client.get("/api/directors").json()
@@ -216,9 +240,13 @@ class ServerApiTests(unittest.TestCase):
         self.client.app.state.director_manager._factory = Mock(
             side_effect=zenoh.ZError("router down")
         )
-        response = self.client.post("/api/directors/start", json={
-            "director_id": "range_to_led", "robot_id": "robot-01",
-        })
+        response = self.client.post(
+            "/api/directors/start",
+            json={
+                "director_id": "range_to_led",
+                "robot_id": "robot-01",
+            },
+        )
         self.assertEqual(response.status_code, 503)
         self.assertIsNone(self.client.get("/api/directors").json()["active"])
 
@@ -228,21 +256,36 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual([task["id"] for task in catalog], ["forward_until_obstacle"])
         self.assertEqual(catalog[0]["capabilities"], ["drive_open_loop", "front_range"])
         for parameters in (
-            {"speed_m_s": 0}, {"speed_m_s": 0.26},  # TODO: make this a parameter + 1
-            {"max_duration_s": 61}, {"unexpected": 1},
+            {"speed_m_s": 0},
+            {"speed_m_s": 0.26},  # TODO: make this a parameter + 1
+            {"max_duration_s": 61},
+            {"unexpected": 1},
         ):
             with self.subTest(parameters=parameters):
-                self.assertEqual(self.client.post(
-                    "/api/robots/robot-01/tasks",
-                    json={"task_type": "forward_until_obstacle", "parameters": parameters},
-                ).status_code, 422)
-        self.assertEqual(self.client.post(
-            "/api/robots/robot-01/tasks",
-            json={"task_type": "forward_until_obstacle",
-                  "parameters": {"speed_m_s": 0.05, "max_duration_s": 60}},
-        ).status_code, 201)
+                self.assertEqual(
+                    self.client.post(
+                        "/api/robots/robot-01/tasks",
+                        json={
+                            "task_type": "forward_until_obstacle",
+                            "parameters": parameters,
+                        },
+                    ).status_code,
+                    422,
+                )
+        self.assertEqual(
+            self.client.post(
+                "/api/robots/robot-01/tasks",
+                json={
+                    "task_type": "forward_until_obstacle",
+                    "parameters": {"speed_m_s": 0.05, "max_duration_s": 60},
+                },
+            ).status_code,
+            201,
+        )
 
-    def test_authenticated_dashboard_assets_remain_local_and_private_data_is_gated(self) -> None:
+    def test_authenticated_dashboard_assets_remain_local_and_private_data_is_gated(
+        self,
+    ) -> None:
         client = self.make_client(
             Path(self.temp_dir.name) / "protected-docs.sqlite3",
             auth_token="test-token",
@@ -302,7 +345,9 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual(created.status_code, 201)
         self.assertEqual(created.json()["status"], "queued")
         tasks = self.client.get("/api/robots/robot-01/tasks").json()
-        self.assertEqual([task["task_id"] for task in tasks], [created.json()["task_id"]])
+        self.assertEqual(
+            [task["task_id"] for task in tasks], [created.json()["task_id"]]
+        )
 
     # Verifies: TASK-005
     def test_running_task_can_be_cancelled_and_cannot_be_resumed(self) -> None:
@@ -326,9 +371,9 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "cancelled")
         self.assertEqual(
-            store.update_task_status(
-                "robot-01", task["task_id"], "running", 0.0, None
-            )["status"],
+            store.update_task_status("robot-01", task["task_id"], "running", 0.0, None)[
+                "status"
+            ],
             "cancelled",
         )
         self.assertEqual(
@@ -407,9 +452,7 @@ class ServerApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 409)
 
-        self.client.app.state.store.set_robot_info(
-            "robot-01", ["camera"], {}
-        )
+        self.client.app.state.store.set_robot_info("robot-01", ["camera"], {})
         self.report_state(self.client)
         response = self.client.put(
             "/api/robots/robot-01/camera",
@@ -459,7 +502,7 @@ class ServerApiTests(unittest.TestCase):
         )
 
     def test_camera_frame_endpoint_serves_latest_jpeg(self) -> None:
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         from redbot_swarm_server.bus import LatestCameraFrame
 
@@ -468,7 +511,7 @@ class ServerApiTests(unittest.TestCase):
         jpeg = b"\xff\xd8" + b"\x00" * 8 + b"\xff\xd9"
         bus = self.client.app.state.bus
         bus.latest_camera_frame.return_value = LatestCameraFrame(
-            jpeg, datetime.now(timezone.utc)
+            jpeg, datetime.now(UTC)
         )
         response = self.client.get("/api/robots/robot-01/camera.jpg")
         self.assertEqual(response.status_code, 200)
@@ -476,7 +519,7 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual(response.content, jpeg)
 
         bus.latest_camera_frame.return_value = LatestCameraFrame(
-            jpeg, datetime(2000, 1, 1, tzinfo=timezone.utc)
+            jpeg, datetime(2000, 1, 1, tzinfo=UTC)
         )
         self.assertEqual(
             self.client.get("/api/robots/robot-01/camera.jpg").status_code,
@@ -503,9 +546,7 @@ class ServerApiTests(unittest.TestCase):
         client.app.state.bus.open_audio.side_effect = open_audio
         with client.websocket_connect("/api/robots/robot-01/audio") as websocket:
             websocket.send_json({"token": "secret"})
-            self.assertEqual(
-                websocket.receive_json(), {"type": "ready", "talk": True}
-            )
+            self.assertEqual(websocket.receive_json(), {"type": "ready", "talk": True})
             self.assertEqual(websocket.receive_bytes(), frame)
             websocket.send_text("ping")
             websocket.send_bytes(frame)
@@ -599,17 +640,19 @@ class ServerApiTests(unittest.TestCase):
         software = {"host_version": "0.2.0", "firmware_version": "v0.2.0"}
         store.set_robot_info("robot-01", ["leds"], software)
         self.assertEqual(client.get("/api/robots").json()[0]["software"], software)
-        self.assertEqual(client.get("/api/robots/robot-01/info").json(), {
-            "robot_id": "robot-01", "capabilities": ["leds"], "software": software,
-        })
-
+        self.assertEqual(
+            client.get("/api/robots/robot-01/info").json(),
+            {
+                "robot_id": "robot-01",
+                "capabilities": ["leds"],
+                "software": software,
+            },
+        )
 
     def test_store_migrates_task_status_constraint_for_cancellation(self) -> None:
         path = Path(self.temp_dir.name) / "legacy-tasks.sqlite3"
         with closing(sqlite3.connect(path)) as connection, connection:
-            connection.execute(
-                "CREATE TABLE robots (robot_id TEXT PRIMARY KEY)"
-            )
+            connection.execute("CREATE TABLE robots (robot_id TEXT PRIMARY KEY)")
             connection.execute("INSERT INTO robots VALUES ('robot-01')")
             connection.execute(
                 """

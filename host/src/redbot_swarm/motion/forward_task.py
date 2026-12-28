@@ -38,10 +38,7 @@ class ForwardTaskParameters:
 
         speed = parameters.get("speed_m_s", DEFAULT_FORWARD_SPEED_M_S)
         duration = parameters.get("max_duration_s", DEFAULT_FORWARD_DURATION_S)
-        if (
-            not _is_finite_number(speed)
-            or not 0.0 < speed <= MAX_FORWARD_SPEED_M_S
-        ):
+        if not _is_finite_number(speed) or not 0.0 < speed <= MAX_FORWARD_SPEED_M_S:
             raise ValueError(
                 f"speed_m_s must be greater than zero and at most "
                 f"{MAX_FORWARD_SPEED_M_S:g}"
@@ -60,7 +57,5 @@ class ForwardTaskParameters:
             raise ValueError("wheel_radius_m must be finite and greater than zero")
         angular_speed = self.speed_m_s / wheel_radius_m
         if not math.isfinite(angular_speed) or angular_speed > MAX_WHEEL_TARGET_RAD_S:
-            raise ValueError(
-                f"forward target exceeds {MAX_WHEEL_TARGET_RAD_S:g} rad/s"
-            )
+            raise ValueError(f"forward target exceeds {MAX_WHEEL_TARGET_RAD_S:g} rad/s")
         return WheelTargets(angular_speed, angular_speed)

@@ -3,7 +3,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from redbot_swarm.task_audio import TaskAnnouncer, TaskAnnouncementError
+from redbot_swarm.task_audio import TaskAnnouncementError, TaskAnnouncer
 
 
 class TaskAnnouncerTests(unittest.TestCase):

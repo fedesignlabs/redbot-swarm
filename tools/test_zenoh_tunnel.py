@@ -1,7 +1,6 @@
 """Linux integration test using an isolated SSH daemon and runtime systemd unit."""
 
 import os
-from pathlib import Path
 import pwd
 import shutil
 import signal
@@ -13,6 +12,7 @@ import threading
 import time
 import unittest
 import uuid
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,7 +31,9 @@ class SupervisedTunnelTests(unittest.TestCase):
         if self.sshd_binary is None:
             self.fail("openssh-server is required")
         self.user = pwd.getpwnam(os.environ.get("SUDO_USER", "root"))
-        self.temp = tempfile.TemporaryDirectory(prefix="redbot-tunnel-test-", dir="/run")
+        self.temp = tempfile.TemporaryDirectory(
+            prefix="redbot-tunnel-test-", dir="/run"
+        )
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
         self.base.chmod(0o755)
@@ -72,14 +74,22 @@ class SupervisedTunnelTests(unittest.TestCase):
             "PubkeyAuthentication yes\nUsePAM yes\nStrictModes yes\n"
             "PermitRootLogin prohibit-password\nLogLevel ERROR\n"
         )
-        subprocess.run([self.sshd_binary, "-t", "-f", str(self.sshd_config)], check=True)
+        subprocess.run(
+            [self.sshd_binary, "-t", "-f", str(self.sshd_config)], check=True
+        )
         client = (ROOT / "config/zenoh-ssh.example.conf").read_text()
         for original, replacement in (
             ("HostName server-host", f"HostName 127.0.0.1\n    Port {self.ssh_port}"),
             ("User pfarkas", f"User {self.user.pw_name}"),
             ("IdentityFile ~/.ssh/redbot_zenoh_tunnel", f"IdentityFile {self.key}"),
-            ("UserKnownHostsFile ~/.ssh/known_hosts", f"UserKnownHostsFile {self.known_hosts}"),
-            ("127.0.0.1:7447 127.0.0.1:7447", f"127.0.0.1:{self.local_port} 127.0.0.1:{echo_port}"),
+            (
+                "UserKnownHostsFile ~/.ssh/known_hosts",
+                f"UserKnownHostsFile {self.known_hosts}",
+            ),
+            (
+                "127.0.0.1:7447 127.0.0.1:7447",
+                f"127.0.0.1:{self.local_port} 127.0.0.1:{echo_port}",
+            ),
         ):
             if original not in client:
                 self.fail("Production SSH configuration changed; update the fixture")
@@ -92,9 +102,9 @@ class SupervisedTunnelTests(unittest.TestCase):
         unit_path = Path("/run/systemd/system") / f"{name}@.service"
         self.addCleanup(self.remove_unit, unit_path)
         unit = (ROOT / "deploy/systemd/redbot-zenoh-tunnel@.service").read_text()
-        unit_path.write_text(unit.replace(
-            "/etc/redbot-swarm/zenoh-ssh-%i.conf", str(client_path)
-        ))
+        unit_path.write_text(
+            unit.replace("/etc/redbot-swarm/zenoh-ssh-%i.conf", str(client_path))
+        )
         subprocess.run(["systemctl", "daemon-reload"], check=True)
         subprocess.run(["systemctl", "enable", "--runtime", self.unit], check=True)
         subprocess.run(["systemctl", "is-enabled", self.unit], check=True)
@@ -117,10 +127,12 @@ class SupervisedTunnelTests(unittest.TestCase):
             return sock.getsockname()[1]
 
     def restarts(self):
-        return int(subprocess.check_output(
-            ["systemctl", "show", self.unit, "--property=NRestarts", "--value"],
-            text=True,
-        ).strip())
+        return int(
+            subprocess.check_output(
+                ["systemctl", "show", self.unit, "--property=NRestarts", "--value"],
+                text=True,
+            ).strip()
+        )
 
     def wait_for(self, predicate, timeout=30):
         deadline = time.monotonic() + timeout
@@ -135,7 +147,9 @@ class SupervisedTunnelTests(unittest.TestCase):
 
     def forwarded(self):
         try:
-            with socket.create_connection(("127.0.0.1", self.local_port), timeout=1) as sock:
+            with socket.create_connection(
+                ("127.0.0.1", self.local_port), timeout=1
+            ) as sock:
                 sock.sendall(b"probe\n")
                 with sock.makefile("rb") as stream:
                     return stream.readline() == b"redbot-tunnel\n"
@@ -154,7 +168,8 @@ class SupervisedTunnelTests(unittest.TestCase):
         before = self.restarts()
         self.sshd = subprocess.Popen(
             [self.sshd_binary, "-D", "-e", "-f", str(self.sshd_config)],
-            stdout=self.sshd_log, stderr=subprocess.STDOUT,
+            stdout=self.sshd_log,
+            stderr=subprocess.STDOUT,
         )
         self.wait_for(lambda: self.restarts() >= before + 2)
         self.assertFalse(self.forwarded(), "Unknown host key must block the tunnel")

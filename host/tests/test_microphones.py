@@ -1,9 +1,9 @@
-from array import array
 import io
 import math
 import threading
 import time
 import unittest
+from array import array
 from unittest.mock import Mock, patch
 
 from redbot_swarm.microphones import (
@@ -14,7 +14,9 @@ from redbot_swarm.microphones import (
 )
 
 
-def stereo_chunk(left_amplitude: float, right_amplitude: float, offset: int = 0) -> bytes:
+def stereo_chunk(
+    left_amplitude: float, right_amplitude: float, offset: int = 0
+) -> bytes:
     samples = array("i")
     for index in range(SAMPLE_RATE_HZ):
         wave = math.sin(2.0 * math.pi * 440.0 * index / SAMPLE_RATE_HZ)
@@ -56,7 +58,7 @@ class MicrophoneMonitorTests(unittest.TestCase):
         released = threading.Event()
         audio = stereo_chunk(0.1, 0.01)
         chunks = [
-            audio[start:start + CHUNK_BYTES]
+            audio[start : start + CHUNK_BYTES]
             for start in range(0, len(audio), CHUNK_BYTES)
         ]
         session = Mock(live=True)
@@ -101,9 +103,11 @@ class MicrophoneMonitorTests(unittest.TestCase):
             (Mock(side_effect=FileNotFoundError("arecord")), "could not start"),
             (Mock(return_value=failed), "status 1"),
         ):
-            with self.subTest(message=message), patch(
-                "redbot_swarm.microphones.subprocess.Popen", popen
-            ), self.assertLogs("redbot_swarm.microphones", "WARNING"):
+            with (
+                self.subTest(message=message),
+                patch("redbot_swarm.microphones.subprocess.Popen", popen),
+                self.assertLogs("redbot_swarm.microphones", "WARNING"),
+            ):
                 monitor = MicrophoneMonitor("plughw:1")
                 monitor.start()
                 try:

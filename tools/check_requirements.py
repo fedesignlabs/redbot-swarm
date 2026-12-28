@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TEST_GLOBS = (
     "host/tests/test_*.py",
     "server/tests/test_*.py",
+    "tests/sil/test_*.py",
     "tools/test_*.py",
     "firmware/tests/test_*.c",
 )
@@ -23,9 +24,7 @@ def check(root: Path) -> tuple[list[str], int]:
     errors: list[str] = []
     requirements: dict[str, tuple[str, list[str]]] = {}
     document = root / "docs" / "REQUIREMENTS.md"
-    for number, line in enumerate(
-        document.read_text(encoding="utf-8").splitlines(), 1
-    ):
+    for number, line in enumerate(document.read_text(encoding="utf-8").splitlines(), 1):
         if not ROW.match(line):
             continue
         where = f"docs/REQUIREMENTS.md:{number}"

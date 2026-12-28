@@ -1,26 +1,42 @@
 import asyncio
-from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 import hmac
-from importlib.metadata import PackageNotFoundError, version
 import json
 import os
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Response, WebSocket, WebSocketDisconnect, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
 from fastapi.responses import HTMLResponse
 from redbot_swarm.audio import AUDIO_FRAME_BYTES
 from redbot_swarm.motion.forward_task import (
-    DEFAULT_FORWARD_DURATION_S, DEFAULT_FORWARD_SPEED_M_S, FORWARD_TASK_TYPE,
-    MAX_FORWARD_DURATION_S, MAX_FORWARD_SPEED_M_S, ForwardTaskParameters,
+    DEFAULT_FORWARD_DURATION_S,
+    DEFAULT_FORWARD_SPEED_M_S,
+    FORWARD_TASK_TYPE,
+    MAX_FORWARD_DURATION_S,
+    MAX_FORWARD_SPEED_M_S,
+    ForwardTaskParameters,
 )
 from redbot_swarm.remote.keys import velocity_command_key
 
 from redbot_swarm_server.bus import ServerBus
 from redbot_swarm_server.director import (
-    DIRECTOR_ID, DirectorConflictError, DirectorManager, RangeLedDirector,
+    DIRECTOR_ID,
+    DirectorConflictError,
+    DirectorManager,
+    RangeLedDirector,
 )
 from redbot_swarm_server.models import (
     CameraCommandRequest,
@@ -157,7 +173,9 @@ def create_app(
 
     async def accept_operator(websocket: WebSocket) -> bool:
         origin = websocket.headers.get("origin")
-        if origin is not None and urlparse(origin).netloc != websocket.headers.get("host"):
+        if origin is not None and urlparse(origin).netloc != websocket.headers.get(
+            "host"
+        ):
             await websocket.close(code=1008)
             return False
         await websocket.accept()
@@ -221,7 +239,8 @@ def create_app(
                 return
             capabilities = await asyncio.to_thread(audio_capabilities, robot_id)
             channel = await asyncio.to_thread(
-                app.state.bus.open_audio, robot_id,
+                app.state.bus.open_audio,
+                robot_id,
                 lambda frame: loop.call_soon_threadsafe(enqueue, frame),
             )
         except (WebSocketDisconnect, TimeoutError):
@@ -299,8 +318,11 @@ def create_app(
         if request.director_id != DIRECTOR_ID:
             raise HTTPException(status_code=422, detail="unknown director")
         robot = next(
-            (item for item in store.list_robots(stale_after_seconds)
-             if item["robot_id"] == request.robot_id),
+            (
+                item
+                for item in store.list_robots(stale_after_seconds)
+                if item["robot_id"] == request.robot_id
+            ),
             None,
         )
         info = store.get_robot_info(request.robot_id)
@@ -308,7 +330,8 @@ def create_app(
             raise HTTPException(status_code=409, detail="robot is offline or unknown")
         if info is None or not {"leds", "front_range"}.issubset(info["capabilities"]):
             raise HTTPException(
-                status_code=409, detail="robot must report leds and front_range capabilities"
+                status_code=409,
+                detail="robot must report leds and front_range capabilities",
             )
         import zenoh
 
@@ -317,7 +340,9 @@ def create_app(
         except DirectorConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except zenoh.ZError as exc:
-            raise HTTPException(status_code=503, detail="director could not connect to Zenoh") from exc
+            raise HTTPException(
+                status_code=503, detail="director could not connect to Zenoh"
+            ) from exc
         return app.state.director_manager.status()
 
     @app.post("/api/directors/stop", dependencies=[Depends(require_auth)])
@@ -334,18 +359,31 @@ def create_app(
 
     @app.get("/api/task-types", dependencies=[Depends(require_auth)])
     def task_types() -> list[dict[str, Any]]:
-        return [{
-            "id": FORWARD_TASK_TYPE,
-            "name": "Forward until obstacle",
-            "capabilities": ["drive_open_loop", "front_range"],
-            "parameters": [
-                {"name": "speed_m_s", "label": "Speed (m/s)", "default": DEFAULT_FORWARD_SPEED_M_S,
-                 "minimum": 0.0, "exclusive_minimum": True, "maximum": MAX_FORWARD_SPEED_M_S},
-                {"name": "max_duration_s", "label": "Maximum duration (seconds)",
-                 "default": DEFAULT_FORWARD_DURATION_S, "minimum": 1.0,
-                 "exclusive_minimum": False, "maximum": MAX_FORWARD_DURATION_S},
-            ],
-        }]
+        return [
+            {
+                "id": FORWARD_TASK_TYPE,
+                "name": "Forward until obstacle",
+                "capabilities": ["drive_open_loop", "front_range"],
+                "parameters": [
+                    {
+                        "name": "speed_m_s",
+                        "label": "Speed (m/s)",
+                        "default": DEFAULT_FORWARD_SPEED_M_S,
+                        "minimum": 0.0,
+                        "exclusive_minimum": True,
+                        "maximum": MAX_FORWARD_SPEED_M_S,
+                    },
+                    {
+                        "name": "max_duration_s",
+                        "label": "Maximum duration (seconds)",
+                        "default": DEFAULT_FORWARD_DURATION_S,
+                        "minimum": 1.0,
+                        "exclusive_minimum": False,
+                        "maximum": MAX_FORWARD_DURATION_S,
+                    },
+                ],
+            }
+        ]
 
     @app.get(
         "/api/robots/{robot_id}/leds",
@@ -385,15 +423,18 @@ def create_app(
     def get_camera(robot_id: str) -> dict[str, Any]:
         _validate_robot_id(robot_id)
         command = store.get_camera_command(robot_id) or {
-            "enabled": False, "fps": None, "width": None,
-            "height": None, "quality": None,
+            "enabled": False,
+            "fps": None,
+            "width": None,
+            "height": None,
+            "quality": None,
         }
         frame = app.state.bus.latest_camera_frame(robot_id) if app.state.bus else None
         frame_age = None
         if frame is not None:
             frame_age = max(
                 0.0,
-                (datetime.now(timezone.utc) - frame.received_at).total_seconds(),
+                (datetime.now(UTC) - frame.received_at).total_seconds(),
             )
         return {
             "robot_id": robot_id,
@@ -448,7 +489,7 @@ def create_app(
         frame = app.state.bus.latest_camera_frame(robot_id) if app.state.bus else None
         if frame is None:
             raise HTTPException(status_code=404, detail="no camera frame received")
-        age = (datetime.now(timezone.utc) - frame.received_at).total_seconds()
+        age = (datetime.now(UTC) - frame.received_at).total_seconds()
         if age > 5.0:
             raise HTTPException(status_code=404, detail="camera frame is stale")
         return Response(

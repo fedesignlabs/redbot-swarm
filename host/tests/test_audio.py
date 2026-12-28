@@ -1,7 +1,7 @@
-from array import array
 import threading
 import time
 import unittest
+from array import array
 from unittest.mock import Mock, patch
 
 from redbot_swarm.audio import (
@@ -10,8 +10,8 @@ from redbot_swarm.audio import (
     MAX_QUEUED_FRAMES,
     MIC_GAIN,
     AudioSession,
-    SpeechDownmixer,
     Speaker,
+    SpeechDownmixer,
 )
 from redbot_swarm.microphones import CHUNK_BYTES
 
@@ -34,9 +34,10 @@ def wait_until(condition) -> None:
 
 class SpeechDownmixerTests(unittest.TestCase):
     def test_downsamples_applies_gain_and_removes_offset(self) -> None:
-        frame = array("h", SpeechDownmixer().convert(
-            square_chunk(100 * 65536, offset=500 * 65536)
-        ))
+        frame = array(
+            "h",
+            SpeechDownmixer().convert(square_chunk(100 * 65536, offset=500 * 65536)),
+        )
         self.assertEqual(len(frame), FRAME_SAMPLES)
         self.assertAlmostEqual(max(frame), 100 * MIC_GAIN, delta=2)
         self.assertAlmostEqual(min(frame), -100 * MIC_GAIN, delta=2)
@@ -112,9 +113,13 @@ class SpeakerTests(unittest.TestCase):
 
     def test_playback_failure_is_logged_and_recovers(self) -> None:
         speaker = Speaker(threading.Lock())
-        with patch(
-            "redbot_swarm.audio.subprocess.Popen", side_effect=FileNotFoundError("aplay")
-        ), self.assertLogs("redbot_swarm.audio", "WARNING"):
+        with (
+            patch(
+                "redbot_swarm.audio.subprocess.Popen",
+                side_effect=FileNotFoundError("aplay"),
+            ),
+            self.assertLogs("redbot_swarm.audio", "WARNING"),
+        ):
             speaker.start()
             try:
                 speaker.play(b"one")

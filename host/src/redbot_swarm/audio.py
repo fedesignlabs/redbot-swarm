@@ -22,12 +22,15 @@ MAX_QUEUED_FRAMES = 10
 
 
 def chime_frames() -> list[bytes]:
-    samples = array("h", (
-        int(6000 * math.sin(2.0 * math.pi * 880.0 * index / SPEECH_RATE_HZ))
-        for index in range(FRAME_SAMPLES * 5)
-    )).tobytes()
+    samples = array(
+        "h",
+        (
+            int(6000 * math.sin(2.0 * math.pi * 880.0 * index / SPEECH_RATE_HZ))
+            for index in range(FRAME_SAMPLES * 5)
+        ),
+    ).tobytes()
     return [
-        samples[start:start + AUDIO_FRAME_BYTES]
+        samples[start : start + AUDIO_FRAME_BYTES]
         for start in range(0, len(samples), AUDIO_FRAME_BYTES)
     ]
 
@@ -42,20 +45,27 @@ class SpeechDownmixer:
         samples = array("i", chunk)
         sums = [
             a + b + c + d + e + f
-            for a, b, c, d, e, f in zip(*(samples[start::6] for start in range(6)))
+            for a, b, c, d, e, f in zip(
+                *(samples[start::6] for start in range(6)), strict=False
+            )
         ]
         mean = sum(sums) / len(sums)
         # A slow average removes DC offset without steps between frames.
         self._offset = (
-            mean if self._offset is None
+            mean
+            if self._offset is None
             else self._offset + 0.05 * (mean - self._offset)
         )
         offset = int(self._offset)
-        return array("h", [
-            value if -32768 <= (value := (total - offset) // DOWNMIX_DIVISOR) <= 32767
-            else (32767 if value > 0 else -32768)
-            for total in sums
-        ]).tobytes()
+        return array(
+            "h",
+            [
+                value
+                if -32768 <= (value := (total - offset) // DOWNMIX_DIVISOR) <= 32767
+                else (32767 if value > 0 else -32768)
+                for total in sums
+            ],
+        ).tobytes()
 
 
 class Speaker:
@@ -120,9 +130,18 @@ class Speaker:
     def _play_burst(self, frame: bytes | None) -> None:
         process = subprocess.Popen(
             [
-                "aplay", "-q", "-t", "raw", "-f", "S16_LE", "-c", "1",
-                "-r", str(SPEECH_RATE_HZ),
-                "--buffer-time=200000", "--period-time=40000",
+                "aplay",
+                "-q",
+                "-t",
+                "raw",
+                "-f",
+                "S16_LE",
+                "-c",
+                "1",
+                "-r",
+                str(SPEECH_RATE_HZ),
+                "--buffer-time=200000",
+                "--period-time=40000",
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
@@ -130,6 +149,7 @@ class Speaker:
             # The default 64 KiB pipe would hide two seconds of delay.
             pipesize=4096,
         )
+        assert process.stdin is not None
         try:
             while frame is not None and not self._stop.is_set():
                 process.stdin.write(frame)
@@ -161,9 +181,7 @@ class AudioSession:
 
     def renew(self, active: bool) -> None:
         starting = active and not self.live
-        self._live_until = (
-            time.monotonic() + SESSION_LEASE_SECONDS if active else 0.0
-        )
+        self._live_until = time.monotonic() + SESSION_LEASE_SECONDS if active else 0.0
         if starting:
             LOGGER.warning("Live audio session started")
             if self._speaker is not None:
