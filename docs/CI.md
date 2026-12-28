@@ -52,7 +52,7 @@ flowchart TB
 
     subgraph tests["Python test suites"]
         direction LR
-        host["Host tests<br/>host/tests"] --- server["Server tests<br/>server/tests"]
+        host["Host tests<br/>host/tests"] --- server["Server tests<br/>server/tests"] --- sil["Software-in-the-loop tests<br/>tests/sil"]
     end
 
     subgraph firmware["Firmware checks"]
@@ -74,7 +74,7 @@ flowchart TB
 flowchart LR
     subgraph inputs["Repository inputs"]
         wf[".github/workflows/ci.yml"]
-        pysrc["host/ · server/ · tools/"]
+        pysrc["host/ · server/ · tests/ · tools/"]
         fwcore["firmware/src · drivers · include"]
         picoproj["firmware/pico2_controller<br/>firmware/hardware_check"]
         protofile["proto/redbot/v1/robot.proto<br/>host/src/redbot/v1/robot_pb2.py"]
@@ -92,6 +92,9 @@ flowchart LR
     fwcore --> j_cppcheck["cppcheck"]
     fwcore --> j_tidy["clang-tidy"]
     picoproj --> j_pico["Pico build matrix"]
+    pysrc --> j_sil["Software-in-the-loop tests"]
+    fwcore --> j_sil
+    picoproj --> j_sil
     protofile --> j_proto["Protobuf contract generation"]
     unit --> j_tunnel["Supervised SSH tunnel"]
     req --> j_req["Requirement links"]
@@ -113,6 +116,7 @@ job name as shown in GitHub Actions, its key, timeout and purpose.
 | `host-tests` | Host tests (Python) | 10 min | Unit tests for `host/` |
 | `server-tests` | Server tests (Python) | 10 min | Unit and integration tests for `server/` |
 | `firmware-tests` | Firmware core tests (C) | 10 min | Portable C tests under ASan and UBSan |
+| `sil-tests` | Software-in-the-loop tests | 10 min | Run the server, Zero agent and Pico controller code together |
 | `firmware-static-analysis` | Firmware static analysis (cppcheck) | 10 min | Static analysis of the firmware core and drivers |
 | `firmware-clang-tidy` | Firmware static analysis (clang-tidy) | 10 min | Clang analyzer and bug-finding checks on the firmware core |
 | `pico-build` | Pico build (`${{ matrix.name }}`) | 15 min | Cross-compile the Pico targets and upload firmware |
@@ -121,12 +125,12 @@ job name as shown in GitHub Actions, its key, timeout and purpose.
 
 ### Lint (Ruff) — `lint`
 
-Lints and format-checks the Python code in `host`, `server` and `tools`
-(package `ruff>=0.9,<1`, Python 3.11):
+Lints and format-checks the Python code in `host`, `server`, `tests` and
+`tools` (package `ruff>=0.9,<1`, Python 3.11):
 
 ```sh
-ruff check host server tools
-ruff format --check host server tools
+ruff check host server tests tools
+ruff format --check host server tests tools
 ```
 
 Both commands read the repository [`ruff.toml`](../ruff.toml):
@@ -219,8 +223,8 @@ python tools/check_requirements.py
 ```
 
 The script parses [REQUIREMENTS.md](REQUIREMENTS.md) and the `Verifies:` tags
-in `host/tests/test_*.py`, `server/tests/test_*.py`, `tools/test_*.py` and
-`firmware/tests/test_*.c`. It rejects unknown requirement IDs, tags that are
+in `host/tests/test_*.py`, `server/tests/test_*.py`, `tests/sil/test_*.py`,
+`tools/test_*.py` and `firmware/tests/test_*.c`. It rejects unknown requirement IDs, tags that are
 not directly above a test, implemented requirements that claim `Test` without
 a tagged test, and tagged tests for requirements that do not list `Test`. It
 confirms the links exist; judging whether a test is adequate remains a review
@@ -285,6 +289,25 @@ guard, COBS/CRC packet protocol, the motor watchdog, and the HC-SR04, MPU-6050
 and SHT41 drivers. The shared UART vectors in
 `protocol/uart_v1_test_vectors.tsv` are exercised by both this C suite and the
 host Python suite. The suite does not need the Pico SDK or connected hardware.
+
+### Software-in-the-loop tests — `sil-tests`
+
+Builds the Pico controller as a Linux program and runs it with the real server
+and Zero agent. The job checks out FreeRTOS-Kernel `V11.3.3` for its POSIX
+port; the Pico SDK is not needed. To run it on Linux or WSL, with
+`FREERTOS_KERNEL_PATH` set to a kernel checkout:
+
+```sh
+python -m pip install -e ./host -e ./server
+cmake -S firmware/sim -B build/sim -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/sim --parallel
+REDBOT_PICO_SIM="$PWD/build/sim/redbot_pico_sim" python -m unittest discover -s tests/sil -v
+```
+
+The test is skipped when `REDBOT_PICO_SIM` is not set. It queues a forward task
+through the HTTP API and checks the simulated motor outputs as an obstacle
+approaches. See [ARCHITECTURE.md](ARCHITECTURE.md#software-in-the-loop-test)
+for what is real and what is simulated.
 
 ### Firmware static analysis (cppcheck) — `firmware-static-analysis`
 
@@ -435,8 +458,8 @@ to them like any other pull request.
 
 | Check | Command |
 | --- | --- |
-| Ruff lint | `ruff check host server tools` |
-| Ruff format | `ruff format --check host server tools` |
+| Ruff lint | `ruff check host server tests tools` |
+| Ruff format | `ruff format --check host server tests tools` |
 | Type check | `python -m mypy` |
 | Dependency audit | `python -m pip_audit --skip-editable --desc` in an environment with the packages installed |
 | Workflow lint | `actionlint .github/workflows` (install shellcheck for script checks) |
@@ -444,12 +467,13 @@ to them like any other pull request.
 | Host tests | `$env:PYTHONPATH = "host\src"; python -m unittest discover -s host\tests -v` |
 | Server tests | `python -m unittest discover -s server\tests -v` |
 | Firmware core tests | the `cmake`, `cmake --build` and `ctest` commands in the `firmware-tests` section |
+| Software-in-the-loop tests | the commands in the `sil-tests` section, on Linux or WSL |
 | cppcheck | the `cppcheck` command in the `firmware-static-analysis` section |
 | clang-tidy | the `clang-tidy` command in the `firmware-clang-tidy` section |
 | Protobuf contracts | `python tools/generate_proto.py --cpp-out <directory>` then `c++ -std=c++17 -I<directory> -c <directory>/redbot/v1/robot.pb.cc -o robot.pb.o` |
 | SSH tunnel test | `sudo python3 tools/test_zenoh_tunnel.py` on Linux with systemd |
 
-`ruff format --check` verifies formatting; `ruff format host server tools`
+`ruff format --check` verifies formatting; `ruff format host server tests tools`
 rewrites the Python files to match [`ruff.toml`](../ruff.toml).
 
 ## Changing the pipeline

@@ -30,10 +30,10 @@ jobs:
         run: python -m pip install "ruff>=0.9,<1"
 
       - name: Check lint rules
-        run: ruff check host server tools
+        run: ruff check host server tests tools
 
       - name: Check formatting
-        run: ruff format --check host server tools
+        run: ruff format --check host server tests tools
 
   typecheck:
     name: Type check (mypy)
@@ -164,6 +164,38 @@ jobs:
 
       - name: Run tests
         run: ctest --test-dir firmware/build --output-on-failure --no-tests=error --timeout 60
+
+  sil-tests:
+    name: Software-in-the-loop tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: FreeRTOS/FreeRTOS-Kernel
+          ref: V11.3.3
+          path: deps/FreeRTOS-Kernel
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install host and server
+        run: python -m pip install -e ./host -e ./server
+
+      - name: Build simulated Pico
+        env:
+          FREERTOS_KERNEL_PATH: ${{ github.workspace }}/deps/FreeRTOS-Kernel
+        run: |
+          cmake -S firmware/sim -B build/sim -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build/sim --parallel
+
+      - name: Run tests
+        env:
+          REDBOT_PICO_SIM: ${{ github.workspace }}/build/sim/redbot_pico_sim
+        run: python -m unittest discover -s tests/sil -v
 
   firmware-static-analysis:
     name: Firmware static analysis (cppcheck)

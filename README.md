@@ -82,7 +82,9 @@ the weekly schedule, keeps them current through Dependabot in
 `.github/dependabot.yml`, runs cppcheck and clang-tidy on the firmware core, and
 cross-compiles the bench controller for the Pico 2 and Pico 2 W and the hardware
 check for the Pico 2 W. The firmware core tests run with AddressSanitizer and
-UndefinedBehaviorSanitizer enabled. CI does not run the firmware on hardware.
+UndefinedBehaviorSanitizer enabled. A software-in-the-loop test runs the server,
+Zero agent and Pico controller code together on Linux. CI does not run the
+firmware on hardware.
 See [docs/CI.md](docs/CI.md) for the pipeline diagram, what each job checks,
 and how to run the same checks locally.
 
