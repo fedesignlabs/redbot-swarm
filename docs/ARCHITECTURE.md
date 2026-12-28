@@ -378,6 +378,11 @@ The `imu` task also reads the optional SHT41 every five seconds. The Zero
 reports temperature and relative humidity as `sensors.environment`, with an
 explicit status for errors and stale data.
 
+The same task reads the optional INA260 five times a second. The Zero reports
+its latest voltage and current as `sensors.power`, with the same status values.
+These readings are for display only: nothing stops the motors or changes robot
+health on low voltage or high current.
+
 ### Software-in-the-loop test
 
 `tests/sil` runs the server, `redbot-agent` and the Pico controller's `main.c`

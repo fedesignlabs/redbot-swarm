@@ -1,6 +1,7 @@
 #include "hardware/i2c.h"
 #include "hardware/pwm.h"
 #include "hcsr04.h"
+#include "ina260.h"
 #include "mpu6050.h"
 #include "pico/stdio_uart.h"
 #include "pico/stdlib.h"
@@ -35,6 +36,7 @@ enum {
     IMU_WHO_AM_I = 0x75,
     IMU_TIMEOUT_US = 3000,
     SHT41_ADDRESS = 0x44,
+    INA260_ADDRESS = 0x40,
 };
 
 typedef struct {
@@ -355,6 +357,46 @@ static void report_environment(void) {
            fmin(fmax(-6.0 + 125.0 * sample.humidity_raw / 65535.0, 0.0), 100.0));
 }
 
+static bool ina260_read_register(uint8_t reg, uint8_t *data, size_t length) {
+    return i2c_write_timeout_us(
+               i2c1, INA260_ADDRESS, &reg, 1, true, IMU_TIMEOUT_US
+           ) == 1 &&
+           i2c_read_timeout_us(
+               i2c1, INA260_ADDRESS, data, length, false, IMU_TIMEOUT_US
+           ) == (int)length;
+}
+
+static bool ina260_write_register(uint8_t reg, uint16_t value) {
+    const uint8_t data[] = {reg, (uint8_t)(value >> 8), (uint8_t)value};
+    return i2c_write_timeout_us(
+        i2c1, INA260_ADDRESS, data, sizeof(data), false, IMU_TIMEOUT_US
+    ) == (int)sizeof(data);
+}
+
+static void report_power(void) {
+    static const ina260_bus_t bus = {ina260_read_register, ina260_write_register};
+    static bool ready;
+    if (!ready) {
+        ready = ina260_initialize(&bus);
+        if (ready) {
+            printf("INA260 initialized\n");
+        } else {
+            printf("INA260 ERROR: not identified at 0x%02x; "
+                   "check power, SDA, SCL, A0, and A1\n", INA260_ADDRESS);
+        }
+        // The first average is not complete until the next report.
+        return;
+    }
+    ina260_sample_t sample;
+    if (!ina260_read(&bus, &sample)) {
+        printf("INA260 ERROR: sample read failed; reinitializing\n");
+        ready = false;
+        return;
+    }
+    printf("INA260 %.2f V, %.3f A\n",
+           sample.voltage_raw * 0.00125, sample.current_raw * 0.00125);
+}
+
 static void initialize_sensors(void) {
     initialize_output(REDBOT_PIN_RANGE_TRIGGER);
     gpio_init(REDBOT_PIN_RANGE_ECHO);
@@ -396,6 +438,7 @@ int main(void) {
             report_range();
             report_imu();
             report_environment();
+            report_power();
         }
         sleep_ms(1);
     }
