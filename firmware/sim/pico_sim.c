@@ -16,14 +16,29 @@
 enum {
     GPIO_COUNT = 30,
     ECHO_DELAY_US = 500,
-    WATCHDOG_EXIT_CODE = 3,
+    MPU6050_ADDRESS = 0x68,
+    MPU6050_DATA = 0x3b,
+    MPU6050_DATA_END = 0x49,
+    MPU6050_POWER = 0x6b,
+    MPU6050_SLEEP = 0x40,
+    MPU6050_IDENTITY = 0x75,
+    SHT41_ADDRESS = 0x44,
+    SHT41_MEASURE = 0xfd,
+    SHT41_MEASURE_US = 8300,
 };
+
+#define WATCHDOG_RESET_ARG "--watchdog-reset"
 
 // Shared with the test process; tests/sil/test_sil.py mirrors this layout.
 typedef struct {
     int32_t range_mm; // Negative: no echo.
     int32_t inputs[GPIO_COUNT];
     int32_t outputs[GPIO_COUNT];
+    int32_t imu_connected;
+    int32_t imu_raw[6]; // Accelerometer x, y, z, then gyroscope x, y, z.
+    int32_t sht41_connected;
+    int32_t sht41_corrupt;
+    int32_t sht41_raw[2]; // Temperature, humidity.
 } sim_state_t;
 
 struct uart_inst {
@@ -65,9 +80,14 @@ static uint8_t rx_buffer[64];
 static size_t rx_position;
 static size_t rx_length;
 
+static uint8_t mpu6050_registers[256] = {[MPU6050_POWER] = MPU6050_SLEEP};
+static uint8_t mpu6050_pointer;
+static uint64_t sht41_ready_us;
+
 static volatile bool watchdog_enabled;
 static volatile uint64_t watchdog_deadline_us;
 static uint32_t watchdog_delay_ms;
+static char *watchdog_reset_argv[5];
 
 int redbot_controller_main(void);
 
@@ -96,6 +116,10 @@ void busy_wait_us_32(uint32_t duration_us) {
 }
 
 void tight_loop_contents(void) {
+    // A halted Pico loses incoming bytes; it does not block the sender.
+    uint8_t discarded[64];
+    while (read(uart1->fd, discarded, sizeof(discarded)) > 0) {
+    }
     usleep(1000);
 }
 
@@ -292,27 +316,93 @@ uint i2c_init(i2c_inst_t *i2c, uint baudrate) {
     return baudrate;
 }
 
-// No I2C sensors are fitted, so every transfer fails as an unanswered address.
+static bool i2c_device_answers(uint8_t address) {
+    if (address == MPU6050_ADDRESS) {
+        if (state->imu_connected == 0) {
+            // Losing power puts the sensor back to sleep.
+            mpu6050_registers[MPU6050_POWER] = MPU6050_SLEEP;
+        }
+        return state->imu_connected != 0;
+    }
+    return address == SHT41_ADDRESS && state->sht41_connected != 0;
+}
+
+static uint8_t mpu6050_register(uint8_t reg) {
+    if (reg == MPU6050_IDENTITY) {
+        return MPU6050_ADDRESS;
+    }
+    if (reg < MPU6050_DATA || reg >= MPU6050_DATA_END) {
+        return mpu6050_registers[reg];
+    }
+    const int offset = reg - MPU6050_DATA;
+    const int word = offset / 2;
+    // Word 3 is the chip temperature, which the driver ignores.
+    if (word == 3 || (mpu6050_registers[MPU6050_POWER] & MPU6050_SLEEP) != 0) {
+        return 0;
+    }
+    const uint16_t value = (uint16_t)state->imu_raw[word < 3 ? word : word - 1];
+    return (uint8_t)(offset % 2 == 0 ? value >> 8 : value);
+}
+
+static uint8_t sht41_crc(const uint8_t *data) {
+    uint8_t crc = 0xff;
+    for (int i = 0; i < 2; ++i) {
+        crc ^= data[i];
+        for (int bit = 0; bit < 8; ++bit) {
+            crc = (uint8_t)((crc << 1) ^ ((crc & 0x80) != 0 ? 0x31 : 0));
+        }
+    }
+    return crc;
+}
+
 int i2c_write_timeout_us(i2c_inst_t *i2c, uint8_t address, const uint8_t *data,
                          size_t length, bool nostop, uint timeout_us) {
     (void)i2c;
-    (void)address;
-    (void)data;
-    (void)length;
     (void)nostop;
     (void)timeout_us;
-    return -1;
+    if (!i2c_device_answers(address) || length == 0U) {
+        return -1;
+    }
+    if (address == MPU6050_ADDRESS) {
+        mpu6050_pointer = data[0];
+        for (size_t i = 1; i < length; ++i) {
+            mpu6050_registers[mpu6050_pointer++] = data[i];
+        }
+    } else if (data[0] == SHT41_MEASURE) {
+        sht41_ready_us = get_absolute_time() + SHT41_MEASURE_US;
+    }
+    return (int)length;
 }
 
 int i2c_read_timeout_us(i2c_inst_t *i2c, uint8_t address, uint8_t *data,
                         size_t length, bool nostop, uint timeout_us) {
     (void)i2c;
-    (void)address;
-    (void)data;
-    (void)length;
     (void)nostop;
     (void)timeout_us;
-    return -1;
+    if (!i2c_device_answers(address)) {
+        return -1;
+    }
+    if (address == MPU6050_ADDRESS) {
+        for (size_t i = 0; i < length; ++i) {
+            data[i] = mpu6050_register(mpu6050_pointer++);
+        }
+        return (int)length;
+    }
+    if (sht41_ready_us == 0U || get_absolute_time() < sht41_ready_us ||
+        length != 6U) {
+        return -1;
+    }
+    sht41_ready_us = 0;
+    for (int i = 0; i < 2; ++i) {
+        uint8_t *const word = &data[i * 3];
+        word[0] = (uint8_t)(state->sht41_raw[i] >> 8);
+        word[1] = (uint8_t)state->sht41_raw[i];
+        word[2] = sht41_crc(word);
+    }
+    if (state->sht41_corrupt != 0) {
+        data[1] ^= 1U;
+    }
+    return (int)length;
 }
 
 void watchdog_enable(uint32_t delay_ms, bool pause_on_debug) {
@@ -331,7 +421,7 @@ void watchdog_update(void) {
 }
 
 bool watchdog_enable_caused_reboot(void) {
-    return false;
+    return watchdog_hw->scratch[4] != 0U;
 }
 
 static void deliver_echo_edge(uint32_t event, uint64_t time_us) {
@@ -352,7 +442,8 @@ void vApplicationTickHook(void) {
             state->outputs[gpio] = 0;
         }
         (void)!write(STDERR_FILENO, message, sizeof(message) - 1U);
-        _exit(WATCHDOG_EXIT_CODE);
+        execv("/proc/self/exe", watchdog_reset_argv);
+        _exit(1);
     }
     if (uart_rx_irq_enabled && irq_enabled[UART1_IRQ]) {
         irq_handlers[UART1_IRQ]();
@@ -365,17 +456,24 @@ void vApplicationTickHook(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) {
+    const bool watchdog_reset =
+        argc == 4 && strcmp(argv[3], WATCHDOG_RESET_ARG) == 0;
+    if (argc != 3 && !watchdog_reset) {
         fprintf(stderr, "usage: %s UART_FD STATE_FILE\n", argv[0]);
         return 2;
     }
+    watchdog_hw->scratch[4] = watchdog_reset;
+    for (int i = 0; i < 3; ++i) {
+        watchdog_reset_argv[i] = argv[i];
+    }
+    watchdog_reset_argv[3] = WATCHDOG_RESET_ARG;
     uart1_instance.fd = atoi(argv[1]);
     const int flags = fcntl(uart1_instance.fd, F_GETFL);
     if (flags < 0 || fcntl(uart1_instance.fd, F_SETFL, flags | O_NONBLOCK) < 0) {
         perror("UART_FD");
         return 2;
     }
-    const int state_fd = open(argv[2], O_RDWR);
+    const int state_fd = open(argv[2], O_RDWR | O_CLOEXEC);
     if (state_fd < 0 || lseek(state_fd, 0, SEEK_END) != (off_t)sizeof(sim_state_t)) {
         fprintf(stderr, "STATE_FILE must be a %zu-byte file\n", sizeof(sim_state_t));
         return 2;
