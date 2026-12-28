@@ -1,28 +1,41 @@
 import logging
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from threading import Lock
+from typing import Any
 
+import zenoh
 from google.protobuf.message import DecodeError
 from pydantic import ValidationError
-import zenoh
-
 from redbot.v1.robot_pb2 import (
-    CameraCommand, NextTaskReply, RobotInfo, RobotState,
-    TaskStatusUpdate as TaskStatusMessage,
+    NextTaskReply,
+    RobotInfo,
+    RobotState,
 )
+from redbot.v1.robot_pb2 import TaskStatusUpdate as TaskStatusMessage
 from redbot_swarm.bus import (
-    SCHEMA_VERSION, camera_message, decode_message, led_message, open_bus,
-    robot_key, state_report, task_message,
+    SCHEMA_VERSION,
+    camera_message,
+    decode_message,
+    led_message,
+    open_bus,
+    robot_key,
+    state_report,
+    task_message,
 )
 from redbot_swarm.models import (
-    MAX_JPEG_BYTES, CameraSettings, LedLevels, is_valid_jpeg,
+    CameraSettings,
+    LedLevels,
+    is_valid_jpeg,
 )
 from redbot_swarm.robot_config import validate_capabilities
+
 from redbot_swarm_server.models import RobotStateReport, TaskStatusUpdate
 from redbot_swarm_server.store import (
-    InvalidTaskTransitionError, ServerStore, TaskNotFoundError,
+    InvalidTaskTransitionError,
+    ServerStore,
+    TaskNotFoundError,
     UnknownActiveTaskError,
 )
 
@@ -104,7 +117,12 @@ class ServerBus:
             message = decode_message(RobotState, sample.payload.to_bytes(), robot_id)
             report = RobotStateReport.model_validate(state_report(message))
             self.store.report_state(robot_id, report.model_dump())
-        except (DecodeError, ValueError, ValidationError, UnknownActiveTaskError) as exc:
+        except (
+            DecodeError,
+            ValueError,
+            ValidationError,
+            UnknownActiveTaskError,
+        ) as exc:
             LOGGER.warning("Discarded invalid robot state from bus: %s", exc)
         except sqlite3.Error:
             LOGGER.exception("Could not persist robot state from bus")
@@ -135,7 +153,9 @@ class ServerBus:
     def _send_led_reply(self, query: zenoh.Query) -> None:
         parts = str(query.key_expr).split("/")
         if len(parts) != 5:
-            LOGGER.warning("Discarded LED query without an exact robot key: %s", query.key_expr)
+            LOGGER.warning(
+                "Discarded LED query without an exact robot key: %s", query.key_expr
+            )
             return
         robot_id = parts[2]
         try:
@@ -147,7 +167,8 @@ class ServerBus:
                 if levels is not None:
                     message = led_message(robot_id, LedLevels(**levels))
                     query.reply(
-                        key, message.SerializeToString(),
+                        key,
+                        message.SerializeToString(),
                         encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
                     )
         except (ValueError, sqlite3.Error, zenoh.ZError):
@@ -167,7 +188,7 @@ class ServerBus:
                     LOGGER.warning("Discarded invalid camera frame from %s", robot_id)
                     return
                 self._camera_frames[robot_id] = LatestCameraFrame(
-                    bytes(jpeg), datetime.now(timezone.utc)
+                    bytes(jpeg), datetime.now(UTC)
                 )
             except Exception:
                 LOGGER.exception("Could not store camera frame")
@@ -184,7 +205,9 @@ class ServerBus:
     def _send_camera_reply(self, query: zenoh.Query) -> None:
         parts = str(query.key_expr).split("/")
         if len(parts) != 5:
-            LOGGER.warning("Discarded camera query without an exact robot key: %s", query.key_expr)
+            LOGGER.warning(
+                "Discarded camera query without an exact robot key: %s", query.key_expr
+            )
             return
         robot_id = parts[2]
         try:
@@ -200,12 +223,17 @@ class ServerBus:
                         CameraSettings(
                             fps=int(command["fps"]) if command.get("fps") else 0,
                             width=int(command["width"]) if command.get("width") else 0,
-                            height=int(command["height"]) if command.get("height") else 0,
-                            quality=int(command["quality"]) if command.get("quality") else 0,
+                            height=int(command["height"])
+                            if command.get("height")
+                            else 0,
+                            quality=int(command["quality"])
+                            if command.get("quality")
+                            else 0,
                         ),
                     )
                     query.reply(
-                        key, message.SerializeToString(),
+                        key,
+                        message.SerializeToString(),
                         encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
                     )
         except (ValueError, KeyError, sqlite3.Error, zenoh.ZError):
@@ -214,7 +242,9 @@ class ServerBus:
     def _task_query_robot_id(self, query: zenoh.Query, suffix: str) -> str | None:
         parts = str(query.key_expr).split("/")
         if len(parts) != 5:
-            LOGGER.warning("Discarded task query without an exact robot key: %s", query.key_expr)
+            LOGGER.warning(
+                "Discarded task query without an exact robot key: %s", query.key_expr
+            )
             return None
         try:
             if str(query.key_expr) != robot_key(parts[2], suffix):
@@ -239,7 +269,8 @@ class ServerBus:
             if task is not None:
                 reply.task.CopyFrom(task_message(robot_id, task))
             query.reply(
-                query.key_expr, reply.SerializeToString(),
+                query.key_expr,
+                reply.SerializeToString(),
                 encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
             )
         except (ValueError, sqlite3.Error):
@@ -263,14 +294,21 @@ class ServerBus:
             update = decode_message(
                 TaskStatusMessage, query.payload.to_bytes(), robot_id
             )
-            validated = TaskStatusUpdate(
-                status=update.status,
-                progress=update.progress if update.HasField("progress") else None,
-                message=update.message if update.HasField("message") else None,
+            validated = TaskStatusUpdate.model_validate(
+                {
+                    "status": update.status,
+                    "progress": update.progress
+                    if update.HasField("progress")
+                    else None,
+                    "message": update.message if update.HasField("message") else None,
+                }
             )
             task = self.store.update_task_status(
-                robot_id, update.task_id, validated.status,
-                validated.progress, validated.message,
+                robot_id,
+                update.task_id,
+                validated.status,
+                validated.progress,
+                validated.message,
             )
             query.reply(
                 query.key_expr,
@@ -278,7 +316,10 @@ class ServerBus:
                 encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
             )
         except (
-            DecodeError, ValueError, TaskNotFoundError, InvalidTaskTransitionError,
+            DecodeError,
+            ValueError,
+            TaskNotFoundError,
+            InvalidTaskTransitionError,
         ) as exc:
             LOGGER.warning("Rejected task status from robot %s: %s", robot_id, exc)
             self._reply_error(query, str(exc) or type(exc).__name__)
@@ -300,11 +341,12 @@ class ServerBus:
         with self._led_lock:
             self.store.set_led_levels(robot_id, levels)
             self._session.put(
-                key, message.SerializeToString(),
+                key,
+                message.SerializeToString(),
                 encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
             )
 
-    def set_camera_command(self, robot_id: str, command: dict[str, object]) -> None:
+    def set_camera_command(self, robot_id: str, command: dict[str, Any]) -> None:
         message = camera_message(
             robot_id,
             bool(command["enabled"]),
@@ -321,6 +363,7 @@ class ServerBus:
             if not command["enabled"]:
                 self._camera_frames.pop(robot_id, None)
             self._session.put(
-                key, message.SerializeToString(),
+                key,
+                message.SerializeToString(),
                 encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
             )

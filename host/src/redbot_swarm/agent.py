@@ -12,19 +12,19 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from redbot_swarm.buzzer import BuzzerError, GpioBuzzer
 from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
+from redbot_swarm.buzzer import BuzzerError, GpioBuzzer
 from redbot_swarm.camera import CameraStream, Picamera2Backend
 from redbot_swarm.microphones import MicrophoneMonitor
+from redbot_swarm.models import CameraSettings, WheelTargets
 from redbot_swarm.motion.forward_task import (
     FORWARD_TASK_TYPE,
-    ForwardTaskParameters,
     OBSTACLE_STOP_DISTANCE_MM,
     RANGE_FRESHNESS_SECONDS,
+    ForwardTaskParameters,
 )
-from redbot_swarm.models import CameraSettings, WheelTargets
 from redbot_swarm.robot_config import RobotConfig
-from redbot_swarm.task_audio import TaskAnnouncer, TaskAnnouncementError
+from redbot_swarm.task_audio import TaskAnnouncementError, TaskAnnouncer
 from redbot_swarm.uart import (
     PICO_TASKS,
     BenchSnapshot,
@@ -103,8 +103,7 @@ class AgentStateStore:
                 """
             )
             columns = {
-                row[1]
-                for row in connection.execute("PRAGMA table_info(agent_state)")
+                row[1] for row in connection.execute("PRAGMA table_info(agent_state)")
             }
             if "button_known" not in columns:
                 connection.execute(
@@ -325,7 +324,10 @@ class ZeroAgent:
         now = time.monotonic()
         firmware_cleared = False
         with self._sensor_lock:
-            if self._snapshot_boot_id is not None and snapshot.boot_id != self._snapshot_boot_id:
+            if (
+                self._snapshot_boot_id is not None
+                and snapshot.boot_id != self._snapshot_boot_id
+            ):
                 self._imu_sample = None
                 self._imu_received_at = None
                 self._environment_sample = None
@@ -406,7 +408,8 @@ class ZeroAgent:
             # The first report is the baseline, so frames cut short when the
             # agent or Pico starts mid-stream do not count as recent errors.
             if previous is not None and any(
-                current > earlier for current, earlier in zip(counters, previous)
+                current > earlier
+                for current, earlier in zip(counters, previous, strict=True)
             ):
                 self._link_errors_at = now
             self._link_error_counters = counters
@@ -440,7 +443,10 @@ class ZeroAgent:
         reasons = []
         tasks = {}
         for name, free_words, age_ms in zip(
-            PICO_TASKS, health.stack_free_words, health.task_age_ms
+            PICO_TASKS,
+            health.stack_free_words,
+            health.task_age_ms,
+            strict=True,
         ):
             tasks[name] = {"stack_free_words": free_words, "age_ms": age_ms}
             if free_words < MIN_FREE_STACK_WORDS:
@@ -475,7 +481,9 @@ class ZeroAgent:
 
     def _report_state(self, *, service_buzzer: bool = True) -> None:
         with self._task_lock:
-            active_task = dict(self.active_task) if self.active_task is not None else None
+            active_task = (
+                dict(self.active_task) if self.active_task is not None else None
+            )
         task_id = active_task["task_id"] if active_task is not None else None
         now = time.monotonic()
         with self._sensor_lock:
@@ -495,6 +503,7 @@ class ZeroAgent:
             pico_health = self._pico_health
             pico_health_received_at = self._pico_health_received_at
             link_errors_at = self._link_errors_at
+        button_sensor: dict[str, Any]
         if (
             button_pressed is None
             or button_received_at is None
@@ -512,6 +521,7 @@ class ZeroAgent:
                 "press_count": button_press_count,
             }
 
+        bumper_sensor: dict[str, Any]
         if (
             bumper_received_at is None
             or now - bumper_received_at > BUMPER_STATE_STALE_AFTER_SECONDS
@@ -529,6 +539,7 @@ class ZeroAgent:
         ):
             range_status = "unknown"
             distance_mm = None
+        imu_sensor: dict[str, Any]
         if (
             imu_received_at is None
             or now - imu_received_at > IMU_STATE_STALE_AFTER_SECONDS
@@ -539,13 +550,22 @@ class ZeroAgent:
         else:
             imu_sensor = {
                 "status": "ok",
-                "accel_g": dict(zip(
-                    "xyz", (value / 16384.0 for value in imu_sample.accel_raw)
-                )),
-                "gyro_dps": dict(zip(
-                    "xyz", (value / 131.0 for value in imu_sample.gyro_raw)
-                )),
+                "accel_g": dict(
+                    zip(
+                        "xyz",
+                        (value / 16384.0 for value in imu_sample.accel_raw),
+                        strict=True,
+                    )
+                ),
+                "gyro_dps": dict(
+                    zip(
+                        "xyz",
+                        (value / 131.0 for value in imu_sample.gyro_raw),
+                        strict=True,
+                    )
+                ),
             }
+        environment_sensor: dict[str, Any]
         if (
             environment_received_at is None
             or now - environment_received_at > ENVIRONMENT_STATE_STALE_AFTER_SECONDS
@@ -579,7 +599,9 @@ class ZeroAgent:
             "mode": (
                 "task_running"
                 if active_task is not None and active_task.get("status") == "running"
-                else "task_accepted" if task_id is not None else "idle"
+                else "task_accepted"
+                if task_id is not None
+                else "idle"
             ),
             "motion": {"status": "unknown"},
             "health": self._health_report(
@@ -608,13 +630,8 @@ class ZeroAgent:
         report: dict[str, Any] = {"status": status}
         if status == "error" and self._camera_error:
             report["error"] = self._camera_error[:256]
-        if (
-            self._camera_last_frame_at is not None
-            and status == "streaming"
-        ):
-            report["last_frame_age_s"] = round(
-                now - self._camera_last_frame_at, 3
-            )
+        if self._camera_last_frame_at is not None and status == "streaming":
+            report["last_frame_age_s"] = round(now - self._camera_last_frame_at, 3)
         return report
 
     def _camera_status_changed(self, status: str, error: str | None) -> None:
@@ -645,7 +662,11 @@ class ZeroAgent:
         try:
             self.camera_stream.configure(enabled, settings)
         except Exception as exc:  # never let camera setup kill the agent loop
-            print(f"{self.robot_id}: camera configure failed: {exc}", file=sys.stderr, flush=True)
+            print(
+                f"{self.robot_id}: camera configure failed: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
             self._camera_status_changed("error", str(exc))
             return
         if not enabled:
@@ -666,15 +687,14 @@ class ZeroAgent:
 
         if self.buzzer is not None and (
             self._button_state_received_at is None
-            or now - self._button_state_received_at
-            > BUTTON_STATE_STALE_AFTER_SECONDS
+            or now - self._button_state_received_at > BUTTON_STATE_STALE_AFTER_SECONDS
         ):
             self.buzzer.set_active(False)
         self._service_motion_task(now)
 
-    def _forward_task_plan(self, task: dict[str, Any]) -> tuple[
-        ForwardTaskParameters, WheelTargets
-    ]:
+    def _forward_task_plan(
+        self, task: dict[str, Any]
+    ) -> tuple[ForwardTaskParameters, WheelTargets]:
         config = self.robot_config
         if (
             config is None
@@ -706,9 +726,7 @@ class ZeroAgent:
     ) -> dict[str, Any] | None:
         task_id = task["task_id"]
         response = self._bus_request(
-            lambda: self.bus.update_task_status(
-                task_id, status, progress, message
-            )
+            lambda: self.bus.update_task_status(task_id, status, progress, message)
         )
         if response.get("task_id") != task_id:
             raise AgentServerError("server returned a different task")
@@ -729,9 +747,7 @@ class ZeroAgent:
         if response_status != status and not (
             status == "accepted" and response_status == "running"
         ):
-            raise AgentServerError(
-                f"server did not confirm task status {status!r}"
-            )
+            raise AgentServerError(f"server did not confirm task status {status!r}")
         with self._task_lock:
             if (
                 self.active_task is not None
@@ -819,14 +835,18 @@ class ZeroAgent:
             or range_received_at is None
             or now - range_received_at > RANGE_FRESHNESS_SECONDS
         ):
-            self._finish_motion_task(task, "failed", "front range data is stale or invalid")
+            self._finish_motion_task(
+                task, "failed", "front range data is stale or invalid"
+            )
             return
         if (
             bumper_received_at is None
             or now - bumper_received_at > BUMPER_STATE_STALE_AFTER_SECONDS
             or front_bumper_pressed is None
         ):
-            self._finish_motion_task(task, "failed", "front bumper data is stale or invalid")
+            self._finish_motion_task(
+                task, "failed", "front bumper data is stale or invalid"
+            )
             return
         if front_bumper_pressed:
             self._finish_motion_task(task, "failed", "front bumper is pressed")
@@ -878,10 +898,7 @@ class ZeroAgent:
         self._bus_request(self.bus.request_led_levels)
         # Recovery query mirrors LED levels: a robot restarted while the
         # operator left the preview on resumes streaming without a new click.
-        if (
-            self.robot_config is not None
-            and "camera" in self.robot_config.capabilities
-        ):
+        if self.robot_config is not None and "camera" in self.robot_config.capabilities:
             self._bus_request(self.bus.request_camera_command)
             self._service_camera()
         self._report_state(service_buzzer=service_uart)
@@ -898,6 +915,7 @@ class ZeroAgent:
 
         if needs_ack:
             requested_status = task.get("status", "queued")
+            message: str | None
             if requested_status == "queued":
                 if task.get("task_type") != FORWARD_TASK_TYPE:
                     requested_status = "failed"
@@ -925,20 +943,24 @@ class ZeroAgent:
             if task is None:
                 return
 
-        if task.get("status") == "accepted" and task.get("task_type") == FORWARD_TASK_TYPE:
+        if (
+            task.get("status") == "accepted"
+            and task.get("task_type") == FORWARD_TASK_TYPE
+        ):
             try:
                 self._forward_task_plan(task)
             except ValueError as exc:
-                self._update_active_task_status(
-                    task, "failed", 0.0, str(exc)
-                )
+                self._update_active_task_status(task, "failed", 0.0, str(exc))
                 return
             task = self._update_active_task_status(
                 task, "running", 0.0, "forward task running"
             )
             if task is not None and task.get("status") == "running":
                 self._announce_task_started(task)
-        elif task.get("status") == "running" and task.get("task_type") == FORWARD_TASK_TYPE:
+        elif (
+            task.get("status") == "running"
+            and task.get("task_type") == FORWARD_TASK_TYPE
+        ):
             self._update_active_task_status(
                 task, "running", task.get("progress", 0.0), task.get("message")
             )
@@ -999,16 +1021,13 @@ class ZeroAgent:
             future.result()
 
 
-
 def _positive_float(value: str) -> float:
     try:
         parsed = float(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError("value must be a number") from exc
     if not math.isfinite(parsed) or parsed <= 0:
-        raise argparse.ArgumentTypeError(
-            "value must be finite and greater than zero"
-        )
+        raise argparse.ArgumentTypeError("value must be finite and greater than zero")
     return parsed
 
 
@@ -1030,7 +1049,9 @@ def _build_parser() -> argparse.ArgumentParser:
         )
     )
     parser.add_argument(
-        "--robot-config", type=Path, default=os.environ.get("REDBOT_ROBOT_CONFIG"),
+        "--robot-config",
+        type=Path,
+        default=os.environ.get("REDBOT_ROBOT_CONFIG"),
         help=(
             "robot.toml containing this robot's identity, capabilities and "
             "Zenoh endpoint; speaker_i2s enables task voice announcements"
@@ -1077,21 +1098,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         with ExitStack() as stack:
             try:
-                from redbot_swarm.bus import AgentBus
                 import zenoh
+
+                from redbot_swarm.bus import AgentBus
             except ImportError as exc:
-                raise AgentError("Zenoh runtime dependencies are not installed") from exc
+                raise AgentError(
+                    "Zenoh runtime dependencies are not installed"
+                ) from exc
             try:
                 bus = stack.enter_context(AgentBus(robot_config))
             except zenoh.ZError as exc:
                 raise AgentError(f"could not open Zenoh bus: {exc}") from exc
-            uart_link = stack.enter_context(
-                PicoUartLink(args.serial_device)
-            )
+            uart_link = stack.enter_context(PicoUartLink(args.serial_device))
             task_announcer = (
-                TaskAnnouncer()
-                if "speaker_i2s" in robot_config.capabilities
-                else None
+                TaskAnnouncer() if "speaker_i2s" in robot_config.capabilities else None
             )
             buzzer_context = (
                 GpioBuzzer(args.buzzer_gpio)
@@ -1100,6 +1120,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             camera_stream = None
             if "camera" in robot_config.capabilities:
+
                 def _camera_status(status: str, error: str | None) -> None:
                     if agent.camera_stream is not None:
                         agent._camera_status_changed(status, error)

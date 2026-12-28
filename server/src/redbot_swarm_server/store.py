@@ -1,10 +1,11 @@
 import json
 import sqlite3
 import uuid
+from collections.abc import Generator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Generator
+from typing import Any
 
 _ALLOWED_TRANSITIONS = {
     "queued": {"accepted", "failed", "cancelled"},
@@ -30,7 +31,7 @@ class UnknownActiveTaskError(Exception):
 
 
 def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _encode_json(value: Any) -> str:
@@ -366,9 +367,7 @@ class ServerStore:
                 online = False
                 if last_seen is not None:
                     observed_at = datetime.fromisoformat(last_seen)
-                    online = (
-                        now - observed_at
-                    ).total_seconds() <= stale_after_seconds
+                    online = (now - observed_at).total_seconds() <= stale_after_seconds
 
                 robots.append(
                     {

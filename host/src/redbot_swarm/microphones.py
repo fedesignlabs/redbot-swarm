@@ -42,8 +42,18 @@ class MicrophoneMonitor:
 
     def __init__(self, device: str) -> None:
         self._command = [
-            "arecord", "-q", "-D", device, "-t", "raw", "-f", "S32_LE",
-            "-c", str(CHANNELS), "-r", str(SAMPLE_RATE_HZ),
+            "arecord",
+            "-q",
+            "-D",
+            device,
+            "-t",
+            "raw",
+            "-f",
+            "S32_LE",
+            "-c",
+            str(CHANNELS),
+            "-r",
+            str(SAMPLE_RATE_HZ),
         ]
         self._stop = threading.Event()
         self._process: subprocess.Popen[bytes] | None = None
@@ -91,6 +101,7 @@ class MicrophoneMonitor:
         except OSError as exc:
             return f"could not start arecord: {exc}"
         self._process = process
+        assert process.stdout is not None
         with process.stdout:
             while not self._stop.is_set():
                 chunk = process.stdout.read(CHUNK_BYTES)

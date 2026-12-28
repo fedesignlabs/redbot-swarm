@@ -1,4 +1,4 @@
-# ADR-0018: Report stereo microphone levels from the Zero
+# ADR-0019: Report stereo microphone levels from the Zero
 
 - Status: Proposed
 - Date: 2026-12-25

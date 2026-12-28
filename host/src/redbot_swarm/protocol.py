@@ -20,11 +20,7 @@ class UartPacket:
 
 
 def _validate_byte(value: int, field: str) -> None:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, int)
-        or not 0 <= value <= 0xFF
-    ):
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 0xFF:
         raise PacketProtocolError(f"{field} must be an unsigned byte")
 
 
@@ -99,9 +95,10 @@ def encode_packet(packet: UartPacket) -> bytes:
     if len(packet.payload) > MAX_PACKET_PAYLOAD_SIZE:
         raise PacketProtocolError("payload exceeds maximum packet size")
 
-    body = bytes(
-        (packet.message_type, packet.sequence, len(packet.payload))
-    ) + packet.payload
+    body = (
+        bytes((packet.message_type, packet.sequence, len(packet.payload)))
+        + packet.payload
+    )
     crc = _crc16_ccitt(body)
     frame = _cobs_encode(body + bytes((crc & 0xFF, crc >> 8))) + b"\x00"
     if len(frame) > MAX_PACKET_FRAME_SIZE:
