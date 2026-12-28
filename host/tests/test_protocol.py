@@ -12,11 +12,8 @@ from redbot_swarm.protocol import (
 )
 from redbot_swarm.uart import decode_health, decode_info, decode_snapshot
 
-
 VECTOR_FILE = (
-    Path(__file__).resolve().parents[2]
-    / "protocol"
-    / "uart_v1_test_vectors.tsv"
+    Path(__file__).resolve().parents[2] / "protocol" / "uart_v1_test_vectors.tsv"
 )
 
 
@@ -63,8 +60,11 @@ class UartPacketTests(unittest.TestCase):
                         (21504, 20480),
                     )
                     self.assertEqual(
-                        (health.rx_invalid_frames, health.rx_overflows,
-                         health.rx_unsupported),
+                        (
+                            health.rx_invalid_frames,
+                            health.rx_overflows,
+                            health.rx_unsupported,
+                        ),
                         (1, 0, 0x01020304),
                     )
                     self.assertEqual(health.stack_free_words, (300, 150, 180, 260))
@@ -109,12 +109,7 @@ class UartPacketTests(unittest.TestCase):
 
         self.assertEqual(reader.feed(frame[:4]), ([], 0))
         self.assertEqual(
-            reader.feed(
-                frame[4:]
-                + b"\x01" * MAX_PACKET_FRAME_SIZE
-                + b"\x00"
-                + frame
-            ),
+            reader.feed(frame[4:] + b"\x01" * MAX_PACKET_FRAME_SIZE + b"\x00" + frame),
             ([packet, packet], 1),
         )
 

@@ -4,6 +4,8 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
 
 permissions:
   contents: read
@@ -13,6 +15,86 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint:
+    name: Lint (Ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Ruff
+        run: python -m pip install "ruff>=0.9,<1"
+
+      - name: Check lint rules
+        run: ruff check host server tests tools
+
+      - name: Check formatting
+        run: ruff format --check host server tests tools
+
+  typecheck:
+    name: Type check (mypy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies and stubs
+        run: >-
+          python -m pip install
+          -e ./host -e ./server
+          "mypy>=1.11,<2"
+          "types-protobuf>=7,<8"
+          "types-pyserial>=3.5,<4"
+
+      - name: Run mypy
+        run: python -m mypy
+
+  vulnerabilities:
+    name: Dependency audit (pip-audit)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install packages and pip-audit
+        run: >-
+          python -m pip install --upgrade pip setuptools
+          -e ./host -e "./server[test]"
+          "pip-audit>=2.9,<3"
+
+      - name: Audit installed dependencies
+        run: python -m pip_audit --skip-editable --desc
+
+  actionlint:
+    name: Workflow lint (actionlint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install actionlint
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSL -o actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz" | sha256sum -c -
+          tar -xzf actionlint.tar.gz actionlint
+
+      - name: Lint workflows
+        run: '"$RUNNER_TEMP/actionlint" -color'
+
   requirements:
     name: Requirement links
     runs-on: ubuntu-latest
@@ -74,13 +156,89 @@ jobs:
           cmake -S firmware -B firmware/build
           -DBUILD_TESTING=ON
           -DCMAKE_BUILD_TYPE=Debug
-          -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
+          -DCMAKE_C_FLAGS="-Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all"
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
 
       - name: Build
         run: cmake --build firmware/build --parallel
 
       - name: Run tests
         run: ctest --test-dir firmware/build --output-on-failure --no-tests=error --timeout 60
+
+  sil-tests:
+    name: Software-in-the-loop tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: FreeRTOS/FreeRTOS-Kernel
+          ref: V11.3.3
+          path: deps/FreeRTOS-Kernel
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install host and server
+        run: python -m pip install -e ./host -e ./server
+
+      - name: Build simulated Pico
+        env:
+          FREERTOS_KERNEL_PATH: ${{ github.workspace }}/deps/FreeRTOS-Kernel
+        run: |
+          cmake -S firmware/sim -B build/sim -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build/sim --parallel
+
+      - name: Run tests
+        env:
+          REDBOT_PICO_SIM: ${{ github.workspace }}/build/sim/redbot_pico_sim
+        run: python -m unittest discover -s tests/sil -v
+
+  firmware-static-analysis:
+    name: Firmware static analysis (cppcheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cppcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cppcheck
+
+      - name: Run cppcheck
+        run: >-
+          cppcheck
+          --enable=warning,style,performance,portability
+          --std=c11
+          --inline-suppr
+          --error-exitcode=1
+          --suppress=missingIncludeSystem
+          -Ifirmware/include -Ifirmware/drivers
+          firmware/src firmware/drivers firmware/include
+
+  firmware-clang-tidy:
+    name: Firmware static analysis (clang-tidy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang-tidy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-tidy
+
+      - name: Run clang-tidy
+        run: >-
+          clang-tidy
+          firmware/src/*.c firmware/drivers/*.c
+          --
+          -std=c11 -Wall -Wextra
+          -Ifirmware/include -Ifirmware/drivers
 
   pico-build:
     name: Pico build (${{ matrix.name }})
@@ -91,16 +249,20 @@ jobs:
       matrix:
         include:
           - name: controller, Pico 2 W
+            artifact: pico2_controller-pico2_w
             project: pico2_controller
             board: pico2_w
           - name: controller, Pico 2
+            artifact: pico2_controller-pico2
             project: pico2_controller
             board: pico2
           - name: controller stall test
+            artifact: pico2_controller-pico2_w-stall-test
             project: pico2_controller
             board: pico2_w
             options: -DREDBOT_STALL_TEST=ON
           - name: hardware check
+            artifact: hardware_check-pico2_w
             project: hardware_check
             board: pico2_w
     steps:
@@ -136,8 +298,18 @@ jobs:
       - name: Build
         run: cmake --build build/pico --parallel
 
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: pico-firmware-${{ matrix.artifact }}
+          path: |
+            build/pico/*.uf2
+            build/pico/*.elf
+          if-no-files-found: error
+          retention-days: 14
+
   bus-tests:
-    name: Protobuf generation and Zenoh integration
+    name: Protobuf contract generation
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -147,22 +319,17 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install schema compiler and bus dependencies
+      - name: Install schema compiler and codegen dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y protobuf-compiler libprotobuf-dev
-          python -m pip install -e "./host[codegen]" -e "./server[test]"
+          python -m pip install -e "./host[codegen]"
 
       - name: Generate Python and C++ contracts
         run: |
           python tools/generate_proto.py --cpp-out "$RUNNER_TEMP/redbot-proto"
-          git diff --exit-code -- host/src/redbot/v1/robot_pb2.py
+          git diff --exit-code -- host/src/redbot/v1/robot_pb2.py host/src/redbot/v1/robot_pb2.pyi
           c++ -std=c++17 -I"$RUNNER_TEMP/redbot-proto" -c "$RUNNER_TEMP/redbot-proto/redbot/v1/robot.pb.cc" -o "$RUNNER_TEMP/robot.pb.o"
-
-      - name: Test agent, bridge, router recovery and WebSockets
-        run: |
-          python -m unittest discover -s host/tests -v
-          python -m unittest discover -s server/tests -v
 
   tunnel-tests:
     name: Supervised SSH tunnel (Linux)

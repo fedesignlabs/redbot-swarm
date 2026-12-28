@@ -6,10 +6,9 @@ from collections.abc import Sequence
 from typing import Any
 
 import zenoh
-
 from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
-from redbot_swarm.robot_config import RobotConfig, validate_bus_endpoint
 from redbot_swarm.remote.keys import velocity_command_key
+from redbot_swarm.robot_config import RobotConfig, validate_bus_endpoint
 
 
 class ServerUnavailableError(Exception):
@@ -123,25 +122,27 @@ class SimulatedRobot:
         else:
             camera_sensor = {"status": "disabled"}
         try:
-            self.bus.report_state({
-                "mode": "running" if self.active_task is not None else "idle",
-                "motion": {
-                    "task_progress": self.progress,
-                    "linear_m_s": 0.05 if self.active_task is not None else 0.0,
-                },
-                "health": {"status": "ok", "reasons": []},
-                "sensors": {
-                    "simulated": True,
-                    "battery_percent": 82.0,
-                    "front_range_m": 1.2,
-                    "camera": camera_sensor,
-                },
-                "active_task_id": (
-                    self.active_task["task_id"]
-                    if self.active_task is not None
-                    else None
-                ),
-            })
+            self.bus.report_state(
+                {
+                    "mode": "running" if self.active_task is not None else "idle",
+                    "motion": {
+                        "task_progress": self.progress,
+                        "linear_m_s": 0.05 if self.active_task is not None else 0.0,
+                    },
+                    "health": {"status": "ok", "reasons": []},
+                    "sensors": {
+                        "simulated": True,
+                        "battery_percent": 82.0,
+                        "front_range_m": 1.2,
+                        "camera": camera_sensor,
+                    },
+                    "active_task_id": (
+                        self.active_task["task_id"]
+                        if self.active_task is not None
+                        else None
+                    ),
+                }
+            )
         except BusUnavailableError as exc:
             raise ServerUnavailableError(str(exc)) from exc
 
@@ -263,10 +264,14 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--robot-id", default="sim-01")
     parser.add_argument("--interval", type=_positive_float, default=1.0)
     parser.add_argument("--task-duration", type=_positive_float, default=8.0)
-    parser.add_argument("--camera", action="store_true",
-                        help="report the camera capability and honour preview start/stop")
-    parser.add_argument("--camera-fps", type=int, default=2,
-                        help="simulated preview frame rate (1-5)")
+    parser.add_argument(
+        "--camera",
+        action="store_true",
+        help="report the camera capability and honour preview start/stop",
+    )
+    parser.add_argument(
+        "--camera-fps", type=int, default=2, help="simulated preview frame rate (1-5)"
+    )
     return parser
 
 
@@ -279,8 +284,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
 
-    capabilities: tuple[str, ...] = ("simulated", "camera") if args.camera else ("simulated",)
-    config = RobotConfig(args.robot_id, capabilities, endpoint, camera=_camera_config(capabilities))
+    capabilities: tuple[str, ...] = (
+        ("simulated", "camera") if args.camera else ("simulated",)
+    )
+    config = RobotConfig(
+        args.robot_id, capabilities, endpoint, camera=_camera_config(capabilities)
+    )
     try:
         from redbot_swarm.bus import AgentBus
 

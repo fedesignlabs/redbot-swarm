@@ -75,8 +75,18 @@ GitHub Actions. Its firmware build uses Debug mode to keep assertions active
 and treats compiler warnings as errors. Outdated runs are cancelled, and job
 and test timeouts bound stalled runs. CTest fails if no tests are discovered.
 CI also checks that tests are linked to the [requirements](docs/REQUIREMENTS.md),
-and cross-compiles the bench controller for the Pico 2 and Pico 2 W and the
-hardware check for the Pico 2 W. It does not run them on hardware.
+lints and formats the Python code with Ruff using the repository `ruff.toml`,
+type-checks the host and server packages with mypy using `mypy.ini`, lints the
+workflow with actionlint, audits the installed dependencies with `pip-audit` on
+the weekly schedule, keeps them current through Dependabot in
+`.github/dependabot.yml`, runs cppcheck and clang-tidy on the firmware core, and
+cross-compiles the bench controller for the Pico 2 and Pico 2 W and the hardware
+check for the Pico 2 W. The firmware core tests run with AddressSanitizer and
+UndefinedBehaviorSanitizer enabled. A software-in-the-loop test runs the server,
+Zero agent and Pico controller code together on Linux. CI does not run the
+firmware on hardware.
+See [docs/CI.md](docs/CI.md) for the pipeline diagram, what each job checks,
+and how to run the same checks locally.
 
 Run the host-side unit tests from the repository root:
 
