@@ -3,6 +3,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from threading import Lock
+from typing import Any
 
 import zenoh
 from google.protobuf.message import DecodeError
@@ -293,10 +294,14 @@ class ServerBus:
             update = decode_message(
                 TaskStatusMessage, query.payload.to_bytes(), robot_id
             )
-            validated = TaskStatusUpdate(
-                status=update.status,
-                progress=update.progress if update.HasField("progress") else None,
-                message=update.message if update.HasField("message") else None,
+            validated = TaskStatusUpdate.model_validate(
+                {
+                    "status": update.status,
+                    "progress": update.progress
+                    if update.HasField("progress")
+                    else None,
+                    "message": update.message if update.HasField("message") else None,
+                }
             )
             task = self.store.update_task_status(
                 robot_id,
@@ -341,7 +346,7 @@ class ServerBus:
                 encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
             )
 
-    def set_camera_command(self, robot_id: str, command: dict[str, object]) -> None:
+    def set_camera_command(self, robot_id: str, command: dict[str, Any]) -> None:
         message = camera_message(
             robot_id,
             bool(command["enabled"]),

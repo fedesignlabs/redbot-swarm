@@ -3,6 +3,7 @@ import struct
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 
 from redbot_swarm.models import LedLevels, WheelTargets
 from redbot_swarm.protocol import UartPacket, UartPacketFrameReader, encode_packet
@@ -67,7 +68,16 @@ def decode_health(packet: UartPacket) -> PicoHealth:
     values = struct.unpack("<6I8H", packet.payload)
     if values[2] > values[1]:
         raise ValueError("invalid health heap watermark")
-    return PicoHealth(*values[:6], values[6:10], values[10:])
+    return PicoHealth(
+        values[0],
+        values[1],
+        values[2],
+        values[3],
+        values[4],
+        values[5],
+        (values[6], values[7], values[8], values[9]),
+        (values[10], values[11], values[12], values[13]),
+    )
 
 
 @dataclass(frozen=True)
@@ -202,7 +212,7 @@ class PicoUartLink:
     def __enter__(self) -> "PicoUartLink":
         return self
 
-    def __exit__(self, exc_type, exc_value, traceback) -> bool:
+    def __exit__(self, exc_type, exc_value, traceback) -> Literal[False]:
         self.close()
         return False
 

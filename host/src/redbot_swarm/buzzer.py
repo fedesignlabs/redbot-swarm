@@ -1,3 +1,6 @@
+from typing import Literal
+
+
 class BuzzerError(Exception):
     pass
 
@@ -34,7 +37,7 @@ class GpioBuzzer:
     def __enter__(self) -> "GpioBuzzer":
         return self
 
-    def __exit__(self, exc_type, exc_value, traceback) -> bool:
+    def __exit__(self, exc_type, exc_value, traceback) -> Literal[False]:
         self.close()
         return False
 

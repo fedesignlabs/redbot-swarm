@@ -2,7 +2,7 @@ import json
 import logging
 from importlib.metadata import PackageNotFoundError, version
 from queue import Empty, Full, Queue
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 import zenoh
 from google.protobuf.json_format import MessageToDict
@@ -236,7 +236,7 @@ class AgentBus:
     def __enter__(self) -> "AgentBus":
         return self
 
-    def __exit__(self, exc_type, exc_value, traceback) -> bool:
+    def __exit__(self, exc_type, exc_value, traceback) -> Literal[False]:
         self._session.close()
         return False
 
@@ -459,9 +459,12 @@ class AgentBus:
             raise BusUnavailableError(f"no server answered the {suffix} request")
         reply = replies[0]
         if reply.ok is None:
-            raise BusRejectedError(
-                f"server rejected the {suffix} request: {reply.err.payload.to_string()}"
+            detail = (
+                reply.err.payload.to_string()
+                if reply.err is not None
+                else "unknown error"
             )
+            raise BusRejectedError(f"server rejected the {suffix} request: {detail}")
         return reply.ok.payload.to_bytes()
 
     def next_task(self) -> dict | None:

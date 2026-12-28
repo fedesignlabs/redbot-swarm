@@ -1,7 +1,8 @@
 import logging
 import time
 from collections.abc import Callable
-from typing import Protocol
+from threading import Event, Thread
+from typing import Any, Protocol
 
 from redbot_swarm.models import CameraSettings, is_valid_jpeg
 
@@ -109,7 +110,7 @@ class CameraStream:
         publish: Callable[[bytes], None],
         on_status: Callable[[str, str | None], None],
         *,
-        thread_factory: Callable[..., object] | None = None,
+        thread_factory: Callable[..., Any] | None = None,
     ) -> None:
         self._backend_factory = backend_factory
         self._publish = publish
@@ -117,8 +118,9 @@ class CameraStream:
         self._thread_factory = thread_factory
         self._settings: CameraSettings | None = None
         self._backend: CaptureBackend | None = None
-        self._thread = None
-        self._stop = None
+        # The default is a threading.Thread; tests may inject a stand-in.
+        self._thread: Any = None
+        self._stop: Event | None = None
         self._latest: bytes | None = None
         self._enabled = False
 
@@ -134,8 +136,6 @@ class CameraStream:
             self._settings = settings
             self._on_status("disabled", None)
             return
-        import threading
-
         self._settings = settings
         backend = self._backend_factory()
         try:
@@ -149,8 +149,8 @@ class CameraStream:
             LOGGER.warning("Camera unavailable: %s", exc)
             return
         self._backend = backend
-        self._stop = threading.Event()
-        factory = self._thread_factory or threading.Thread
+        self._stop = Event()
+        factory = self._thread_factory or Thread
         self._thread = factory(
             target=self._run,
             kwargs={"backend": backend, "settings": settings, "stop": self._stop},

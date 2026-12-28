@@ -24,6 +24,7 @@ def main() -> None:
             "grpc_tools.protoc",
             *includes,
             f"--python_out={ROOT / 'host' / 'src'}",
+            f"--pyi_out={ROOT / 'host' / 'src'}",
             schema,
         ],
         check=True,
