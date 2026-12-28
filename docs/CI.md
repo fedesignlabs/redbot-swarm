@@ -304,9 +304,11 @@ cmake --build build/sim --parallel
 REDBOT_PICO_SIM="$PWD/build/sim/redbot_pico_sim" python -m unittest discover -s tests/sil -v
 ```
 
-The test is skipped when `REDBOT_PICO_SIM` is not set. It queues a forward task
-through the HTTP API and checks the simulated motor outputs as an obstacle
-approaches. See [ARCHITECTURE.md](ARCHITECTURE.md#software-in-the-loop-test)
+The tests are skipped when `REDBOT_PICO_SIM` is not set. They queue a forward
+task through the HTTP API and check the simulated motor outputs when an obstacle
+approaches, the agent is killed, the front bumper is pressed, the range sensor
+stops responding, the task is cancelled, and the Zenoh router is down. They also
+check that the motors stay off after boot. See [ARCHITECTURE.md](ARCHITECTURE.md#software-in-the-loop-test)
 for what is real and what is simulated.
 
 ### Firmware static analysis (cppcheck) — `firmware-static-analysis`
