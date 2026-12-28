@@ -80,7 +80,8 @@ lints the workflow with actionlint, runs cppcheck on the firmware core, and
 cross-compiles the bench controller for the Pico 2 and Pico 2 W and the
 hardware check for the Pico 2 W. The firmware core tests run with
 AddressSanitizer and UndefinedBehaviorSanitizer enabled. CI does not run the
-firmware on hardware.
+firmware on hardware. See [docs/CI.md](docs/CI.md) for the pipeline diagram,
+what each job checks, and how to run the same checks locally.
 
 Run the host-side unit tests from the repository root:
 

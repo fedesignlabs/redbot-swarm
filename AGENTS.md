@@ -28,6 +28,7 @@ has one home; link to it from elsewhere instead of repeating the details.
 | Topic | Document |
 | --- | --- |
 | Setup, build, flash and everyday commands | `README.md` |
+| CI jobs, pipeline diagram and how to run the checks locally | `docs/CI.md` |
 | Current system: components, responsibilities and data flow | `docs/ARCHITECTURE.md` |
 | Target design, roadmap and UART packet formats | `docs/SYSTEM_DESIGN.md` |
 | Pico controller tasks, queues, interrupts and motor stop behavior | `firmware/pico2_controller/README.md` |
