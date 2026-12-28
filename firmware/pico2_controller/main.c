@@ -433,11 +433,11 @@ static void send_snapshot(uint64_t boot_id, uint32_t index) {
 
 static void send_odometry(uint8_t *sequence) {
     redbot_packet_t packet;
-    const uint32_t sampled_at_us = time_us_32();
-    const int32_t left_count = quadrature_encoder_read(&left_encoder);
-    const int32_t right_count = quadrature_encoder_read(&right_encoder);
-    if (!redbot_bench_odom_packet(
-            sampled_at_us, left_count, right_count, *sequence, &packet)) {
+    redbot_bench_odometry_t sample;
+    sample.sampled_at_us = time_us_32();
+    sample.left_count = quadrature_encoder_read(&left_encoder);
+    sample.right_count = quadrature_encoder_read(&right_encoder);
+    if (!redbot_bench_odom_packet(&sample, *sequence, &packet)) {
         fail("Could not build odometry telemetry");
     }
     send_packet(&packet);

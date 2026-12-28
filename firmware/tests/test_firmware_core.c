@@ -368,11 +368,17 @@ static void test_odom_packet(void) {
         0xef, 0xcd, 0xab, 0x89, 0x04, 0x03, 0x02, 0x01, 0xfe, 0xff, 0xff, 0xff,
     };
     redbot_packet_t packet;
-    assert(redbot_bench_odom_packet(0x89abcdefU, 0x01020304, -2, 7, &packet));
+    const redbot_bench_odometry_t sample = {
+        .sampled_at_us = 0x89abcdefU,
+        .left_count = 0x01020304,
+        .right_count = -2,
+    };
+    assert(redbot_bench_odom_packet(&sample, 7, &packet));
     assert(packet.message_type == REDBOT_BENCH_TEL_ODOM_RAW);
     assert(packet.sequence == 7 && packet.payload_length == sizeof(expected));
     assert(memcmp(packet.payload, expected, sizeof(expected)) == 0);
-    assert(!redbot_bench_odom_packet(0, 0, 0, 0, NULL));
+    assert(!redbot_bench_odom_packet(NULL, 0, &packet));
+    assert(!redbot_bench_odom_packet(&sample, 0, NULL));
 }
 
 // Verifies: SAF-001

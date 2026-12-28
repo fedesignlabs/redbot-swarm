@@ -131,10 +131,15 @@ bool redbot_bench_health_packet(
     uint8_t sequence,
     redbot_packet_t *packet
 );
+
+typedef struct {
+    uint32_t sampled_at_us;
+    int32_t left_count;
+    int32_t right_count;
+} redbot_bench_odometry_t;
+
 bool redbot_bench_odom_packet(
-    uint32_t sampled_at_us,
-    int32_t left_count,
-    int32_t right_count,
+    const redbot_bench_odometry_t *sample,
     uint8_t sequence,
     redbot_packet_t *packet
 );
