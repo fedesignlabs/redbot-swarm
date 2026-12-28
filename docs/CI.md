@@ -11,7 +11,15 @@ The workflow runs on:
 
 - every `push`;
 - every `pull_request`;
-- a manual `workflow_dispatch` from the GitHub Actions page.
+- a manual `workflow_dispatch` from the GitHub Actions page;
+- a weekly `schedule` (Mondays at 06:00 UTC).
+
+The scheduled run exists to notice two things a pull request cannot: an
+advisory published against a dependency that is already released, and an
+upstream release that breaks the unpinned dependency ranges in the two
+`pyproject.toml` files. It runs the whole pipeline, including the
+[dependency audit](#dependency-audit-pip-audit--vulnerabilities), which is the
+only job that does not also run on pushes and pull requests.
 
 All jobs run on `ubuntu-latest` with no dependency between them, so a failure
 in one job does not hide the result of another. The workflow sets:
@@ -28,7 +36,7 @@ in one job does not hide the result of another. The workflow sets:
 
 ```mermaid
 flowchart TB
-    trigger["Trigger<br/>push · pull_request · workflow_dispatch"] --> guard["Concurrency: latest run per ref wins<br/>permissions: contents read only"]
+    trigger["Trigger<br/>push · pull_request · workflow_dispatch · weekly schedule"] --> guard["Concurrency: latest run per ref wins<br/>permissions: contents read only"]
 
     guard --> hygiene
     guard --> tests
@@ -39,6 +47,7 @@ flowchart TB
         direction LR
         ruff["Lint (Ruff)<br/>ruff check + format --check"] --- typecheck["Type check<br/>mypy"] --- actionlint["Workflow lint<br/>actionlint + shellcheck"]
         ruff --- requirements["Requirement links<br/>check_requirements.py"]
+        typecheck -.- audit["Dependency audit<br/>pip-audit · scheduled only"]
     end
 
     subgraph tests["Python test suites"]
@@ -71,6 +80,7 @@ flowchart LR
         protofile["proto/redbot/v1/robot.proto<br/>host/src/redbot/v1/robot_pb2.py"]
         unit["deploy/systemd<br/>config/zenoh-ssh.example.conf"]
         req["docs/REQUIREMENTS.md<br/>Verifies tags in tests"]
+        deps["host/pyproject.toml<br/>server/pyproject.toml"]
     end
 
     wf --> j_actionlint["Workflow lint"]
@@ -84,6 +94,7 @@ flowchart LR
     protofile --> j_proto["Protobuf contract generation"]
     unit --> j_tunnel["Supervised SSH tunnel"]
     req --> j_req["Requirement links"]
+    deps --> j_audit["Dependency audit"]
 ```
 
 ## Jobs
@@ -95,6 +106,7 @@ job name as shown in GitHub Actions, its key, timeout and purpose.
 | --- | --- | --- | --- |
 | `lint` | Lint (Ruff) | 5 min | Python lint and formatting |
 | `typecheck` | Type check (mypy) | 10 min | Static type checking for `host/` and `server/` |
+| `vulnerabilities` | Dependency audit (pip-audit) | 10 min | Check the installed dependencies for known advisories |
 | `actionlint` | Workflow lint (actionlint) | 5 min | Validate `.github/workflows` |
 | `requirements` | Requirement links | 5 min | Keep requirements and test tags in sync |
 | `host-tests` | Host tests (Python) | 10 min | Unit tests for `host/` |
@@ -141,6 +153,44 @@ serial runtime dependencies.
 The job does not check the test suites or `tools/`; it checks the shipped host
 and server modules. Start no broader than this and widen `files` in `mypy.ini`
 as modules gain annotations.
+
+### Dependency audit (pip-audit) — `vulnerabilities`
+
+Installs the host package, the server with its test extra and `pip-audit`, then
+audits the installed environment against the published advisory databases:
+
+```sh
+python -m pip install --upgrade pip setuptools -e ./host -e "./server[test]" "pip-audit>=2.9,<3"
+python -m pip_audit --skip-editable --desc
+```
+
+- `--skip-editable` ignores the two local packages `redbot-swarm-host` and
+  `redbot-swarm-server`, which are installed in editable mode and are not on
+  PyPI.
+- `--desc` prints the advisory description so the CI log is readable without
+  looking up each ID.
+- The command exits non-zero if any known vulnerability is reported, which
+  fails the job.
+- `pip` and `setuptools` are upgraded in the same step: a fresh virtual
+  environment can ship a `setuptools` old enough to have advisories of its own,
+  and without the upgrade the audit would report the build tool instead of the
+  project's dependencies.
+- `--strict` is not used: it is incompatible with `--skip-editable` and fails
+  the audit on the two local editable packages.
+- The job carries `if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'`,
+  so it runs on the weekly schedule and on manual runs only, not on pushes or
+  pull requests. A newly published advisory must not turn an unrelated pull
+  request red.
+
+The two `pyproject.toml` files declare compatibility ranges rather than pinned
+versions, and the repository has no lockfile, so the audit resolves the
+current environment on every run: it reports advisories for whatever the ranges
+install that day. It audits the test extra as well because that extra is what
+CI installs; if `httpx2` is not a runtime requirement of a deployment, ignore
+its findings deliberately rather than by dropping the extra. The `pi` extra
+(`gpiozero`, `lgpio`) is not installed here: it is hardware-only and `lgpio`
+is a C extension, so the job audits the dependencies CI and the server
+actually install.
 
 ### Workflow lint (actionlint) — `actionlint`
 
@@ -319,6 +369,24 @@ tunnel stays blocked until the host key is in `known_hosts`), a loopback-only
 listener, and recovery after the SSH connection process is terminated. It
 verifies requirement COM-007.
 
+## Dependency updates (Dependabot)
+
+[`.github/dependabot.yml`](../.github/dependabot.yml) keeps the manifests
+current without a lockfile. It opens weekly pull requests (Mondays 06:00 UTC)
+for:
+
+- Python dependencies in `/host` and `/server`, grouped per directory so one
+  pull request bumps all of a package's dependencies together;
+- the GitHub Actions used in `.github/workflows`, in a separate
+  `github-actions` ecosystem entry.
+
+Every Dependabot pull request runs the normal pipeline, so an upgrade that
+breaks the type check, a test or the Pico cross-build fails before merge. The
+scheduled [`vulnerabilities`](#dependency-audit-pip-audit--vulnerabilities) job
+covers advisories that appear between those pull requests. Dependabot pull
+requests are opened by GitHub, so the branch-protection and merge rules apply
+to them like any other pull request.
+
 ## What CI does not do
 
 - It does not run the firmware on a Pico or any other hardware and does not
@@ -326,8 +394,10 @@ verifies requirement COM-007.
   [REQUIREMENTS.md](REQUIREMENTS.md) and
   [firmware/pico2_controller/README.md](../firmware/pico2_controller/README.md).
 - It does not run the Zenoh tunnel test on Windows; the job is Linux-only.
-- It does not type-check the test suites or `tools/`, and dependency
-  vulnerability auditing is not configured yet.
+- It does not type-check the test suites or `tools/`.
+- It does not run the dependency audit on pushes or pull requests, and it does
+  not automatically open issues or pull requests for advisories it finds;
+  Dependabot only opens pull requests for outdated versions.
 
 ## Running the checks locally
 
@@ -336,6 +406,7 @@ verifies requirement COM-007.
 | Ruff lint | `ruff check host server tools` |
 | Ruff format | `ruff format --check host server tools` |
 | Type check | `python -m mypy` |
+| Dependency audit | `python -m pip_audit --skip-editable --desc` in an environment with the packages installed |
 | Workflow lint | `actionlint .github/workflows` (install shellcheck for script checks) |
 | Requirement links | `python tools/check_requirements.py` |
 | Host tests | `$env:PYTHONPATH = "host\src"; python -m unittest discover -s host\tests -v` |
