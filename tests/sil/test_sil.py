@@ -28,6 +28,12 @@ FULL_SCALE_RAD_S = 5.0
 # Pins from firmware/include/redbot/board_pins.h.
 LEFT_ENABLE, RIGHT_ENABLE = 10, 11
 LEFT_IN1, LEFT_IN2, RIGHT_IN3, RIGHT_IN4 = 12, 13, 18, 19
+MOTOR_PINS = (LEFT_ENABLE, RIGHT_ENABLE, LEFT_IN1, LEFT_IN2, RIGHT_IN3, RIGHT_IN4)
+FRONT_BUMPER = 1
+LED_LEFT_A = 0
+
+TASKS_PATH = f"/api/robots/{ROBOT_ID}/tasks"
+FULL_PWM = SPEED_M_S / WHEEL_RADIUS_M / FULL_SCALE_RAD_S * PWM_WRAP
 
 
 def free_port() -> int:
@@ -55,11 +61,17 @@ class PicoState:
     def set_range_mm(self, distance: int) -> None:
         self._words[0] = distance
 
+    def set_input(self, pin: int, high: bool) -> None:
+        self._words[1 + pin] = int(high)
+
     def output(self, pin: int) -> int:
         return self._words[1 + self.GPIO_COUNT + pin]
 
     def motor_pwm(self) -> tuple[int, int]:
         return self.output(LEFT_ENABLE), self.output(RIGHT_ENABLE)
+
+    def motors_off(self) -> bool:
+        return not any(self.output(pin) for pin in MOTOR_PINS)
 
 
 @unittest.skipUnless(PICO_SIM, "set REDBOT_PICO_SIM to the redbot_pico_sim binary")
@@ -71,18 +83,17 @@ class SoftwareInTheLoopTests(unittest.TestCase):
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
 
         endpoint = f"tcp/127.0.0.1:{free_port()}"
-        router = zenoh.open(
-            zenoh.Config.from_json5(
-                json.dumps(
-                    {
-                        "mode": "router",
-                        "listen": {"endpoints": [endpoint]},
-                        "scouting": {"multicast": {"enabled": False}},
-                    }
-                )
+        self.router_config = zenoh.Config.from_json5(
+            json.dumps(
+                {
+                    "mode": "router",
+                    "listen": {"endpoints": [endpoint]},
+                    "scouting": {"multicast": {"enabled": False}},
+                }
             )
         )
-        self.addCleanup(router.close)
+        self.router = zenoh.open(self.router_config)
+        self.addCleanup(lambda: self.router.close())
 
         self.pico = PicoState(self.temp / "pico.state")
         self.addCleanup(self.pico.close)
@@ -172,9 +183,8 @@ class SoftwareInTheLoopTests(unittest.TestCase):
 
     def logs(self) -> str:
         return "\n".join(
-            f"--- {name}\n"
-            + (self.temp / f"{name}.log").read_text(errors="replace")[-3000:]
-            for name in self.processes
+            f"--- {path.stem}\n{path.read_text(errors='replace')[-3000:]}"
+            for path in sorted(self.temp.glob("*.log"))
         )
 
     def wait_for(
@@ -193,11 +203,14 @@ class SoftwareInTheLoopTests(unittest.TestCase):
             f"motor PWM {self.pico.motor_pwm()}\n{self.logs()}"
         )
 
-    def api(self, path: str, body: dict[str, Any] | None = None) -> Any:
+    def api(
+        self, path: str, body: dict[str, Any] | None = None, method: str | None = None
+    ) -> Any:
         request = urllib.request.Request(
             self.url + path,
             data=None if body is None else json.dumps(body).encode(),
             headers={"Content-Type": "application/json"},
+            method=method,
         )
         with urllib.request.urlopen(request, timeout=5) as response:
             return json.load(response)
@@ -214,49 +227,147 @@ class SoftwareInTheLoopTests(unittest.TestCase):
             for robot in robots
         )
 
-    # Verifies: SAF-005, SAF-006
-    def test_forward_task_slows_and_stops_at_obstacle(self) -> None:
-        self.wait_for("robot telemetry", lambda: self.robot_sees_range(1.0), 30)
-        self.assertEqual(self.pico.motor_pwm(), (0, 0))
+    def task(self) -> dict[str, Any]:
+        return self.api(TASKS_PATH)[0]
 
-        tasks_path = f"/api/robots/{ROBOT_ID}/tasks"
+    def pwm_is(self, expected: float) -> bool:
+        return all(abs(level - expected) <= 2 for level in self.pico.motor_pwm())
+
+    def start_driving(self) -> None:
+        self.wait_for("robot telemetry", lambda: self.robot_sees_range(1.0), 30)
+        self.assertTrue(self.pico.motors_off())
         self.api(
-            tasks_path,
+            TASKS_PATH,
             {
                 "task_type": "forward_until_obstacle",
                 "parameters": {"speed_m_s": SPEED_M_S, "max_duration_s": 60},
             },
         )
+        self.wait_for("requested motor speed", lambda: self.pwm_is(FULL_PWM))
+        self.wait_for("running task", lambda: self.task()["status"] == "running")
 
-        def pwm_is(expected: float) -> bool:
-            return all(abs(level - expected) <= 2 for level in self.pico.motor_pwm())
+    def wait_for_zero_command(self) -> None:
+        # The Pico watchdog also stops the motors, so check the command itself.
+        self.wait_for(
+            "zero wheel command",
+            lambda: (
+                "CMD: wheel targets left=0.00 right=0.00"
+                in (self.temp / "pico.log").read_text(errors="replace")
+            ),
+        )
 
-        full_pwm = SPEED_M_S / WHEEL_RADIUS_M / FULL_SCALE_RAD_S * PWM_WRAP
-        self.wait_for("requested motor speed", lambda: pwm_is(full_pwm))
+    def assert_motors_stay_off(self, duration_s: float = 1.0) -> None:
+        deadline = time.monotonic() + duration_s
+        while time.monotonic() < deadline:
+            self.assertTrue(self.pico.motors_off())
+            time.sleep(0.005)
+
+    # Verifies: SAF-005, SAF-006
+    def test_forward_task_slows_and_stops_at_obstacle(self) -> None:
+        self.start_driving()
         directions = [
             self.pico.output(pin) for pin in (LEFT_IN1, LEFT_IN2, RIGHT_IN3, RIGHT_IN4)
         ]
         self.assertEqual(directions, [1, 0, 1, 0])
 
         self.pico.set_range_mm(90)
-        self.wait_for("reduced motor speed", lambda: pwm_is(full_pwm * 0.8))
+        self.wait_for("reduced motor speed", lambda: self.pwm_is(FULL_PWM * 0.8))
 
         self.pico.set_range_mm(40)
-        self.wait_for("stopped motors", lambda: self.pico.motor_pwm() == (0, 0))
-        self.wait_for(
-            "completed task",
-            lambda: self.api(tasks_path)[0]["status"] == "completed",
-        )
-        self.assertEqual(
-            self.api(tasks_path)[0]["message"], "obstacle detected; stopped"
-        )
+        self.wait_for("stopped motors", self.pico.motors_off)
+        self.wait_for("completed task", lambda: self.task()["status"] == "completed")
+        self.assertEqual(self.task()["message"], "obstacle detected; stopped")
 
         self.pico.set_range_mm(1000)
         self.wait_for("cleared obstacle", lambda: self.robot_sees_range(1.0))
-        deadline = time.monotonic() + 1.0
-        while time.monotonic() < deadline:
-            self.assertEqual(self.pico.motor_pwm(), (0, 0))
-            time.sleep(0.005)
+        self.assert_motors_stay_off()
+
+    # Verifies: SAF-001
+    def test_motors_stop_when_agent_is_killed(self) -> None:
+        self.start_driving()
+
+        killed_at = time.monotonic()
+        self.stop(self.processes.pop("agent"))
+        self.wait_for("stopped motors", self.pico.motors_off)
+        elapsed = time.monotonic() - killed_at
+
+        # The last command can precede the kill by one 100 ms interval.
+        self.assertGreater(elapsed, 0.5)
+        self.assertLess(elapsed, 1.5)
+        self.assert_motors_stay_off()
+
+    # Verifies: SAF-002
+    def test_forward_task_fails_when_front_bumper_is_pressed(self) -> None:
+        self.start_driving()
+
+        self.pico.set_input(FRONT_BUMPER, True)
+        self.wait_for("stopped motors", self.pico.motors_off)
+        self.wait_for_zero_command()
+        self.wait_for("failed task", lambda: self.task()["status"] == "failed")
+        self.assertEqual(self.task()["message"], "front bumper is pressed")
+
+        self.pico.set_input(FRONT_BUMPER, False)
+        self.assert_motors_stay_off()
+
+    # Verifies: SAF-003, SAF-006
+    def test_forward_task_fails_when_range_sensor_stops_responding(self) -> None:
+        self.start_driving()
+
+        self.pico.set_range_mm(-1)
+        self.wait_for("stopped motors", self.pico.motors_off)
+        self.wait_for_zero_command()
+        self.wait_for("failed task", lambda: self.task()["status"] == "failed")
+        self.assertEqual(self.task()["message"], "front range data is stale or invalid")
+
+        self.pico.set_range_mm(1000)
+        self.wait_for("restored range", lambda: self.robot_sees_range(1.0))
+        self.assert_motors_stay_off()
+
+    # Verifies: SAF-007
+    def test_motors_stop_when_task_is_cancelled(self) -> None:
+        self.start_driving()
+
+        self.api(f"{TASKS_PATH}/{self.task()['task_id']}/cancel", method="POST")
+        self.wait_for("stopped motors", self.pico.motors_off)
+        self.wait_for_zero_command()
+        self.assert_motors_stay_off()
+        self.assertEqual(self.task()["status"], "cancelled")
+
+    # Verifies: TASK-002
+    def test_task_continues_during_router_outage_and_syncs_afterwards(self) -> None:
+        self.start_driving()
+
+        self.router.close()
+        self.wait_for("offline robot", lambda: not self.api("/api/robots")[0]["online"])
+        self.assertTrue(self.pwm_is(FULL_PWM))
+
+        self.pico.set_range_mm(40)
+        self.wait_for("stopped motors", self.pico.motors_off)
+        self.wait_for_zero_command()
+        self.assertEqual(self.task()["status"], "running")
+
+        self.router = zenoh.open(self.router_config)
+        self.wait_for(
+            "completed task", lambda: self.task()["status"] == "completed", 30
+        )
+        self.assertEqual(self.task()["message"], "obstacle detected; stopped")
+
+    # Verifies: SAF-011
+    def test_motors_stay_off_after_boot_until_wheel_command(self) -> None:
+        def telemetry_with_motors_off() -> bool:
+            self.assertTrue(self.pico.motors_off())
+            return self.robot_sees_range(1.0)
+
+        self.wait_for("robot telemetry", telemetry_with_motors_off, 30)
+        self.api(
+            f"/api/robots/{ROBOT_ID}/leds",
+            {"left_a": 200, "left_b": 0, "right_a": 0, "right_b": 0},
+            method="PUT",
+        )
+        self.wait_for("LED command", lambda: self.pico.output(LED_LEFT_A) == 200)
+        self.assert_motors_stay_off(2.0)
+
+        self.start_driving()
 
 
 if __name__ == "__main__":
