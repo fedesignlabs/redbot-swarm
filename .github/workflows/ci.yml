@@ -247,7 +247,7 @@ jobs:
         run: cmake --build build/pico --parallel
 
       - name: Upload firmware artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pico-firmware-${{ matrix.artifact }}
           path: |
