@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any
 
 import zenoh
+from redbot_swarm.models import WheelTargets
+from redbot_swarm.uart import encode_wheel_targets
 
 PICO_SIM = os.environ.get("REDBOT_PICO_SIM")
 ROBOT_ID = "robot-01"
@@ -30,6 +32,7 @@ LEFT_ENABLE, RIGHT_ENABLE = 10, 11
 LEFT_IN1, LEFT_IN2, RIGHT_IN3, RIGHT_IN4 = 12, 13, 18, 19
 MOTOR_PINS = (LEFT_ENABLE, RIGHT_ENABLE, LEFT_IN1, LEFT_IN2, RIGHT_IN3, RIGHT_IN4)
 FRONT_BUMPER = 1
+BUTTON = 14
 LED_LEFT_A = 0
 
 TASKS_PATH = f"/api/robots/{ROBOT_ID}/tasks"
@@ -98,18 +101,11 @@ class SoftwareInTheLoopTests(unittest.TestCase):
         self.pico = PicoState(self.temp / "pico.state")
         self.addCleanup(self.pico.close)
         self.pico.set_range_mm(1000)
-        master, slave = os.openpty()
-        self.addCleanup(os.close, slave)
-        tty.setraw(slave)
-        serial_device = os.ttyname(slave)
-        try:
-            self.start(
-                "pico",
-                [str(PICO_SIM), str(master), str(self.temp / "pico.state")],
-                pass_fds=(master,),
-            )
-        finally:
-            os.close(master)
+        self.pico_uart, self.host_uart = os.openpty()
+        self.addCleanup(os.close, self.pico_uart)
+        self.addCleanup(os.close, self.host_uart)
+        tty.setraw(self.host_uart)
+        self.start_pico(Path(str(PICO_SIM)))
 
         port = free_port()
         self.url = f"http://127.0.0.1:{port}"
@@ -145,7 +141,7 @@ class SoftwareInTheLoopTests(unittest.TestCase):
                 "--robot-config",
                 str(config),
                 "--serial-device",
-                serial_device,
+                os.ttyname(self.host_uart),
                 "--state-file",
                 str(self.temp / "agent.sqlite3"),
                 "--disable-buzzer",
@@ -175,6 +171,13 @@ class SoftwareInTheLoopTests(unittest.TestCase):
             )
         self.processes[name] = process
         self.addCleanup(self.stop, process)
+
+    def start_pico(self, binary: Path) -> None:
+        self.start(
+            "pico",
+            [str(binary), str(self.pico_uart), str(self.temp / "pico.state")],
+            pass_fds=(self.pico_uart,),
+        )
 
     @staticmethod
     def stop(process: subprocess.Popen[bytes]) -> None:
@@ -368,6 +371,45 @@ class SoftwareInTheLoopTests(unittest.TestCase):
         self.assert_motors_stay_off(2.0)
 
         self.start_driving()
+
+    # Verifies: SAF-012
+    def test_stalled_uart_task_resets_pico_and_keeps_motors_off(self) -> None:
+        stall_build = Path(str(PICO_SIM)).with_name("redbot_pico_sim_stall")
+        self.stop(self.processes["pico"])
+        self.start_pico(stall_build)
+        self.start_driving()
+
+        pressed_at = time.monotonic()
+        self.pico.set_input(BUTTON, True)
+        self.wait_for("stopped motors", self.pico.motors_off)
+        elapsed = time.monotonic() - pressed_at
+        self.assertGreater(elapsed, 0.4)
+        self.assertLess(elapsed, 1.5)
+        self.wait_for(
+            "halt after watchdog reset",
+            lambda: (
+                "FATAL: hardware watchdog reset"
+                in (self.temp / "pico.log").read_text(errors="replace")
+            ),
+        )
+        self.wait_for("failed task", lambda: self.task()["status"] == "failed")
+        self.pico.set_input(BUTTON, False)
+
+        # The agent no longer sends motion commands, so send them directly.
+        command = encode_wheel_targets(WheelTargets(2.0, 2.0), 0)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            os.write(self.host_uart, command)
+            self.assert_motors_stay_off(0.1)
+
+        self.stop(self.processes["pico"])
+        self.start_pico(stall_build)
+
+        def drives_again() -> bool:
+            os.write(self.host_uart, command)
+            return self.pwm_is(2.0 / FULL_SCALE_RAD_S * PWM_WRAP)
+
+        self.wait_for("motors after manual reset", drives_again)
 
 
 if __name__ == "__main__":

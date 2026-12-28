@@ -52,24 +52,27 @@ target_include_directories(freertos_posix SYSTEM PUBLIC
 target_include_directories(freertos_posix PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
 target_link_libraries(freertos_posix PUBLIC Threads::Threads)
 
-add_executable(redbot_pico_sim
-    pico_sim.c
-    ../pico2_controller/main.c
-    ../drivers/hcsr04.c
-    ../drivers/mpu6050.c
-    ../drivers/sht4x.c
-    ../src/bench_protocol.c
-    ../src/hbridge.c
-    ../src/obstacle_guard.c
-    ../src/packet_protocol.c
-    ../src/watchdog.c
-)
 set_source_files_properties(../pico2_controller/main.c PROPERTIES
     COMPILE_DEFINITIONS main=redbot_controller_main
 )
-add_dependencies(redbot_pico_sim redbot_firmware_version)
-target_include_directories(redbot_pico_sim PRIVATE
-    ../include ../drivers "${GENERATED_DIR}"
-)
-target_compile_options(redbot_pico_sim PRIVATE -Wall -Wextra -Werror)
-target_link_libraries(redbot_pico_sim PRIVATE freertos_posix m)
+foreach(target redbot_pico_sim redbot_pico_sim_stall)
+    add_executable(${target}
+        pico_sim.c
+        ../pico2_controller/main.c
+        ../drivers/hcsr04.c
+        ../drivers/mpu6050.c
+        ../drivers/sht4x.c
+        ../src/bench_protocol.c
+        ../src/hbridge.c
+        ../src/obstacle_guard.c
+        ../src/packet_protocol.c
+        ../src/watchdog.c
+    )
+    add_dependencies(${target} redbot_firmware_version)
+    target_include_directories(${target} PRIVATE
+        ../include ../drivers "${GENERATED_DIR}"
+    )
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
+    target_link_libraries(${target} PRIVATE freertos_posix m)
+endforeach()
+target_compile_definitions(redbot_pico_sim_stall PRIVATE REDBOT_STALL_TEST)

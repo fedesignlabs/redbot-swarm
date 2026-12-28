@@ -386,6 +386,10 @@ and a small replacement for the Pico SDK. The agent reaches it through a
 pseudo-terminal instead of `/dev/serial0`, and the test sets sensor inputs and
 reads motor outputs through a shared memory file.
 
+When the simulated hardware watchdog expires, the Pico process restarts itself
+and reports a watchdog reset to `main.c`. Starting a new process is equivalent
+to a manual reset.
+
 The simulation has no physics and no I2C sensors, and the Zero buzzer is
 disabled. It does not reproduce Arm code generation, interrupt timing, UART baud
 rate or electrical behavior, so it does not replace the bench procedures. See
