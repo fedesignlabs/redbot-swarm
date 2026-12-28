@@ -16,8 +16,9 @@
 enum {
     GPIO_COUNT = 30,
     ECHO_DELAY_US = 500,
-    WATCHDOG_EXIT_CODE = 3,
 };
+
+#define WATCHDOG_RESET_ARG "--watchdog-reset"
 
 // Shared with the test process; tests/sil/test_sil.py mirrors this layout.
 typedef struct {
@@ -68,6 +69,7 @@ static size_t rx_length;
 static volatile bool watchdog_enabled;
 static volatile uint64_t watchdog_deadline_us;
 static uint32_t watchdog_delay_ms;
+static char *watchdog_reset_argv[5];
 
 int redbot_controller_main(void);
 
@@ -96,6 +98,10 @@ void busy_wait_us_32(uint32_t duration_us) {
 }
 
 void tight_loop_contents(void) {
+    // A halted Pico loses incoming bytes; it does not block the sender.
+    uint8_t discarded[64];
+    while (read(uart1->fd, discarded, sizeof(discarded)) > 0) {
+    }
     usleep(1000);
 }
 
@@ -331,7 +337,7 @@ void watchdog_update(void) {
 }
 
 bool watchdog_enable_caused_reboot(void) {
-    return false;
+    return watchdog_hw->scratch[4] != 0U;
 }
 
 static void deliver_echo_edge(uint32_t event, uint64_t time_us) {
@@ -352,7 +358,8 @@ void vApplicationTickHook(void) {
             state->outputs[gpio] = 0;
         }
         (void)!write(STDERR_FILENO, message, sizeof(message) - 1U);
-        _exit(WATCHDOG_EXIT_CODE);
+        execv("/proc/self/exe", watchdog_reset_argv);
+        _exit(1);
     }
     if (uart_rx_irq_enabled && irq_enabled[UART1_IRQ]) {
         irq_handlers[UART1_IRQ]();
@@ -365,17 +372,24 @@ void vApplicationTickHook(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) {
+    const bool watchdog_reset =
+        argc == 4 && strcmp(argv[3], WATCHDOG_RESET_ARG) == 0;
+    if (argc != 3 && !watchdog_reset) {
         fprintf(stderr, "usage: %s UART_FD STATE_FILE\n", argv[0]);
         return 2;
     }
+    watchdog_hw->scratch[4] = watchdog_reset;
+    for (int i = 0; i < 3; ++i) {
+        watchdog_reset_argv[i] = argv[i];
+    }
+    watchdog_reset_argv[3] = WATCHDOG_RESET_ARG;
     uart1_instance.fd = atoi(argv[1]);
     const int flags = fcntl(uart1_instance.fd, F_GETFL);
     if (flags < 0 || fcntl(uart1_instance.fd, F_SETFL, flags | O_NONBLOCK) < 0) {
         perror("UART_FD");
         return 2;
     }
-    const int state_fd = open(argv[2], O_RDWR);
+    const int state_fd = open(argv[2], O_RDWR | O_CLOEXEC);
     if (state_fd < 0 || lseek(state_fd, 0, SEEK_END) != (off_t)sizeof(sim_state_t)) {
         fprintf(stderr, "STATE_FILE must be a %zu-byte file\n", sizeof(sim_state_t));
         return 2;
