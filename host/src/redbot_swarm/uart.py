@@ -3,6 +3,7 @@ import struct
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 
 from redbot_swarm.models import LedLevels, WheelTargets
 from redbot_swarm.protocol import UartPacket, UartPacketFrameReader, encode_packet
@@ -68,7 +69,16 @@ def decode_health(packet: UartPacket) -> PicoHealth:
     values = struct.unpack("<6I8H", packet.payload)
     if values[2] > values[1]:
         raise ValueError("invalid health heap watermark")
-    return PicoHealth(*values[:6], values[6:10], values[10:])
+    return PicoHealth(
+        values[0],
+        values[1],
+        values[2],
+        values[3],
+        values[4],
+        values[5],
+        (values[6], values[7], values[8], values[9]),
+        (values[10], values[11], values[12], values[13]),
+    )
 
 
 @dataclass(frozen=True)
@@ -157,7 +167,9 @@ def decode_snapshot(packet: UartPacket) -> BenchSnapshot:
         button_pressed=bool(inputs & 4),
         button_count=button_count,
         range_age_ms=age if sampled else None,
-        range_status=("ok", "timeout", "out_of_range")[status] if sampled else "unknown",
+        range_status=("ok", "timeout", "out_of_range")[status]
+        if sampled
+        else "unknown",
         range_mm=distance if sampled and status == 0 else None,
     )
 
@@ -167,9 +179,7 @@ class UARTError(Exception):
 
 
 def encode_wheel_targets(targets: WheelTargets, sequence: int) -> bytes:
-    if not math.isfinite(targets.left_rad_s) or not math.isfinite(
-        targets.right_rad_s
-    ):
+    if not math.isfinite(targets.left_rad_s) or not math.isfinite(targets.right_rad_s):
         raise ValueError("Wheel targets must be finite")
     try:
         payload = struct.pack(
@@ -189,8 +199,7 @@ class PicoUartLink:
             import serial
         except ImportError as exc:
             raise UARTError(
-                "Pico UART requires PySerial; install the host package "
-                "dependencies."
+                "Pico UART requires PySerial; install the host package dependencies."
             ) from exc
 
         self._serial_module = serial
@@ -198,7 +207,9 @@ class PicoUartLink:
         self._sequence = 0
         self._snapshot_handler: Callable[[BenchSnapshot], None] | None = None
         self._imu_handler: Callable[[ImuSample | None], None] | None = None
-        self._environment_handler: Callable[[EnvironmentSample | None], None] | None = None
+        self._environment_handler: Callable[[EnvironmentSample | None], None] | None = (
+            None
+        )
         self._power_handler: Callable[[PowerSample | None], None] | None = None
         self._info_handler: Callable[[FirmwareInfo], None] | None = None
         self._health_handler: Callable[[PicoHealth], None] | None = None
@@ -220,7 +231,7 @@ class PicoUartLink:
     def __enter__(self) -> "PicoUartLink":
         return self
 
-    def __exit__(self, exc_type, exc_value, traceback) -> bool:
+    def __exit__(self, exc_type, exc_value, traceback) -> Literal[False]:
         self.close()
         return False
 
@@ -243,13 +254,9 @@ class PicoUartLink:
         except self._serial_module.SerialException as exc:
             raise UARTError(f"could not write to Pico UART: {exc}") from exc
         if written != len(frame):
-            raise UARTError(
-                f"Pico UART accepted only part of a {frame_name} frame"
-            )
+            raise UARTError(f"Pico UART accepted only part of a {frame_name} frame")
 
-    def set_snapshot_handler(
-        self, handler: Callable[[BenchSnapshot], None]
-    ) -> None:
+    def set_snapshot_handler(self, handler: Callable[[BenchSnapshot], None]) -> None:
         self._snapshot_handler = handler
 
     def set_imu_handler(self, handler: Callable[[ImuSample | None], None]) -> None:

@@ -442,7 +442,9 @@ persisted — the server keeps only the latest frame per robot in memory.
 See [Camera preview](#camera-preview) below.
 
 Generated Python is checked in so runtime installations need no compiler.
-To regenerate with the pinned code generator (use Python 3.11):
+`tools/generate_proto.py` writes both `robot_pb2.py` and its type stub
+`robot_pb2.pyi`, so the mypy type check sees the message fields. To regenerate
+with the pinned code generator (use Python 3.11):
 
 ```powershell
 python -m pip install -e ".\host[codegen]" -e ".\server[test]"
@@ -453,9 +455,9 @@ python -m unittest discover -s server\tests -v
 ```
 
 The optional C++ command requires native `protoc` on PATH with its standard
-includes. CI checks Python regeneration, generates/compiles C++, and exercises
-a real in-process Zenoh router, telemetry, capabilities, LED restoration,
-router restart, and authenticated WebSockets.
+includes. CI checks Python and stub regeneration, generates/compiles C++, and
+exercises a real in-process Zenoh router, telemetry, capabilities, LED
+restoration, router restart, and authenticated WebSockets.
 
 The separate Linux tunnel CI job uses an isolated SSH daemon and a runtime-only
 systemd unit derived from the production template. It checks boot retries,

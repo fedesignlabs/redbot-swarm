@@ -47,8 +47,5 @@ class LedLevels:
 
     def __post_init__(self) -> None:
         levels = (self.left_a, self.left_b, self.right_a, self.right_b)
-        if any(
-            type(level) is not int or not 0 <= level <= 255
-            for level in levels
-        ):
+        if any(type(level) is not int or not 0 <= level <= 255 for level in levels):
             raise ValueError("LED levels must be integers from 0 to 255")

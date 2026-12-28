@@ -383,6 +383,27 @@ its latest voltage and current as `sensors.power`, with the same status values.
 These readings are for display only: nothing stops the motors or changes robot
 health on low voltage or high current.
 
+### Software-in-the-loop test
+
+`tests/sil` runs the server, `redbot-agent` and the Pico controller's `main.c`
+as Linux processes. `firmware/sim` builds `main.c` with the FreeRTOS POSIX port
+and a small replacement for the Pico SDK. The agent reaches it through a
+pseudo-terminal instead of `/dev/serial0`, and the test sets sensor inputs and
+reads motor outputs through a shared memory file.
+
+When the simulated hardware watchdog expires, the Pico process restarts itself
+and reports a watchdog reset to `main.c`. Starting a new process is equivalent
+to a manual reset.
+
+The simulated MPU-6050 and SHT41 answer the I2C transactions that the drivers
+use. They are disconnected unless a test connects them.
+
+The simulation has no physics or I2C bus timing, and the Zero buzzer is
+disabled. It does not reproduce Arm code generation, interrupt timing, UART baud
+rate or electrical behavior, so it does not replace the bench procedures. See
+[ADR-0018](adr/0018-test-with-software-in-the-loop.md) for the rationale and
+[CI.md](CI.md#software-in-the-loop-tests--sil-tests) for the commands.
+
 ## Scale-out conventions
 
 - Every robot has a distinct `robot_id`.

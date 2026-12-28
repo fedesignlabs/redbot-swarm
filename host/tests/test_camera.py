@@ -84,7 +84,9 @@ class CameraStreamTests(unittest.TestCase):
         stream = make_stream(backend, [], statuses)
         stream.configure(True, SETTINGS)
         deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and ("error", "capture failed") not in statuses:
+        while (
+            time.monotonic() < deadline and ("error", "capture failed") not in statuses
+        ):
             time.sleep(0.01)
         self.assertIn(("error", "capture failed"), statuses)
         self.assertFalse(stream.enabled)

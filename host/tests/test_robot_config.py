@@ -1,6 +1,6 @@
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 
 from redbot_swarm.robot_config import RobotConfig, validate_bus_endpoint
 
@@ -26,7 +26,7 @@ class RobotConfigTests(unittest.TestCase):
             path.write_text(
                 'robot_id = "robot-01"\n'
                 'capabilities = ["front_range", "drive_open_loop"]\n'
-                '[drive]\nwheel_radius_m = 0.03\n'
+                "[drive]\nwheel_radius_m = 0.03\n"
                 '[zenoh]\nendpoint = "tcp/127.0.0.1:7447"\n',
                 encoding="utf-8",
             )
@@ -54,7 +54,7 @@ class RobotConfigTests(unittest.TestCase):
                 path = Path(directory) / "robot.toml"
                 path.write_text(
                     'robot_id = "robot-01"\ncapabilities = ["front_range"]\n'
-                    f'[drive]\nwheel_radius_m = {radius}\n'
+                    f"[drive]\nwheel_radius_m = {radius}\n"
                     '[zenoh]\nendpoint = "tcp/127.0.0.1:7447"\n',
                     encoding="utf-8",
                 )
@@ -71,8 +71,12 @@ class RobotConfigTests(unittest.TestCase):
             )
             config = RobotConfig.load(path)
         self.assertEqual(
-            (config.camera.fps, config.camera.width,
-             config.camera.height, config.camera.quality),
+            (
+                config.camera.fps,
+                config.camera.width,
+                config.camera.height,
+                config.camera.quality,
+            ),
             (2, 640, 480, 75),
         )
 
@@ -80,33 +84,37 @@ class RobotConfigTests(unittest.TestCase):
             path = Path(directory) / "robot.toml"
             path.write_text(
                 'robot_id = "robot-01"\ncapabilities = ["camera"]\n'
-                '[camera]\nfps = 5\nwidth = 320\nheight = 240\nquality = 60\n'
+                "[camera]\nfps = 5\nwidth = 320\nheight = 240\nquality = 60\n"
                 '[zenoh]\nendpoint = "tcp/127.0.0.1:7447"\n',
                 encoding="utf-8",
             )
             config = RobotConfig.load(path)
         self.assertEqual(
-            (config.camera.fps, config.camera.width,
-             config.camera.height, config.camera.quality),
+            (
+                config.camera.fps,
+                config.camera.width,
+                config.camera.height,
+                config.camera.quality,
+            ),
             (5, 320, 240, 60),
         )
 
         for camera_table, capabilities in (
-            ('[camera]\nfps = 6\n', '["camera"]'),
-            ('[camera]\nfps = 0\n', '["camera"]'),
-            ('[camera]\nwidth = 159\n', '["camera"]'),
-            ('[camera]\nheight = 1921\n', '["camera"]'),
-            ('[camera]\nquality = 9\n', '["camera"]'),
-            ('[camera]\nquality = 96\n', '["camera"]'),
-            ('[camera]\nfps = 2.5\n', '["camera"]'),
-            ('[camera]\nfps = 2\n', '["leds"]'),
-            ('camera = 3\n', '["camera"]'),
+            ("[camera]\nfps = 6\n", '["camera"]'),
+            ("[camera]\nfps = 0\n", '["camera"]'),
+            ("[camera]\nwidth = 159\n", '["camera"]'),
+            ("[camera]\nheight = 1921\n", '["camera"]'),
+            ("[camera]\nquality = 9\n", '["camera"]'),
+            ("[camera]\nquality = 96\n", '["camera"]'),
+            ("[camera]\nfps = 2.5\n", '["camera"]'),
+            ("[camera]\nfps = 2\n", '["leds"]'),
+            ("camera = 3\n", '["camera"]'),
         ):
             with tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "robot.toml"
                 path.write_text(
                     'robot_id = "robot-01"\n'
-                    f'capabilities = {capabilities}\n'
+                    f"capabilities = {capabilities}\n"
                     + camera_table
                     + '[zenoh]\nendpoint = "tcp/127.0.0.1:7447"\n',
                     encoding="utf-8",
@@ -118,8 +126,11 @@ class RobotConfigTests(unittest.TestCase):
     # Verifies: SEC-003
     def test_rejects_unsafe_endpoints(self) -> None:
         for endpoint in (
-            "tcp/0.0.0.0:7447", "tcp/192.168.1.2:7447",
-            "tcp/localhost:0", "tcp/localhost:65536", "udp/localhost:7447",
+            "tcp/0.0.0.0:7447",
+            "tcp/192.168.1.2:7447",
+            "tcp/localhost:0",
+            "tcp/localhost:65536",
+            "udp/localhost:7447",
         ):
             with self.subTest(endpoint=endpoint), self.assertRaises(ValueError):
                 validate_bus_endpoint(endpoint)

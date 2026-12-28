@@ -1,0 +1,15 @@
+# clang-tidy configuration for the portable firmware core.
+# The CI job runs clang-tidy over firmware/src and firmware/drivers with the
+# same flags as the host test build.
+Checks: >-
+  -*,
+  clang-analyzer-*,
+  bugprone-*,
+  clang-diagnostic-*,
+  performance-*,
+  portability-*,
+  -bugprone-signed-bitwise,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling
+WarningsAsErrors: "*"
+HeaderFilterRegex: "firmware/(include|drivers|src)/"
+SystemHeaders: false

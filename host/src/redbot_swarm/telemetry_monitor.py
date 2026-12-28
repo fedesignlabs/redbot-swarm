@@ -5,10 +5,10 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from google.protobuf.message import DecodeError
 import zenoh
-
+from google.protobuf.message import DecodeError
 from redbot.v1.robot_pb2 import BenchSnapshot
+
 from redbot_swarm.bus import decode_message, open_bus, robot_key
 
 
@@ -52,7 +52,10 @@ class SnapshotMonitor:
         with self._lock:
             c = self._counts
             gaps, duplicates, out_of_order, restarts = (
-                c.gaps, c.duplicates, c.out_of_order, c.restarts
+                c.gaps,
+                c.duplicates,
+                c.out_of_order,
+                c.restarts,
             )
             accepted = True
             if self._boot_id is None:
@@ -80,7 +83,9 @@ class SnapshotMonitor:
                     message.range_age_ms if message.HasField("range_age_ms") else None,
                 )
                 if message.HasField("range_age_ms"):
-                    sample_time = (message.uptime_ms - message.range_age_ms) & 0xFFFFFFFF
+                    sample_time = (
+                        message.uptime_ms - message.range_age_ms
+                    ) & 0xFFFFFFFF
                     if sample_time != self._range_time:
                         range_results += 1
                         self._range_time = sample_time
@@ -105,6 +110,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         key = robot_key(args.robot_id, "telemetry/bench")
         monitor = SnapshotMonitor()
         with open_bus(args.endpoint) as session:
+
             def receive(sample) -> None:
                 try:
                     message = decode_message(
@@ -112,7 +118,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
                     monitor.observe(message, time.monotonic())
                 except (DecodeError, ValueError) as exc:
-                    print(f"Discarded invalid snapshot: {exc}", file=sys.stderr, flush=True)
+                    print(
+                        f"Discarded invalid snapshot: {exc}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
 
             _subscriber = session.declare_subscriber(key, receive)
             print(f"Listening on {key}; Ctrl+C to stop.", flush=True)

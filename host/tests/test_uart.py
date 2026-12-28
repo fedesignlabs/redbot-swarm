@@ -7,6 +7,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
+from redbot_swarm import uart_test
 from redbot_swarm.models import LedLevels, WheelTargets
 from redbot_swarm.protocol import UartPacket, decode_packet, encode_packet
 from redbot_swarm.uart import (
@@ -17,13 +18,12 @@ from redbot_swarm.uart import (
     PowerSample,
     decode_environment,
     decode_health,
+    decode_imu,
     decode_info,
     decode_power,
     decode_snapshot,
-    decode_imu,
     encode_wheel_targets,
 )
-from redbot_swarm import uart_test
 
 
 class WheelTargetFrameTests(unittest.TestCase):
@@ -60,7 +60,9 @@ class WheelTargetFrameTests(unittest.TestCase):
 
 class PicoUartLinkTests(unittest.TestCase):
     def test_imu_packets_validate_and_dispatch(self) -> None:
-        valid = UartPacket(0x83, 7, struct.pack("<B6h", 0, 16384, -32768, -1, 32767, 131, -131))
+        valid = UartPacket(
+            0x83, 7, struct.pack("<B6h", 0, 16384, -32768, -1, 32767, 131, -131)
+        )
         error = UartPacket(0x83, 8, bytes([1]) + bytes(12))
         sample = decode_imu(valid)
         self.assertEqual(sample.accel_raw, (16384, -32768, -1))
@@ -83,8 +85,11 @@ class PicoUartLinkTests(unittest.TestCase):
                 return result
 
         serial_module = types.SimpleNamespace(
-            Serial=FakeSerialPort, SerialException=OSError,
-            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+            Serial=FakeSerialPort,
+            SerialException=OSError,
+            EIGHTBITS=8,
+            PARITY_NONE="N",
+            STOPBITS_ONE=1,
         )
         received = []
         with patch.dict(sys.modules, {"serial": serial_module}):
@@ -117,8 +122,11 @@ class PicoUartLinkTests(unittest.TestCase):
                 return result
 
         serial_module = types.SimpleNamespace(
-            Serial=FakeSerialPort, SerialException=OSError,
-            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+            Serial=FakeSerialPort,
+            SerialException=OSError,
+            EIGHTBITS=8,
+            PARITY_NONE="N",
+            STOPBITS_ONE=1,
         )
         received = []
         with patch.dict(sys.modules, {"serial": serial_module}):
@@ -153,8 +161,11 @@ class PicoUartLinkTests(unittest.TestCase):
                 return result
 
         serial_module = types.SimpleNamespace(
-            Serial=FakeSerialPort, SerialException=OSError,
-            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+            Serial=FakeSerialPort,
+            SerialException=OSError,
+            EIGHTBITS=8,
+            PARITY_NONE="N",
+            STOPBITS_ONE=1,
         )
         received = []
         with patch.dict(sys.modules, {"serial": serial_module}):
@@ -203,8 +214,11 @@ class PicoUartLinkTests(unittest.TestCase):
                 return result
 
         serial_module = types.SimpleNamespace(
-            Serial=FakeSerialPort, SerialException=OSError,
-            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+            Serial=FakeSerialPort,
+            SerialException=OSError,
+            EIGHTBITS=8,
+            PARITY_NONE="N",
+            STOPBITS_ONE=1,
         )
         received = []
         with patch.dict(sys.modules, {"serial": serial_module}):
@@ -218,7 +232,9 @@ class PicoUartLinkTests(unittest.TestCase):
 
     def test_decodes_snapshot_freshness_and_rejects_bad_fields(self) -> None:
         def packet(age: int, status: int = 0, inputs: int = 5, seq: int = 3):
-            payload = struct.pack("<IBBHIQIH", 1200, inputs, status, 234, age, 42, 259, 8)
+            payload = struct.pack(
+                "<IBBHIQIH", 1200, inputs, status, 234, age, 42, 259, 8
+            )
             return UartPacket(0x87, seq, payload)
 
         snapshot = decode_snapshot(packet(47))
@@ -228,24 +244,35 @@ class PicoUartLinkTests(unittest.TestCase):
         self.assertFalse(snapshot.rear_bumper_pressed)
         self.assertTrue(snapshot.button_pressed)
         self.assertEqual(snapshot.button_count, 8)
-        self.assertEqual((snapshot.range_status, snapshot.range_mm, snapshot.range_age_ms),
-                         ("ok", 234, 47))
+        self.assertEqual(
+            (snapshot.range_status, snapshot.range_mm, snapshot.range_age_ms),
+            ("ok", 234, 47),
+        )
         initial = decode_snapshot(packet(0xFFFFFFFF, status=1))
-        self.assertEqual((initial.range_status, initial.range_mm, initial.range_age_ms),
-                         ("unknown", None, None))
-        for invalid in (packet(1, inputs=8), packet(1, seq=4), packet(1, status=3),
-                        UartPacket(0x87, 0, b"short")):
+        self.assertEqual(
+            (initial.range_status, initial.range_mm, initial.range_age_ms),
+            ("unknown", None, None),
+        )
+        for invalid in (
+            packet(1, inputs=8),
+            packet(1, seq=4),
+            packet(1, status=3),
+            UartPacket(0x87, 0, b"short"),
+        ):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 decode_snapshot(invalid)
 
     def test_dispatches_snapshots_after_redundant_safety_packets(self) -> None:
         class FakeSerialPort:
             def __init__(self, **kwargs) -> None:
-                self.incoming = (
-                    encode_packet(UartPacket(0x84, 0, b"\x02\x01\x03\x00\x01\x00\x00"))
-                    + encode_packet(UartPacket(
-                        0x87, 3, struct.pack("<IBBHIQIH", 1200, 5, 0, 234, 47, 42, 259, 8)
-                    ))
+                self.incoming = encode_packet(
+                    UartPacket(0x84, 0, b"\x02\x01\x03\x00\x01\x00\x00")
+                ) + encode_packet(
+                    UartPacket(
+                        0x87,
+                        3,
+                        struct.pack("<IBBHIQIH", 1200, 5, 0, 234, 47, 42, 259, 8),
+                    )
                 )
 
             def read(self, size: int) -> bytes:
@@ -253,8 +280,11 @@ class PicoUartLinkTests(unittest.TestCase):
                 return result
 
         serial_module = types.SimpleNamespace(
-            Serial=FakeSerialPort, SerialException=OSError,
-            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+            Serial=FakeSerialPort,
+            SerialException=OSError,
+            EIGHTBITS=8,
+            PARITY_NONE="N",
+            STOPBITS_ONE=1,
         )
         snapshots = []
         with patch.dict(sys.modules, {"serial": serial_module}):
@@ -269,10 +299,9 @@ class PicoUartLinkTests(unittest.TestCase):
             def __init__(self, **kwargs) -> None:
                 self.kwargs = kwargs
                 self.writes = []
-                self.incoming = (
-                    encode_packet(UartPacket(0x84, 0, b"\x02\x01\x03\x00\x01\x00\x00"))
-                    + encode_packet(UartPacket(0x85, 1, b"\x00\xea\x00\xff\xff"))
-                )
+                self.incoming = encode_packet(
+                    UartPacket(0x84, 0, b"\x02\x01\x03\x00\x01\x00\x00")
+                ) + encode_packet(UartPacket(0x85, 1, b"\x00\xea\x00\xff\xff"))
 
             def write(self, data: bytes) -> int:
                 self.writes.append(data)
@@ -320,7 +349,9 @@ class PicoUartLinkTests(unittest.TestCase):
                 corrupt[-2] ^= 1
                 self.incoming = (
                     bytes(corrupt)
-                    + encode_packet(UartPacket(0x84, 0, b"\x04\x01\x00\x00\x01\x00\x00"))
+                    + encode_packet(
+                        UartPacket(0x84, 0, b"\x04\x01\x00\x00\x01\x00\x00")
+                    )
                     + encode_packet(UartPacket(0x85, 1, b"\x01\x00\x00\xff\xff"))
                 )
 
@@ -341,7 +372,9 @@ class PicoUartLinkTests(unittest.TestCase):
                 link = PicoUartLink("/dev/ttyTEST")
                 link.read_frames()
         self.assertIn("invalid safety I/O payload", stderr.getvalue())
-        self.assertIn("discarded invalid or overlong Pico UART frame", stderr.getvalue())
+        self.assertIn(
+            "discarded invalid or overlong Pico UART frame", stderr.getvalue()
+        )
         self.assertEqual((link.invalid_frames, link.decode_errors), (1, 1))
 
 

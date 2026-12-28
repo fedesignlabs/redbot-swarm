@@ -20,8 +20,8 @@ from redbot_swarm.agent import (
 from redbot_swarm.bus_errors import BusUnavailableError
 from redbot_swarm.camera import CameraStream
 from redbot_swarm.models import CameraSettings, LedLevels, WheelTargets
-from redbot_swarm.robot_config import CameraConfig, RobotConfig
 from redbot_swarm.protocol import UartPacket, encode_packet
+from redbot_swarm.robot_config import CameraConfig, RobotConfig
 from redbot_swarm.uart import (
     TEL_RANGE,
     TEL_SAFETY_IO,
@@ -31,8 +31,8 @@ from redbot_swarm.uart import (
     FirmwareInfo,
     ImuSample,
     PicoHealth,
-    PowerSample,
     PicoUartLink,
+    PowerSample,
 )
 
 
@@ -100,23 +100,48 @@ class ZeroAgentTests(unittest.TestCase):
         store = AgentStateStore(self.state_path, self.robot_id)
         agent = self.make_agent(bus=bus, uart=uart, store=store)
         with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
-            uart.snapshot_handler(BenchSnapshot(
-                7, 1, 20, True, False, False, 0, 0, "ok", 387,
-            ))
+            uart.snapshot_handler(
+                BenchSnapshot(
+                    7,
+                    1,
+                    20,
+                    True,
+                    False,
+                    False,
+                    0,
+                    0,
+                    "ok",
+                    387,
+                )
+            )
         with patch("redbot_swarm.agent.time.monotonic", return_value=100.1):
-            uart.snapshot_handler(BenchSnapshot(
-                7, 2, 40, False, True, True, 1, 20, "timeout", None,
-            ))
+            uart.snapshot_handler(
+                BenchSnapshot(
+                    7,
+                    2,
+                    40,
+                    False,
+                    True,
+                    True,
+                    1,
+                    20,
+                    "timeout",
+                    None,
+                )
+            )
             agent._report_state()
 
         self.assertEqual(bus.publish_snapshot.call_count, 2)
         self.assertEqual(store.load_button_state(), (True, 1))
         sensors = bus.report_state.call_args.args[0]["sensors"]
         self.assertEqual(sensors["button"], {"pressed": True, "press_count": 1})
-        self.assertEqual(sensors["bumpers"], {
-            "front_pressed": False,
-            "rear_pressed": True,
-        })
+        self.assertEqual(
+            sensors["bumpers"],
+            {
+                "front_pressed": False,
+                "rear_pressed": True,
+            },
+        )
         self.assertEqual(
             (sensors["front_range_status"], sensors["front_range_m"]),
             ("timeout", None),
@@ -127,9 +152,20 @@ class ZeroAgentTests(unittest.TestCase):
         uart = FakePicoUartLink()
         agent = self.make_agent(bus=bus, uart=uart)
         with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
-            uart.snapshot_handler(BenchSnapshot(
-                7, 1, 20, False, False, False, 0, 950, "ok", 234,
-            ))
+            uart.snapshot_handler(
+                BenchSnapshot(
+                    7,
+                    1,
+                    20,
+                    False,
+                    False,
+                    False,
+                    0,
+                    950,
+                    "ok",
+                    234,
+                )
+            )
         with patch("redbot_swarm.agent.time.monotonic", return_value=100.1):
             agent._report_state()
         sensors = bus.report_state.call_args.args[0]["sensors"]
@@ -144,11 +180,14 @@ class ZeroAgentTests(unittest.TestCase):
             uart.imu_handler(ImuSample((16384, -8192, 0), (131, -262, 0)))
         with patch("redbot_swarm.agent.time.monotonic", return_value=105.0):
             agent._report_state()
-        self.assertEqual(bus.report_state.call_args.args[0]["sensors"]["imu"], {
-            "status": "ok",
-            "accel_g": {"x": 1.0, "y": -0.5, "z": 0.0},
-            "gyro_dps": {"x": 1.0, "y": -2.0, "z": 0.0},
-        })
+        self.assertEqual(
+            bus.report_state.call_args.args[0]["sensors"]["imu"],
+            {
+                "status": "ok",
+                "accel_g": {"x": 1.0, "y": -0.5, "z": 0.0},
+                "gyro_dps": {"x": 1.0, "y": -2.0, "z": 0.0},
+            },
+        )
         with patch("redbot_swarm.agent.time.monotonic", return_value=113.0):
             agent._report_state()
             self.assertEqual(
@@ -166,13 +205,35 @@ class ZeroAgentTests(unittest.TestCase):
         uart = FakePicoUartLink()
         agent = self.make_agent(bus=bus, uart=uart)
         with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
-            uart.snapshot_handler(BenchSnapshot(
-                7, 1, 20, False, False, False, 0, 0, "timeout", None,
-            ))
+            uart.snapshot_handler(
+                BenchSnapshot(
+                    7,
+                    1,
+                    20,
+                    False,
+                    False,
+                    False,
+                    0,
+                    0,
+                    "timeout",
+                    None,
+                )
+            )
             uart.imu_handler(ImuSample((0, 0, 16384), (0, 0, 0)))
-            uart.snapshot_handler(BenchSnapshot(
-                8, 1, 20, False, False, False, 0, 0, "timeout", None,
-            ))
+            uart.snapshot_handler(
+                BenchSnapshot(
+                    8,
+                    1,
+                    20,
+                    False,
+                    False,
+                    False,
+                    0,
+                    0,
+                    "timeout",
+                    None,
+                )
+            )
             agent._report_state()
         self.assertEqual(
             bus.report_state.call_args.args[0]["sensors"]["imu"], {"status": "unknown"}
@@ -193,9 +254,20 @@ class ZeroAgentTests(unittest.TestCase):
                 uart.environment_handler(sample)
 
         def snapshot(boot_id: int) -> None:
-            uart.snapshot_handler(BenchSnapshot(
-                boot_id, 1, 20, False, False, False, 0, 0, "timeout", None,
-            ))
+            uart.snapshot_handler(
+                BenchSnapshot(
+                    boot_id,
+                    1,
+                    20,
+                    False,
+                    False,
+                    False,
+                    0,
+                    0,
+                    "timeout",
+                    None,
+                )
+            )
 
         self.assertEqual(report(99.0), {"status": "unknown"})
         snapshot(7)
@@ -229,9 +301,20 @@ class ZeroAgentTests(unittest.TestCase):
                 uart.power_handler(sample)
 
         def snapshot(boot_id: int) -> None:
-            uart.snapshot_handler(BenchSnapshot(
-                boot_id, 1, 20, False, False, False, 0, 0, "timeout", None,
-            ))
+            uart.snapshot_handler(
+                BenchSnapshot(
+                    boot_id,
+                    1,
+                    20,
+                    False,
+                    False,
+                    False,
+                    0,
+                    0,
+                    "timeout",
+                    None,
+                )
+            )
 
         self.assertEqual(report(99.0), {"status": "unknown"})
         snapshot(7)
@@ -257,9 +340,12 @@ class ZeroAgentTests(unittest.TestCase):
 
         def receive(now: float, **changes) -> None:
             fields = {
-                "uptime_ms": 5000, "free_heap_bytes": 20000,
-                "min_free_heap_bytes": 18000, "rx_invalid_frames": 1,
-                "rx_overflows": 0, "rx_unsupported": 0,
+                "uptime_ms": 5000,
+                "free_heap_bytes": 20000,
+                "min_free_heap_bytes": 18000,
+                "rx_invalid_frames": 1,
+                "rx_overflows": 0,
+                "rx_unsupported": 0,
                 "stack_free_words": (300, 150, 180, 260),
                 "task_age_ms": (1, 10, 95, 4999),
             }
@@ -267,11 +353,14 @@ class ZeroAgentTests(unittest.TestCase):
             with patch("redbot_swarm.agent.time.monotonic", return_value=now):
                 uart.health_handler(PicoHealth(**fields))
 
-        self.assertEqual(report(100.0), {
-            "status": "unknown",
-            "reasons": ["Pico health telemetry not received"],
-            "host": {"uart_invalid_frames": 0, "uart_decode_errors": 0},
-        })
+        self.assertEqual(
+            report(100.0),
+            {
+                "status": "unknown",
+                "reasons": ["Pico health telemetry not received"],
+                "host": {"uart_invalid_frames": 0, "uart_decode_errors": 0},
+            },
+        )
         # Errors counted before the first report are a baseline, not recent.
         receive(100.0)
         health = report(100.5)
@@ -282,17 +371,23 @@ class ZeroAgentTests(unittest.TestCase):
         )
 
         uart.decode_errors = 1
-        receive(101.0, min_free_heap_bytes=1000,
-                stack_free_words=(300, 150, 10, 260),
-                task_age_ms=(1, 10, 95, 13000))
+        receive(
+            101.0,
+            min_free_heap_bytes=1000,
+            stack_free_words=(300, 150, 10, 260),
+            task_age_ms=(1, 10, 95, 13000),
+        )
         health = report(101.5)
         self.assertEqual(health["status"], "degraded")
-        self.assertEqual(health["reasons"], [
-            "Pico range task stack low (10 words free)",
-            "Pico imu task late (13000 ms)",
-            "Pico heap low (1000 bytes minimum free)",
-            "UART link errors in the last 10 s",
-        ])
+        self.assertEqual(
+            health["reasons"],
+            [
+                "Pico range task stack low (10 words free)",
+                "Pico imu task late (13000 ms)",
+                "Pico heap low (1000 bytes minimum free)",
+                "UART link errors in the last 10 s",
+            ],
+        )
         self.assertEqual(health["host"]["uart_decode_errors"], 1)
 
         receive(111.5)
@@ -314,23 +409,65 @@ class ZeroAgentTests(unittest.TestCase):
         agent = self.make_agent(bus=bus, uart=uart)
         info = FirmwareInfo(1, "pico2_w", "v0.2.0")
         with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
-            uart.snapshot_handler(BenchSnapshot(
-                7, 1, 20, False, False, False, 0, 0, "timeout", None,
-            ))
+            uart.snapshot_handler(
+                BenchSnapshot(
+                    7,
+                    1,
+                    20,
+                    False,
+                    False,
+                    False,
+                    0,
+                    0,
+                    "timeout",
+                    None,
+                )
+            )
             uart.info_handler(info)
             uart.info_handler(info)
-            uart.health_handler(PicoHealth(
-                5000, 20000, 18000, 0, 0, 0, (300, 150, 180, 260), (1, 10, 95, 4999),
-            ))
-            uart.snapshot_handler(BenchSnapshot(
-                7, 2, 40, False, False, False, 0, 0, "timeout", None,
-            ))
+            uart.health_handler(
+                PicoHealth(
+                    5000,
+                    20000,
+                    18000,
+                    0,
+                    0,
+                    0,
+                    (300, 150, 180, 260),
+                    (1, 10, 95, 4999),
+                )
+            )
+            uart.snapshot_handler(
+                BenchSnapshot(
+                    7,
+                    2,
+                    40,
+                    False,
+                    False,
+                    False,
+                    0,
+                    0,
+                    "timeout",
+                    None,
+                )
+            )
             self.assertEqual(
                 bus.set_firmware_info.call_args_list, [call("v0.2.0", "pico2_w")]
             )
-            uart.snapshot_handler(BenchSnapshot(
-                8, 1, 20, False, False, False, 0, 0, "timeout", None,
-            ))
+            uart.snapshot_handler(
+                BenchSnapshot(
+                    8,
+                    1,
+                    20,
+                    False,
+                    False,
+                    False,
+                    0,
+                    0,
+                    "timeout",
+                    None,
+                )
+            )
             agent._report_state()
         self.assertEqual(
             bus.set_firmware_info.call_args_list,
@@ -344,15 +481,31 @@ class ZeroAgentTests(unittest.TestCase):
         released = b"\x03\x00\x00\x00\x01\x00\x00"
         pressed = b"\x03\x01\x01\x00\x01\x00\x00"
         range_500_mm = b"\x00\xf4\x01\xff\xff"
-        incoming = b"".join((
-            encode_packet(UartPacket(TEL_SAFETY_IO, 0, released)),
-            encode_packet(UartPacket(TEL_RANGE, 1, range_500_mm)),
-            encode_packet(UartPacket(TEL_SAFETY_IO, 2, pressed)),
-            encode_packet(UartPacket(TEL_RANGE, 3, range_500_mm)),
-            encode_packet(UartPacket(TEL_SNAPSHOT, 3, struct.pack(
-                "<IBBHIQIH", 1200, 4, 0, 234, 950, 42, 3, 1,
-            ))),
-        ))
+        incoming = b"".join(
+            (
+                encode_packet(UartPacket(TEL_SAFETY_IO, 0, released)),
+                encode_packet(UartPacket(TEL_RANGE, 1, range_500_mm)),
+                encode_packet(UartPacket(TEL_SAFETY_IO, 2, pressed)),
+                encode_packet(UartPacket(TEL_RANGE, 3, range_500_mm)),
+                encode_packet(
+                    UartPacket(
+                        TEL_SNAPSHOT,
+                        3,
+                        struct.pack(
+                            "<IBBHIQIH",
+                            1200,
+                            4,
+                            0,
+                            234,
+                            950,
+                            42,
+                            3,
+                            1,
+                        ),
+                    )
+                ),
+            )
+        )
 
         class FakeSerialPort:
             def __init__(self, **kwargs) -> None:
@@ -363,8 +516,11 @@ class ZeroAgentTests(unittest.TestCase):
                 return result
 
         serial_module = types.SimpleNamespace(
-            Serial=FakeSerialPort, SerialException=OSError,
-            EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1,
+            Serial=FakeSerialPort,
+            SerialException=OSError,
+            EIGHTBITS=8,
+            PARITY_NONE="N",
+            STOPBITS_ONE=1,
         )
         with patch.dict(sys.modules, {"serial": serial_module}):
             uart = PicoUartLink("/dev/ttyTEST")
@@ -378,10 +534,13 @@ class ZeroAgentTests(unittest.TestCase):
 
         self.assertEqual(store.load_button_state(), (True, 1))
         sensors = bus.report_state.call_args.args[0]["sensors"]
-        self.assertEqual(sensors["bumpers"], {
-            "front_pressed": False,
-            "rear_pressed": False,
-        })
+        self.assertEqual(
+            sensors["bumpers"],
+            {
+                "front_pressed": False,
+                "rear_pressed": False,
+            },
+        )
         self.assertEqual(sensors["front_range_status"], "unknown")
 
     def test_buzzer_resumes_when_snapshots_return_after_stale_gap(self) -> None:
@@ -461,23 +620,43 @@ class ZeroAgentTests(unittest.TestCase):
             "tcp/localhost:7447",
             0.03,
         )
-        agent = ZeroAgent(
-            self.robot_id, store, 1.0, uart, bus, robot_config=config
-        )
+        agent = ZeroAgent(self.robot_id, store, 1.0, uart, bus, robot_config=config)
         agent.active_task = {**task, "status": "running"}
         agent.needs_acknowledgement = False
         store.save_active_task(agent.active_task)
         with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
-            uart.snapshot_handler(BenchSnapshot(
-                7, 1, 20, False, False, False, 0, 0, "ok", 200,
-            ))
+            uart.snapshot_handler(
+                BenchSnapshot(
+                    7,
+                    1,
+                    20,
+                    False,
+                    False,
+                    False,
+                    0,
+                    0,
+                    "ok",
+                    200,
+                )
+            )
         agent._service_uart(100.0)
         self.assertAlmostEqual(uart.sent_wheel_targets[-1].left_rad_s, 0.04 / 0.03)
 
         with patch("redbot_swarm.agent.time.monotonic", return_value=100.1):
-            uart.snapshot_handler(BenchSnapshot(
-                7, 2, 40, False, False, False, 0, 0, "ok", 50,
-            ))
+            uart.snapshot_handler(
+                BenchSnapshot(
+                    7,
+                    2,
+                    40,
+                    False,
+                    False,
+                    False,
+                    0,
+                    0,
+                    "ok",
+                    50,
+                )
+            )
         agent._service_uart(100.1)
         self.assertEqual(uart.sent_wheel_targets[-1], WheelTargets(0.0, 0.0))
         self.assertEqual(agent.active_task["status"], "completed")
@@ -506,14 +685,30 @@ class ZeroAgentTests(unittest.TestCase):
         return agent, uart
 
     def receive_snapshot(
-        self, uart, now, *, front_bumper=False, range_age_ms=0,
-        range_status="ok", range_mm=200,
+        self,
+        uart,
+        now,
+        *,
+        front_bumper=False,
+        range_age_ms=0,
+        range_status="ok",
+        range_mm=200,
     ) -> None:
         with patch("redbot_swarm.agent.time.monotonic", return_value=now):
-            uart.snapshot_handler(BenchSnapshot(
-                7, 1, 20, front_bumper, False, False, 0, range_age_ms,
-                range_status, range_mm,
-            ))
+            uart.snapshot_handler(
+                BenchSnapshot(
+                    7,
+                    1,
+                    20,
+                    front_bumper,
+                    False,
+                    False,
+                    0,
+                    range_age_ms,
+                    range_status,
+                    range_mm,
+                )
+            )
 
     def assert_motion_finished(self, agent, uart, status, message) -> None:
         self.assertEqual(uart.sent_wheel_targets[-1], WheelTargets(0.0, 0.0))
@@ -529,9 +724,7 @@ class ZeroAgentTests(unittest.TestCase):
         agent, uart = self.start_forward_task()
         self.receive_snapshot(uart, 100.02, front_bumper=True)
         agent._service_uart(100.02)
-        self.assert_motion_finished(
-            agent, uart, "failed", "front bumper is pressed"
-        )
+        self.assert_motion_finished(agent, uart, "failed", "front bumper is pressed")
 
     # Verifies: SAF-003
     def test_forward_task_stops_on_invalid_or_stale_range(self) -> None:
@@ -571,7 +764,9 @@ class ZeroAgentTests(unittest.TestCase):
         )
 
     # Verifies: TASK-003
-    def test_forward_task_is_marked_running_only_after_configuration_validation(self) -> None:
+    def test_forward_task_is_marked_running_only_after_configuration_validation(
+        self,
+    ) -> None:
         task = {
             "task_id": "drive-1",
             "robot_id": self.robot_id,
@@ -664,9 +859,7 @@ class ZeroAgentTests(unittest.TestCase):
             "tcp/localhost:7447",
             0.03,
         )
-        agent = ZeroAgent(
-            self.robot_id, store, 1.0, uart, bus, robot_config=config
-        )
+        agent = ZeroAgent(self.robot_id, store, 1.0, uart, bus, robot_config=config)
         agent.active_task = {**task, "status": "running"}
         agent.needs_acknowledgement = False
 
@@ -711,18 +904,20 @@ class ZeroAgentTests(unittest.TestCase):
 
             def read_frames(self) -> list[str]:
                 self.index += 1
-                self.snapshot_handler(BenchSnapshot(
-                    1,
-                    self.index,
-                    self.index * 20,
-                    False,
-                    False,
-                    False,
-                    0,
-                    0,
-                    "timeout",
-                    None,
-                ))
+                self.snapshot_handler(
+                    BenchSnapshot(
+                        1,
+                        self.index,
+                        self.index * 20,
+                        False,
+                        False,
+                        False,
+                        0,
+                        0,
+                        "timeout",
+                        None,
+                    )
+                )
                 return []
 
         uart = StreamingUart()
@@ -789,7 +984,6 @@ class ZeroAgentTests(unittest.TestCase):
         bus.take_camera_command.return_value = None
         bus.next_task.return_value = None
         uart = FakePicoUartLink()
-        settings = CameraSettings(fps=2, width=640, height=480, quality=75)
         published: list[bytes] = []
         statuses: list = []
         stream = CameraStream(
@@ -798,13 +992,20 @@ class ZeroAgentTests(unittest.TestCase):
             lambda status, error: statuses.append((status, error)),
         )
         config = RobotConfig(
-            self.robot_id, ("camera",), "tcp/127.0.0.1:7447",
+            self.robot_id,
+            ("camera",),
+            "tcp/127.0.0.1:7447",
             camera=CameraConfig(),
         )
         store = AgentStateStore(self.state_path, self.robot_id)
         agent = ZeroAgent(
-            self.robot_id, store, 1.0, uart, bus,
-            robot_config=config, camera_stream=stream,
+            self.robot_id,
+            store,
+            1.0,
+            uart,
+            bus,
+            robot_config=config,
+            camera_stream=stream,
         )
 
         def camera_sensor() -> dict:
@@ -836,13 +1037,20 @@ class ZeroAgentTests(unittest.TestCase):
         stream = Mock()
         stream.enabled = True
         config = RobotConfig(
-            self.robot_id, ("camera",), "tcp/127.0.0.1:7447",
+            self.robot_id,
+            ("camera",),
+            "tcp/127.0.0.1:7447",
             camera=CameraConfig(),
         )
         store = AgentStateStore(self.state_path, self.robot_id)
         agent = ZeroAgent(
-            self.robot_id, store, 1.0, uart, bus,
-            robot_config=config, camera_stream=stream,
+            self.robot_id,
+            store,
+            1.0,
+            uart,
+            bus,
+            robot_config=config,
+            camera_stream=stream,
         )
 
         agent._service_uart(time.monotonic())
@@ -859,13 +1067,20 @@ class ZeroAgentTests(unittest.TestCase):
         uart = FakePicoUartLink()
         stream = Mock()
         config = RobotConfig(
-            self.robot_id, ("camera",), "tcp/127.0.0.1:7447",
+            self.robot_id,
+            ("camera",),
+            "tcp/127.0.0.1:7447",
             camera=CameraConfig(),
         )
         store = AgentStateStore(self.state_path, self.robot_id)
         agent = ZeroAgent(
-            self.robot_id, store, 1.0, uart, bus,
-            robot_config=config, camera_stream=stream,
+            self.robot_id,
+            store,
+            1.0,
+            uart,
+            bus,
+            robot_config=config,
+            camera_stream=stream,
         )
         agent._service_camera()
         stream.configure.assert_not_called()
@@ -890,21 +1105,24 @@ class ZeroAgentTests(unittest.TestCase):
         bus.take_camera_command.return_value = None
         uart = FakePicoUartLink()
         published: list[bytes] = []
-        stream = CameraStream(
-            FastBackend, published.append, lambda status, error: None
-        )
+        stream = CameraStream(FastBackend, published.append, lambda status, error: None)
         config = RobotConfig(
-            self.robot_id, ("camera", "leds", "button", "bumpers", "front_range"),
-            "tcp/127.0.0.1:7447", camera=CameraConfig(),
+            self.robot_id,
+            ("camera", "leds", "button", "bumpers", "front_range"),
+            "tcp/127.0.0.1:7447",
+            camera=CameraConfig(),
         )
         store = AgentStateStore(self.state_path, self.robot_id)
         agent = ZeroAgent(
-            self.robot_id, store, 1.0, uart, bus,
-            robot_config=config, camera_stream=stream,
+            self.robot_id,
+            store,
+            1.0,
+            uart,
+            bus,
+            robot_config=config,
+            camera_stream=stream,
         )
-        stream.configure(
-            True, CameraSettings(fps=5, width=640, height=480, quality=75)
-        )
+        stream.configure(True, CameraSettings(fps=5, width=640, height=480, quality=75))
         iterations = 0
         started = time.monotonic()
         try:

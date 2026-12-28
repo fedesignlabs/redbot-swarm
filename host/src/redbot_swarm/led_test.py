@@ -16,9 +16,7 @@ def _led_level(value: str) -> int:
             "LED level must be an integer from 0 to 255"
         ) from exc
     if not 0 <= level <= 255:
-        raise argparse.ArgumentTypeError(
-            "LED level must be an integer from 0 to 255"
-        )
+        raise argparse.ArgumentTypeError("LED level must be an integer from 0 to 255")
     return level
 
 
