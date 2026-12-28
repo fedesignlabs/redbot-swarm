@@ -500,6 +500,7 @@ class ZeroAgent:
             pico_health = self._pico_health
             pico_health_received_at = self._pico_health_received_at
             link_errors_at = self._link_errors_at
+        button_sensor: dict[str, Any]
         if (
             button_pressed is None
             or button_received_at is None
@@ -517,6 +518,7 @@ class ZeroAgent:
                 "press_count": button_press_count,
             }
 
+        bumper_sensor: dict[str, Any]
         if (
             bumper_received_at is None
             or now - bumper_received_at > BUMPER_STATE_STALE_AFTER_SECONDS
@@ -534,6 +536,7 @@ class ZeroAgent:
         ):
             range_status = "unknown"
             distance_mm = None
+        imu_sensor: dict[str, Any]
         if (
             imu_received_at is None
             or now - imu_received_at > IMU_STATE_STALE_AFTER_SECONDS
@@ -559,6 +562,7 @@ class ZeroAgent:
                     )
                 ),
             }
+        environment_sensor: dict[str, Any]
         if (
             environment_received_at is None
             or now - environment_received_at > ENVIRONMENT_STATE_STALE_AFTER_SECONDS
@@ -906,6 +910,7 @@ class ZeroAgent:
 
         if needs_ack:
             requested_status = task.get("status", "queued")
+            message: str | None
             if requested_status == "queued":
                 if task.get("task_type") != FORWARD_TASK_TYPE:
                     requested_status = "failed"

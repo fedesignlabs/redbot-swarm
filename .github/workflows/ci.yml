@@ -33,6 +33,28 @@ jobs:
       - name: Check formatting
         run: ruff format --check host server tools
 
+  typecheck:
+    name: Type check (mypy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies and stubs
+        run: >-
+          python -m pip install
+          -e ./host -e ./server
+          "mypy>=1.11,<2"
+          "types-protobuf>=7,<8"
+          "types-pyserial>=3.5,<4"
+
+      - name: Run mypy
+        run: python -m mypy
+
   actionlint:
     name: Workflow lint (actionlint)
     runs-on: ubuntu-latest
@@ -231,7 +253,7 @@ jobs:
       - name: Generate Python and C++ contracts
         run: |
           python tools/generate_proto.py --cpp-out "$RUNNER_TEMP/redbot-proto"
-          git diff --exit-code -- host/src/redbot/v1/robot_pb2.py
+          git diff --exit-code -- host/src/redbot/v1/robot_pb2.py host/src/redbot/v1/robot_pb2.pyi
           c++ -std=c++17 -I"$RUNNER_TEMP/redbot-proto" -c "$RUNNER_TEMP/redbot-proto/redbot/v1/robot.pb.cc" -o "$RUNNER_TEMP/robot.pb.o"
 
   tunnel-tests:

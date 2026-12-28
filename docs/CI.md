@@ -37,7 +37,7 @@ flowchart TB
 
     subgraph hygiene["Repository and workflow hygiene"]
         direction LR
-        ruff["Lint (Ruff)<br/>ruff check + format --check"] --- actionlint["Workflow lint<br/>actionlint + shellcheck"]
+        ruff["Lint (Ruff)<br/>ruff check + format --check"] --- typecheck["Type check<br/>mypy"] --- actionlint["Workflow lint<br/>actionlint + shellcheck"]
         ruff --- requirements["Requirement links<br/>check_requirements.py"]
     end
 
@@ -75,6 +75,7 @@ flowchart LR
 
     wf --> j_actionlint["Workflow lint"]
     pysrc --> j_ruff["Lint (Ruff)"]
+    pysrc --> j_typecheck["Type check (mypy)"]
     pysrc --> j_host["Host tests"]
     pysrc --> j_server["Server tests"]
     fwcore --> j_fwcore["Firmware core tests"]
@@ -93,6 +94,7 @@ job name as shown in GitHub Actions, its key, timeout and purpose.
 | Job key | Display name | Timeout | Purpose |
 | --- | --- | --- | --- |
 | `lint` | Lint (Ruff) | 5 min | Python lint and formatting |
+| `typecheck` | Type check (mypy) | 10 min | Static type checking for `host/` and `server/` |
 | `actionlint` | Workflow lint (actionlint) | 5 min | Validate `.github/workflows` |
 | `requirements` | Requirement links | 5 min | Keep requirements and test tags in sync |
 | `host-tests` | Host tests (Python) | 10 min | Unit tests for `host/` |
@@ -118,6 +120,27 @@ Both commands read the repository [`ruff.toml`](../ruff.toml):
 `host/src/redbot/v1` excluded, and the rule families `E4`, `E7`, `E9`, `F`,
 `I`, `UP`, `B` enabled. The job fails on any lint finding or any file that is
 not Ruff-formatted.
+
+### Type check (mypy) — `typecheck`
+
+Installs both packages, mypy and the stub packages for the typed third-party
+dependencies, then type-checks the host and server packages:
+
+```sh
+python -m mypy
+```
+
+The configuration is in the repository [`mypy.ini`](../mypy.ini). It sets
+`python_version = 3.11`, limits the check to `host/src/redbot_swarm` and
+`server/src/redbot_swarm_server`, excludes the generated bindings in
+`host/src/redbot/v1`, and ignores missing imports for the optional or
+hardware-only `gpiozero`, `picamera2` and `PIL` modules. The stub packages
+`types-protobuf` and `types-pyserial` supply the types for the Protobuf and
+serial runtime dependencies.
+
+The job does not check the test suites or `tools/`; it checks the shipped host
+and server modules. Start no broader than this and widen `files` in `mypy.ini`
+as modules gain annotations.
 
 ### Workflow lint (actionlint) — `actionlint`
 
@@ -270,12 +293,12 @@ extra, then regenerates the contract and checks it in place:
 
 ```sh
 python tools/generate_proto.py --cpp-out "$RUNNER_TEMP/redbot-proto"
-git diff --exit-code -- host/src/redbot/v1/robot_pb2.py
+git diff --exit-code -- host/src/redbot/v1/robot_pb2.py host/src/redbot/v1/robot_pb2.pyi
 c++ -std=c++17 -I"$RUNNER_TEMP/redbot-proto" -c "$RUNNER_TEMP/redbot-proto/redbot/v1/robot.pb.cc" -o "$RUNNER_TEMP/robot.pb.o"
 ```
 
-- `git diff --exit-code` fails if the checked-in `robot_pb2.py` does not match
-  what `proto/redbot/v1/robot.proto` generates.
+- `git diff --exit-code` fails if the checked-in `robot_pb2.py` or
+  `robot_pb2.pyi` does not match what `proto/redbot/v1/robot.proto` generates.
 - Compiling the generated C++ checks that the schema produces valid C++
   bindings.
 
@@ -303,8 +326,8 @@ verifies requirement COM-007.
   [REQUIREMENTS.md](REQUIREMENTS.md) and
   [firmware/pico2_controller/README.md](../firmware/pico2_controller/README.md).
 - It does not run the Zenoh tunnel test on Windows; the job is Linux-only.
-- Type checking (mypy or pyright) and dependency vulnerability auditing are not
-  configured yet.
+- It does not type-check the test suites or `tools/`, and dependency
+  vulnerability auditing is not configured yet.
 
 ## Running the checks locally
 
@@ -312,6 +335,7 @@ verifies requirement COM-007.
 | --- | --- |
 | Ruff lint | `ruff check host server tools` |
 | Ruff format | `ruff format --check host server tools` |
+| Type check | `python -m mypy` |
 | Workflow lint | `actionlint .github/workflows` (install shellcheck for script checks) |
 | Requirement links | `python tools/check_requirements.py` |
 | Host tests | `$env:PYTHONPATH = "host\src"; python -m unittest discover -s host\tests -v` |
