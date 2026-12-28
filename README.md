@@ -75,6 +75,7 @@ GitHub Actions. Its firmware build uses Debug mode to keep assertions active
 and treats compiler warnings as errors. Outdated runs are cancelled, and job
 and test timeouts bound stalled runs. CTest fails if no tests are discovered.
 CI also checks that tests are linked to the [requirements](docs/REQUIREMENTS.md),
+lints and formats the Python code with Ruff using the repository `ruff.toml`,
 and cross-compiles the bench controller for the Pico 2 and Pico 2 W and the
 hardware check for the Pico 2 W. It does not run them on hardware.
 

@@ -1,8 +1,8 @@
-from dataclasses import dataclass
 import math
-from pathlib import Path
 import re
 import tomllib
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TypeGuard
 
 from redbot_swarm.remote.keys import velocity_command_key
@@ -57,7 +57,9 @@ def validate_capabilities(capabilities: object) -> tuple[str, ...]:
         )
         or len(set(capabilities)) != len(capabilities)
     ):
-        raise ValueError("capabilities must be up to 64 unique lowercase capability names")
+        raise ValueError(
+            "capabilities must be up to 64 unique lowercase capability names"
+        )
     return tuple(capabilities)
 
 
@@ -119,10 +121,7 @@ class RobotConfig:
             if not isinstance(drive, dict):
                 raise ValueError("drive configuration must be a table")
             radius = drive.get("wheel_radius_m")
-            if (
-                not _is_finite_number(radius)
-                or radius <= 0.0
-            ):
+            if not _is_finite_number(radius) or radius <= 0.0:
                 raise ValueError(
                     "drive.wheel_radius_m must be finite and greater than zero"
                 )

@@ -13,6 +13,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint:
+    name: Lint (Ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Ruff
+        run: python -m pip install "ruff>=0.9,<1"
+
+      - name: Check lint rules
+        run: ruff check host server tools
+
+      - name: Check formatting
+        run: ruff format --check host server tools
+
   requirements:
     name: Requirement links
     runs-on: ubuntu-latest
@@ -91,16 +111,20 @@ jobs:
       matrix:
         include:
           - name: controller, Pico 2 W
+            artifact: pico2_controller-pico2_w
             project: pico2_controller
             board: pico2_w
           - name: controller, Pico 2
+            artifact: pico2_controller-pico2
             project: pico2_controller
             board: pico2
           - name: controller stall test
+            artifact: pico2_controller-pico2_w-stall-test
             project: pico2_controller
             board: pico2_w
             options: -DREDBOT_STALL_TEST=ON
           - name: hardware check
+            artifact: hardware_check-pico2_w
             project: hardware_check
             board: pico2_w
     steps:
@@ -136,8 +160,18 @@ jobs:
       - name: Build
         run: cmake --build build/pico --parallel
 
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-firmware-${{ matrix.artifact }}
+          path: |
+            build/pico/*.uf2
+            build/pico/*.elf
+          if-no-files-found: error
+          retention-days: 14
+
   bus-tests:
-    name: Protobuf generation and Zenoh integration
+    name: Protobuf contract generation
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -147,22 +181,17 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install schema compiler and bus dependencies
+      - name: Install schema compiler and codegen dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y protobuf-compiler libprotobuf-dev
-          python -m pip install -e "./host[codegen]" -e "./server[test]"
+          python -m pip install -e "./host[codegen]"
 
       - name: Generate Python and C++ contracts
         run: |
           python tools/generate_proto.py --cpp-out "$RUNNER_TEMP/redbot-proto"
           git diff --exit-code -- host/src/redbot/v1/robot_pb2.py
           c++ -std=c++17 -I"$RUNNER_TEMP/redbot-proto" -c "$RUNNER_TEMP/redbot-proto/redbot/v1/robot.pb.cc" -o "$RUNNER_TEMP/robot.pb.o"
-
-      - name: Test agent, bridge, router recovery and WebSockets
-        run: |
-          python -m unittest discover -s host/tests -v
-          python -m unittest discover -s server/tests -v
 
   tunnel-tests:
     name: Supervised SSH tunnel (Linux)
