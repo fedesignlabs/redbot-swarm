@@ -28,10 +28,10 @@ jobs:
         run: python -m pip install "ruff>=0.9,<1"
 
       - name: Check lint rules
-        run: ruff check --extend-exclude host/src/redbot/v1 host server tools
+        run: ruff check host server tools
 
       - name: Check formatting
-        run: ruff format --check --extend-exclude host/src/redbot/v1 host server tools
+        run: ruff format --check host server tools
 
   requirements:
     name: Requirement links

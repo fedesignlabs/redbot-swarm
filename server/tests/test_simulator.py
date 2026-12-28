@@ -22,11 +22,13 @@ class SimulatedRobotTests(unittest.TestCase):
         robot.active_task = {"task_id": "task-1"}
         robot._last_task_id = "task-1"
         robot.task_started_at = 0.0
-        robot.pending_status_updates.append({
-            "status": "accepted",
-            "progress": 0.0,
-            "message": "accepted",
-        })
+        robot.pending_status_updates.append(
+            {
+                "status": "accepted",
+                "progress": 0.0,
+                "message": "accepted",
+            }
+        )
 
         with (
             patch(
@@ -55,9 +57,7 @@ class SimulatedRobotTests(unittest.TestCase):
         ):
             robot.step()
 
-        statuses = [
-            call.args[1] for call in bus.update_task_status.call_args_list[1:]
-        ]
+        statuses = [call.args[1] for call in bus.update_task_status.call_args_list[1:]]
         self.assertEqual(statuses, ["accepted", "running", "completed"])
         self.assertIsNone(robot.active_task)
         self.assertEqual(robot.pending_status_updates, [])

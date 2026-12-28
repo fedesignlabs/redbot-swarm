@@ -23,9 +23,7 @@ def check(root: Path) -> tuple[list[str], int]:
     errors: list[str] = []
     requirements: dict[str, tuple[str, list[str]]] = {}
     document = root / "docs" / "REQUIREMENTS.md"
-    for number, line in enumerate(
-        document.read_text(encoding="utf-8").splitlines(), 1
-    ):
+    for number, line in enumerate(document.read_text(encoding="utf-8").splitlines(), 1):
         if not ROW.match(line):
             continue
         where = f"docs/REQUIREMENTS.md:{number}"

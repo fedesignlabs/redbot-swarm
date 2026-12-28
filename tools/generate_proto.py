@@ -1,10 +1,9 @@
 import argparse
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
 import grpc_tools
-
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,8 +19,12 @@ def main() -> None:
     schema = str(ROOT / "proto" / "redbot" / "v1" / "robot.proto")
     subprocess.run(
         [
-            sys.executable, "-m", "grpc_tools.protoc", *includes,
-            f"--python_out={ROOT / 'host' / 'src'}", schema,
+            sys.executable,
+            "-m",
+            "grpc_tools.protoc",
+            *includes,
+            f"--python_out={ROOT / 'host' / 'src'}",
+            schema,
         ],
         check=True,
     )
