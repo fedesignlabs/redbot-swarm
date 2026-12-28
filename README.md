@@ -79,9 +79,9 @@ lints and formats the Python code with Ruff using the repository `ruff.toml`,
 type-checks the host and server packages with mypy using `mypy.ini`, lints the
 workflow with actionlint, audits the installed dependencies with `pip-audit` on
 the weekly schedule, keeps them current through Dependabot in
-`.github/dependabot.yml`, runs cppcheck on the firmware core, and cross-compiles
-the bench controller for the Pico 2 and Pico 2 W and the hardware check for the
-Pico 2 W. The firmware core tests run with AddressSanitizer and
+`.github/dependabot.yml`, runs cppcheck and clang-tidy on the firmware core, and
+cross-compiles the bench controller for the Pico 2 and Pico 2 W and the hardware
+check for the Pico 2 W. The firmware core tests run with AddressSanitizer and
 UndefinedBehaviorSanitizer enabled. CI does not run the firmware on hardware.
 See [docs/CI.md](docs/CI.md) for the pipeline diagram, what each job checks,
 and how to run the same checks locally.
