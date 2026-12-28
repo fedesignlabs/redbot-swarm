@@ -310,7 +310,8 @@ approaches, the agent is killed, the front bumper is pressed, the range sensor
 stops responding, the task is cancelled, and the Zenoh router is down. They also
 check that the motors stay off after boot, and after a stalled `uart` task resets
 the Pico. The stall test uses `redbot_pico_sim_stall`, which the same build
-places next to `redbot_pico_sim`. See [ARCHITECTURE.md](ARCHITECTURE.md#software-in-the-loop-test)
+places next to `redbot_pico_sim`. Another test checks that MPU-6050 and SHT41
+readings, errors and recovery reach the server. See [ARCHITECTURE.md](ARCHITECTURE.md#software-in-the-loop-test)
 for what is real and what is simulated.
 
 ### Firmware static analysis (cppcheck) — `firmware-static-analysis`
