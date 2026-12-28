@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any
 
 import zenoh
+from redbot_swarm.models import WheelTargets
+from redbot_swarm.uart import encode_wheel_targets
 
 PICO_SIM = os.environ.get("REDBOT_PICO_SIM")
 ROBOT_ID = "robot-01"
@@ -30,6 +32,7 @@ LEFT_ENABLE, RIGHT_ENABLE = 10, 11
 LEFT_IN1, LEFT_IN2, RIGHT_IN3, RIGHT_IN4 = 12, 13, 18, 19
 MOTOR_PINS = (LEFT_ENABLE, RIGHT_ENABLE, LEFT_IN1, LEFT_IN2, RIGHT_IN3, RIGHT_IN4)
 FRONT_BUMPER = 1
+BUTTON = 14
 LED_LEFT_A = 0
 
 TASKS_PATH = f"/api/robots/{ROBOT_ID}/tasks"
@@ -46,7 +49,9 @@ class PicoState:
     """Mirror of sim_state_t in firmware/sim/pico_sim.c."""
 
     GPIO_COUNT = 30
-    SIZE = 4 * (1 + 2 * GPIO_COUNT)
+    IMU = 1 + 2 * GPIO_COUNT
+    SHT41 = IMU + 7
+    SIZE = 4 * (SHT41 + 4)
 
     def __init__(self, path: Path) -> None:
         path.write_bytes(bytes(self.SIZE))
@@ -63,6 +68,22 @@ class PicoState:
 
     def set_input(self, pin: int, high: bool) -> None:
         self._words[1 + pin] = int(high)
+
+    def connect_imu(self, accel: tuple[int, ...], gyro: tuple[int, ...]) -> None:
+        for index, value in enumerate((*accel, *gyro), self.IMU + 1):
+            self._words[index] = value
+        self._words[self.IMU] = 1
+
+    def disconnect_imu(self) -> None:
+        self._words[self.IMU] = 0
+
+    def connect_sht41(
+        self, temperature: int, humidity: int, corrupt: bool = False
+    ) -> None:
+        self._words[self.SHT41 + 1] = int(corrupt)
+        self._words[self.SHT41 + 2] = temperature
+        self._words[self.SHT41 + 3] = humidity
+        self._words[self.SHT41] = 1
 
     def output(self, pin: int) -> int:
         return self._words[1 + self.GPIO_COUNT + pin]
@@ -98,18 +119,11 @@ class SoftwareInTheLoopTests(unittest.TestCase):
         self.pico = PicoState(self.temp / "pico.state")
         self.addCleanup(self.pico.close)
         self.pico.set_range_mm(1000)
-        master, slave = os.openpty()
-        self.addCleanup(os.close, slave)
-        tty.setraw(slave)
-        serial_device = os.ttyname(slave)
-        try:
-            self.start(
-                "pico",
-                [str(PICO_SIM), str(master), str(self.temp / "pico.state")],
-                pass_fds=(master,),
-            )
-        finally:
-            os.close(master)
+        self.pico_uart, self.host_uart = os.openpty()
+        self.addCleanup(os.close, self.pico_uart)
+        self.addCleanup(os.close, self.host_uart)
+        tty.setraw(self.host_uart)
+        self.start_pico(Path(str(PICO_SIM)))
 
         port = free_port()
         self.url = f"http://127.0.0.1:{port}"
@@ -145,7 +159,7 @@ class SoftwareInTheLoopTests(unittest.TestCase):
                 "--robot-config",
                 str(config),
                 "--serial-device",
-                serial_device,
+                os.ttyname(self.host_uart),
                 "--state-file",
                 str(self.temp / "agent.sqlite3"),
                 "--disable-buzzer",
@@ -175,6 +189,13 @@ class SoftwareInTheLoopTests(unittest.TestCase):
             )
         self.processes[name] = process
         self.addCleanup(self.stop, process)
+
+    def start_pico(self, binary: Path) -> None:
+        self.start(
+            "pico",
+            [str(binary), str(self.pico_uart), str(self.temp / "pico.state")],
+            pass_fds=(self.pico_uart,),
+        )
 
     @staticmethod
     def stop(process: subprocess.Popen[bytes]) -> None:
@@ -226,6 +247,9 @@ class SoftwareInTheLoopTests(unittest.TestCase):
             and robot["sensors"].get("front_range_m") == distance_m
             for robot in robots
         )
+
+    def sensor(self, name: str) -> dict[str, Any]:
+        return self.api("/api/robots")[0]["sensors"][name]
 
     def task(self) -> dict[str, Any]:
         return self.api(TASKS_PATH)[0]
@@ -368,6 +392,82 @@ class SoftwareInTheLoopTests(unittest.TestCase):
         self.assert_motors_stay_off(2.0)
 
         self.start_driving()
+
+    # Verifies: SAF-012
+    def test_stalled_uart_task_resets_pico_and_keeps_motors_off(self) -> None:
+        stall_build = Path(str(PICO_SIM)).with_name("redbot_pico_sim_stall")
+        self.stop(self.processes["pico"])
+        self.start_pico(stall_build)
+        self.start_driving()
+
+        pressed_at = time.monotonic()
+        self.pico.set_input(BUTTON, True)
+        self.wait_for("stopped motors", self.pico.motors_off)
+        elapsed = time.monotonic() - pressed_at
+        self.assertGreater(elapsed, 0.4)
+        self.assertLess(elapsed, 1.5)
+        self.wait_for(
+            "halt after watchdog reset",
+            lambda: (
+                "FATAL: hardware watchdog reset"
+                in (self.temp / "pico.log").read_text(errors="replace")
+            ),
+        )
+        self.wait_for("failed task", lambda: self.task()["status"] == "failed")
+        self.pico.set_input(BUTTON, False)
+
+        # The agent no longer sends motion commands, so send them directly.
+        command = encode_wheel_targets(WheelTargets(2.0, 2.0), 0)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            os.write(self.host_uart, command)
+            self.assert_motors_stay_off(0.1)
+
+        self.stop(self.processes["pico"])
+        self.start_pico(stall_build)
+
+        def drives_again() -> bool:
+            os.write(self.host_uart, command)
+            return self.pwm_is(2.0 / FULL_SCALE_RAD_S * PWM_WRAP)
+
+        self.wait_for("motors after manual reset", drives_again)
+
+    def test_i2c_sensor_readings_and_faults_reach_server(self) -> None:
+        def environment_is(temperature_c: float, humidity: float) -> bool:
+            reading = self.sensor("environment")
+            return (
+                reading["status"] == "ok"
+                and abs(reading["temperature_c"] - temperature_c) < 0.01
+                and abs(reading["relative_humidity_percent"] - humidity) < 0.01
+            )
+
+        self.pico.connect_imu(accel=(8192, -4096, 16384), gyro=(131, -262, 393))
+        self.pico.connect_sht41(temperature=26214, humidity=29360)
+        self.wait_for("robot telemetry", lambda: self.robot_sees_range(1.0), 30)
+        imu = {
+            "status": "ok",
+            "accel_g": {"x": 0.5, "y": -0.25, "z": 1.0},
+            "gyro_dps": {"x": 1.0, "y": -2.0, "z": 3.0},
+        }
+        self.wait_for("IMU reading", lambda: self.sensor("imu") == imu)
+        self.wait_for("SHT41 reading", lambda: environment_is(25.0, 50.0))
+
+        self.pico.disconnect_imu()
+        self.pico.connect_sht41(temperature=26214, humidity=29360, corrupt=True)
+        self.wait_for("IMU error", lambda: self.sensor("imu") == {"status": "error"})
+        self.wait_for(
+            "SHT41 error", lambda: self.sensor("environment") == {"status": "error"}
+        )
+
+        self.pico.connect_imu(accel=(0, 0, -16384), gyro=(0, 0, 0))
+        self.pico.connect_sht41(temperature=13107, humidity=16777)
+        imu = {
+            "status": "ok",
+            "accel_g": {"x": 0.0, "y": 0.0, "z": -1.0},
+            "gyro_dps": {"x": 0.0, "y": 0.0, "z": 0.0},
+        }
+        self.wait_for("IMU recovery", lambda: self.sensor("imu") == imu)
+        self.wait_for("SHT41 recovery", lambda: environment_is(-10.0, 26.0))
 
 
 if __name__ == "__main__":
