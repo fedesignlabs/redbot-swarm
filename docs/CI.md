@@ -57,7 +57,7 @@ flowchart TB
 
     subgraph firmware["Firmware checks"]
         direction LR
-        fwcore["Firmware core tests<br/>ctest + ASan/UBSan"] --- cppcheck["Static analysis<br/>cppcheck"] --- pico["Pico cross-build<br/>4-entry matrix"]
+        fwcore["Firmware core tests<br/>ctest + ASan/UBSan"] --- cppcheck["Static analysis<br/>cppcheck"] --- tidy["Static analysis<br/>clang-tidy"] --- pico["Pico cross-build<br/>4-entry matrix"]
     end
 
     subgraph contracts["Contracts and deployment"]
@@ -90,6 +90,7 @@ flowchart LR
     pysrc --> j_server["Server tests"]
     fwcore --> j_fwcore["Firmware core tests"]
     fwcore --> j_cppcheck["cppcheck"]
+    fwcore --> j_tidy["clang-tidy"]
     picoproj --> j_pico["Pico build matrix"]
     protofile --> j_proto["Protobuf contract generation"]
     unit --> j_tunnel["Supervised SSH tunnel"]
@@ -113,6 +114,7 @@ job name as shown in GitHub Actions, its key, timeout and purpose.
 | `server-tests` | Server tests (Python) | 10 min | Unit and integration tests for `server/` |
 | `firmware-tests` | Firmware core tests (C) | 10 min | Portable C tests under ASan and UBSan |
 | `firmware-static-analysis` | Firmware static analysis (cppcheck) | 10 min | Static analysis of the firmware core and drivers |
+| `firmware-clang-tidy` | Firmware static analysis (clang-tidy) | 10 min | Clang analyzer and bug-finding checks on the firmware core |
 | `pico-build` | Pico build (`${{ matrix.name }}`) | 15 min | Cross-compile the Pico targets and upload firmware |
 | `bus-tests` | Protobuf contract generation | 10 min | Verify generated contracts match the schema |
 | `tunnel-tests` | Supervised SSH tunnel (Linux) | 5 min | Exercise the systemd SSH tunnel end to end |
@@ -309,6 +311,36 @@ cppcheck \
 - `missingIncludeSystem` is suppressed because system headers and the Pico SDK
   are not present in this host build.
 
+### Firmware static analysis (clang-tidy) — `firmware-clang-tidy`
+
+Installs `clang-tidy` from the Ubuntu package repository and runs it over the
+firmware core and driver sources:
+
+```sh
+clang-tidy firmware/src/*.c firmware/drivers/*.c \
+  -- -std=c11 -Wall -Wextra -Ifirmware/include -Ifirmware/drivers
+```
+
+The check list, warning policy and header filter live in the repository
+[`.clang-tidy`](../.clang-tidy), which clang-tidy picks up from the working
+directory. It enables the `clang-analyzer-*` path-sensitive checks,
+`bugprone-*`, `clang-diagnostic-*`, `performance-*` and `portability-*`, and
+sets `WarningsAsErrors: "*"`, so any finding fails the job.
+
+- Two noisy checks are disabled: `bugprone-signed-bitwise` (the CRC and
+  register math intentionally mixes signed and unsigned operands) and
+  `clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling`
+  (it asks for the optional C11 Annex K `memcpy_s`, which neither the host
+  build nor the Pico toolchain provides).
+- `-- -std=c11 -Wall -Wextra -Ifirmware/include -Ifirmware/drivers` supplies
+  the same flags the `firmware-tests` build uses instead of a
+  `compile_commands.json`; no CMake configure step is needed.
+- `HeaderFilterRegex` in `.clang-tidy` limits findings to the firmware
+  headers, drivers and sources, so system headers stay silent.
+- The job covers `firmware/src` and `firmware/drivers` only. The Pico
+  `main.c` files need the Arm cross toolchain and Pico SDK headers, and the
+  test file pulls in host-only deprecation noise, so neither is checked here.
+
 ### Pico build matrix — `pico-build`
 
 Cross-compiles the Pico firmware projects for each board and configuration.
@@ -413,6 +445,7 @@ to them like any other pull request.
 | Server tests | `python -m unittest discover -s server\tests -v` |
 | Firmware core tests | the `cmake`, `cmake --build` and `ctest` commands in the `firmware-tests` section |
 | cppcheck | the `cppcheck` command in the `firmware-static-analysis` section |
+| clang-tidy | the `clang-tidy` command in the `firmware-clang-tidy` section |
 | Protobuf contracts | `python tools/generate_proto.py --cpp-out <directory>` then `c++ -std=c++17 -I<directory> -c <directory>/redbot/v1/robot.pb.cc -o robot.pb.o` |
 | SSH tunnel test | `sudo python3 tools/test_zenoh_tunnel.py` on Linux with systemd |
 

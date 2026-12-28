@@ -188,6 +188,26 @@ jobs:
           -Ifirmware/include -Ifirmware/drivers
           firmware/src firmware/drivers firmware/include
 
+  firmware-clang-tidy:
+    name: Firmware static analysis (clang-tidy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang-tidy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-tidy
+
+      - name: Run clang-tidy
+        run: >-
+          clang-tidy
+          firmware/src/*.c firmware/drivers/*.c
+          --
+          -std=c11 -Wall -Wextra
+          -Ifirmware/include -Ifirmware/drivers
+
   pico-build:
     name: Pico build (${{ matrix.name }})
     runs-on: ubuntu-latest
