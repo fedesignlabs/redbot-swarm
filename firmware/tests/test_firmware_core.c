@@ -1,4 +1,5 @@
 #include "hcsr04.h"
+#include "ina260.h"
 #include "mpu6050.h"
 #include "redbot/bench_protocol.h"
 #include "redbot/hbridge.h"
@@ -282,6 +283,83 @@ static void test_environment_packet(void) {
     assert(packet.payload_length == sizeof(error));
     assert(memcmp(packet.payload, error, sizeof(error)) == 0);
     assert(!redbot_bench_environment_packet(&sample, 0, NULL));
+}
+
+static uint16_t ina260_registers[256];
+static int ina260_operation;
+static int ina260_fail_operation;
+
+static bool fake_ina260_read(uint8_t reg, uint8_t *data, size_t length) {
+    assert(length == 2U);
+    if (++ina260_operation == ina260_fail_operation) {
+        return false;
+    }
+    data[0] = (uint8_t)(ina260_registers[reg] >> 8);
+    data[1] = (uint8_t)ina260_registers[reg];
+    return true;
+}
+
+static bool fake_ina260_write(uint8_t reg, uint16_t value) {
+    if (++ina260_operation == ina260_fail_operation) {
+        return false;
+    }
+    ina260_registers[reg] = value;
+    return true;
+}
+
+// Verifies: TEL-001, TEL-002
+static void test_ina260_initialization_and_samples(void) {
+    const ina260_bus_t bus = {fake_ina260_read, fake_ina260_write};
+    ina260_registers[0x00] = 0x6127;
+    ina260_registers[0xfe] = 0x5449;
+    ina260_registers[0xff] = 0x2270;
+    ina260_fail_operation = 0;
+    ina260_sample_t sample = {0};
+    assert(!ina260_read(&bus, &sample));
+    assert(ina260_initialize(&bus));
+    assert(ina260_registers[0x00] == 0x6727);
+
+    ina260_registers[0x01] = 0xfe70;
+    ina260_registers[0x02] = 0x1720;
+    assert(ina260_read(&bus, &sample));
+    assert(sample.voltage_raw == 5920U && sample.current_raw == -400);
+
+    for (int operation = 1; operation <= 3; ++operation) {
+        ina260_operation = 0;
+        ina260_fail_operation = operation;
+        assert(!ina260_initialize(&bus));
+        ina260_operation = 0;
+        assert(!ina260_read(&bus, &sample));
+    }
+    ina260_fail_operation = 0;
+    assert(sample.voltage_raw == 5920U && sample.current_raw == -400);
+
+    ina260_registers[0x00] = 0x6127;
+    assert(!ina260_read(&bus, &sample));
+    ina260_registers[0xff] = 0x2260;
+    assert(!ina260_initialize(&bus));
+    ina260_registers[0xff] = 0x2270;
+    ina260_registers[0xfe] = 0;
+    assert(!ina260_initialize(&bus));
+    assert(!ina260_initialize(NULL));
+    assert(!ina260_read(NULL, &sample));
+    assert(!ina260_read(&bus, NULL));
+}
+
+// Verifies: TEL-001, TEL-002
+static void test_power_packet(void) {
+    const ina260_sample_t sample = {.voltage_raw = 0x89ab, .current_raw = -2};
+    const uint8_t expected[] = {0, 0xab, 0x89, 0xfe, 0xff};
+    const uint8_t error[] = {1, 0, 0, 0, 0};
+    redbot_packet_t packet;
+    assert(redbot_bench_power_packet(&sample, 7, &packet));
+    assert(packet.message_type == REDBOT_BENCH_TEL_POWER);
+    assert(packet.sequence == 7 && packet.payload_length == sizeof(expected));
+    assert(memcmp(packet.payload, expected, sizeof(expected)) == 0);
+    assert(redbot_bench_power_packet(NULL, 8, &packet));
+    assert(packet.payload_length == sizeof(error));
+    assert(memcmp(packet.payload, error, sizeof(error)) == 0);
+    assert(!redbot_bench_power_packet(&sample, 0, NULL));
 }
 
 // Verifies: SAF-001
@@ -736,6 +814,8 @@ int main(void) {
     test_imu_packet();
     test_sht4x_samples_and_errors();
     test_environment_packet();
+    test_ina260_initialization_and_samples();
+    test_power_packet();
     test_watchdog_expiry_and_rollover();
     test_watchdog_configuration();
     test_packet_protocol_shared_vectors();

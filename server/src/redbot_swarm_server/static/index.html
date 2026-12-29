@@ -193,6 +193,8 @@
           <button id="audio-talk" type="button" aria-pressed="false" disabled>Hold to talk</button>
         </div>
         <p id="audio-message" class="muted" aria-live="polite">Off. Nothing is recorded.</p>
+        <p class="section-label">Supply voltage and current</p>
+        <p id="power-reading" role="status">Unknown</p>
         <p class="section-label">Health</p>
         <p id="health-status" role="status">Unknown</p>
         <ul id="health-reasons"></ul>
@@ -912,6 +914,15 @@
         audioMessage.textContent = `Listening to ${session.robotId}.`;
       }
 
+      function powerReading(robot) {
+        if (!serverAvailable || !robot.online) return "Stale";
+        const power = (robot.sensors || {}).power || {};
+        if (power.status === "error") return "Sensor unavailable";
+        const {voltage_v: voltage, current_a: current} = power;
+        return power.status === "ok" && Number.isFinite(voltage) && Number.isFinite(current)
+          ? `${voltage.toFixed(2)} V · ${current.toFixed(2)} A` : "Unknown or stale";
+      }
+
       function renderImu(robot) {
         const imu = (robot.sensors || {}).imu || {};
         const fieldsValid = ["accel_g", "gyro_dps"].every(field =>
@@ -1080,6 +1091,7 @@
         renderImu(selected);
         document.getElementById("environment-reading").textContent = environmentReading(selected);
         document.getElementById("microphone-reading").textContent = microphoneReading(selected);
+        document.getElementById("power-reading").textContent = powerReading(selected);
         renderHealth(selected);
         document.getElementById("diagram-description").textContent =
           `Front range: ${rangeReading(selected)}. Front bumper: ${bumperReading(selected, "front")}. Rear bumper: ${bumperReading(selected, "rear")}. Both wheel speeds are unknown.`;

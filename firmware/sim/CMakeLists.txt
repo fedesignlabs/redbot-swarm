@@ -60,6 +60,7 @@ foreach(target redbot_pico_sim redbot_pico_sim_stall)
         pico_sim.c
         ../pico2_controller/main.c
         ../drivers/hcsr04.c
+        ../drivers/ina260.c
         ../drivers/mpu6050.c
         ../drivers/sht4x.c
         ../src/bench_protocol.c
