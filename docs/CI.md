@@ -394,7 +394,8 @@ press for the motor stop test described in the
 
 The Arm toolchain packages (about 575 MB) are kept in the GitHub Actions cache,
 so most runs do not depend on the Ubuntu package mirror. On a cache miss, the
-job downloads them with up to three attempts of three minutes each. The cache key
+job downloads them with up to three attempts of two minutes each. After a failed
+attempt it stops using the runner's preferred mirror. The cache key
 contains the Ubuntu release; to pick up newer packages within a release, raise
 the `-v1` suffix of the key in `ci.yml`.
 
