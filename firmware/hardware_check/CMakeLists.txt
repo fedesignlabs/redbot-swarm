@@ -31,13 +31,19 @@ add_executable(redbot_hardware_check
     ../drivers/ina260.c
     ../drivers/mpu6050.c
     ../drivers/sht4x.c
+    ../rp2350/quadrature_encoder.c
     ../src/hbridge.c
 )
+pico_generate_pio_header(redbot_hardware_check
+    "${CMAKE_CURRENT_LIST_DIR}/../rp2350/quadrature_encoder.pio"
+)
 
-target_include_directories(redbot_hardware_check PRIVATE ../include ../drivers)
+target_include_directories(redbot_hardware_check PRIVATE
+    ../include ../drivers ../rp2350
+)
 target_link_libraries(
     redbot_hardware_check
-    PRIVATE pico_stdlib hardware_i2c hardware_pwm
+    PRIVATE pico_stdlib hardware_i2c hardware_pio hardware_pwm
 )
 
 pico_enable_stdio_usb(redbot_hardware_check 0)

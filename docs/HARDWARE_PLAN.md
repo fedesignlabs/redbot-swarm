@@ -2,7 +2,8 @@
 
 Status: Working proposal. Most final-product additions are not yet selected or
 implemented. Bumper input reporting, button-driven buzzer control, MPU-6050
-IMU, SHT41, and INA260 reporting are implemented in prototype software. Host task-start
+IMU, SHT41, and INA260 reporting, and wheel encoder counting are implemented in
+prototype software. Host task-start
 voice announcements are implemented for an I2S speaker configured with
 `speaker_i2s`; speaker wiring and playback still need hardware verification.
 Current wiring is recorded in
@@ -25,7 +26,7 @@ and preserve the existing assignments in [WIRING.md](WIRING.md).
 
 | Sensor | Controller and proposed connection | Notes |
 | --- | --- | --- |
-| Left wheel encoder | Pico: A=GP5/pin 7, B=GP6/pin 9 | Quadrature inputs; use 3.3 V-compatible outputs or level shifting. |
+| Left wheel encoder | Pico: A=GP5/pin 7, B=GP6/pin 9 | Counted by PIO in the current firmware; encoder part not yet selected. Use 3.3 V-compatible outputs or level shifting. |
 | Right wheel encoder | Pico: A=GP7/pin 10, B=GP22/pin 29 | Same electrical requirements as the left encoder. |
 | GY-521 IMU (MPU-6050) | Pico I2C1: SDA=GP26/pin 31, SCL=GP27/pin 32 | FreeRTOS firmware reports uncalibrated readings every 5 seconds; place near the chassis center. |
 | Adafruit 5776 temperature/humidity sensor (SHT41) | Pico I2C1: GP26/GP27, address `0x44` | FreeRTOS firmware reports readings every 5 seconds; mount away from heat sources. |

@@ -17,12 +17,14 @@ flowchart TB
     app["Application: main.c<br/>tasks, interrupts, pin and peripheral setup"]
     core["Portable core: firmware/src<br/>packets, H-bridge mapping, watchdog, obstacle guard"]
     drivers["Sensor drivers: firmware/drivers<br/>HC-SR04, MPU-6050, SHT41, INA260"]
+    encoder["Encoder counter: firmware/rp2350<br/>PIO program"]
     rtos["FreeRTOS<br/>scheduler, queues"]
     sdk["Pico SDK<br/>GPIO, PWM, UART, I2C, timers"]
     hw["RP2350 hardware"]
 
     app --> core
     app --> drivers
+    app --> encoder --> sdk
     app --> rtos
     app --> sdk
     rtos --> hw
@@ -52,7 +54,7 @@ Within the `uart` task:
 | Work | Timing |
 | --- | --- |
 | Motor update, including the obstacle guard | Every 10 ms and on a new target |
-| Sensor snapshot | Every 20 ms |
+| Sensor snapshot and encoder counts | Every 20 ms |
 | Safety and range packets | Every 100 ms and on an input change |
 | Firmware version and task health | Every second |
 | LED demonstration | Until the first LED command |
@@ -66,6 +68,7 @@ handed to the UART, which can delay the other work in the same pass.
 flowchart LR
     rx["UART1 RX interrupt"] -->|"uart_rx_queue<br/>256 bytes"| uart["uart task"]
     echo["Echo GPIO interrupt"] -->|"edge timestamps"| range["range task"]
+    encoders["PIO encoder counters"] -->|"latest counts"| uart
     inputs["inputs task"] --> shared["shared sensor state"]
     range --> shared
     shared --> uart
@@ -81,6 +84,11 @@ flowchart LR
   critical sections. There are no mutexes.
 - **Output ownership:** after startup, only the `uart` task writes to the motors,
   LEDs and UART1. Keep it that way, or add synchronization.
+- **Encoders:** one PIO state machine per wheel counts every edge and samples
+  about 1.1 million times a second. Counting continues while tasks are busy. The
+  right encoder's pins are not adjacent, so each encoder has its own PIO block
+  with a program adjusted to its pins. PIO0 and PIO1 have no room for another
+  program of more than five instructions; PIO2 is free.
 - **Receive overflow:** the queued bytes are dropped, input is ignored up to the
   next packet delimiter, and the event is counted in the health report.
 - **Debug overflow:** `uart` queues and drains debug messages itself without

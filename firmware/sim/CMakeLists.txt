@@ -22,7 +22,7 @@ find_package(Git QUIET)
 
 set(GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 foreach(header
-    hardware/i2c.h hardware/irq.h hardware/pwm.h hardware/uart.h
+    hardware/i2c.h hardware/irq.h hardware/pio.h hardware/pwm.h hardware/uart.h
     hardware/watchdog.h pico/rand.h pico/stdlib.h
 )
     file(WRITE "${GENERATED_DIR}/${header}" "#include \"pico_sim.h\"\n")
@@ -71,7 +71,7 @@ foreach(target redbot_pico_sim redbot_pico_sim_stall)
     )
     add_dependencies(${target} redbot_firmware_version)
     target_include_directories(${target} PRIVATE
-        ../include ../drivers "${GENERATED_DIR}"
+        ../include ../drivers ../rp2350 "${GENERATED_DIR}"
     )
     target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
     target_link_libraries(${target} PRIVATE freertos_posix m)

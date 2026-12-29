@@ -81,6 +81,10 @@ void uart_putc_raw(uart_inst_t *uart, char value);
 void uart_puts(uart_inst_t *uart, const char *text);
 void uart_write_blocking(uart_inst_t *uart, const uint8_t *data, size_t length);
 
+typedef struct pio_inst *PIO;
+#define pio0 ((PIO)NULL)
+#define pio1 ((PIO)NULL)
+
 typedef struct i2c_inst i2c_inst_t;
 extern i2c_inst_t *const i2c1;
 

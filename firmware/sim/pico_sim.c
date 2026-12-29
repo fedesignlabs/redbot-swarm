@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "pico_sim.h"
+#include "quadrature_encoder.h"
 #include "redbot/board_pins.h"
 
 #include <errno.h>
@@ -309,6 +310,21 @@ void uart_putc_raw(uart_inst_t *uart, char value) {
 
 void uart_puts(uart_inst_t *uart, const char *text) {
     uart_write_blocking(uart, (const uint8_t *)text, strlen(text));
+}
+
+// PIO programs cannot run here, so the simulated wheels never turn.
+void quadrature_encoder_init(
+    quadrature_encoder_t *encoder, PIO pio, uint pin_a, uint pin_b
+) {
+    (void)encoder;
+    (void)pio;
+    (void)pin_a;
+    (void)pin_b;
+}
+
+int32_t quadrature_encoder_read(const quadrature_encoder_t *encoder) {
+    (void)encoder;
+    return 0;
 }
 
 uint i2c_init(i2c_inst_t *i2c, uint baudrate) {
