@@ -1,6 +1,7 @@
 #ifndef REDBOT_BENCH_PROTOCOL_H
 #define REDBOT_BENCH_PROTOCOL_H
 
+#include "ina260.h"
 #include "mpu6050.h"
 #include "redbot/packet_protocol.h"
 #include "sht4x.h"
@@ -19,6 +20,7 @@ enum {
     REDBOT_BENCH_TEL_IMU = 0x83,
     REDBOT_BENCH_TEL_SAFETY_IO = 0x84,
     REDBOT_BENCH_TEL_RANGE = 0x85,
+    REDBOT_BENCH_TEL_POWER = 0x86,
     REDBOT_BENCH_TEL_SNAPSHOT = 0x87,
     REDBOT_BENCH_TEL_HEALTH = 0x88,
     REDBOT_BENCH_TEL_ENVIRONMENT = 0x89,
@@ -91,6 +93,11 @@ bool redbot_bench_imu_packet(
 );
 bool redbot_bench_environment_packet(
     const sht4x_sample_t *sample,
+    uint8_t sequence,
+    redbot_packet_t *packet
+);
+bool redbot_bench_power_packet(
+    const ina260_sample_t *sample,
     uint8_t sequence,
     redbot_packet_t *packet
 );

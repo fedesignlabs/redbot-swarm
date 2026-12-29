@@ -149,6 +149,31 @@ bool redbot_bench_environment_packet(
     return true;
 }
 
+bool redbot_bench_power_packet(
+    const ina260_sample_t *sample,
+    uint8_t sequence,
+    redbot_packet_t *packet
+) {
+    if (packet == NULL) {
+        return false;
+    }
+    redbot_packet_t result = {
+        .message_type = REDBOT_BENCH_TEL_POWER,
+        .sequence = sequence,
+        .payload_length = 5U,
+    };
+    result.payload[0] = sample == NULL ? 1U : 0U;
+    if (sample != NULL) {
+        const uint16_t current = (uint16_t)sample->current_raw;
+        result.payload[1] = (uint8_t)sample->voltage_raw;
+        result.payload[2] = (uint8_t)(sample->voltage_raw >> 8);
+        result.payload[3] = (uint8_t)current;
+        result.payload[4] = (uint8_t)(current >> 8);
+    }
+    *packet = result;
+    return true;
+}
+
 bool redbot_bench_safety_packet(
     const redbot_bench_sensors_t *sensors,
     uint8_t sequence,
