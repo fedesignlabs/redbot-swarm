@@ -450,6 +450,11 @@ static void deliver_echo_edge(uint32_t event, uint64_t time_us) {
     }
 }
 
+// The tick signal ends this sleep early; without it, idling uses a full CPU core.
+void vApplicationIdleHook(void) {
+    usleep(1000);
+}
+
 // Runs in a signal handler: only async-signal-safe calls are allowed here.
 void vApplicationTickHook(void) {
     if (watchdog_enabled && monotonic_us() > watchdog_deadline_us) {
