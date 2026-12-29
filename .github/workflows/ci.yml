@@ -282,10 +282,38 @@ jobs:
           path: deps/FreeRTOS-Kernel
           submodules: true
 
-      - name: Install Arm toolchain
+      - name: Identify runner OS
+        id: os
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+          . /etc/os-release
+          echo "release=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Arm toolchain packages
+        id: toolchain
+        uses: actions/cache@v6
+        with:
+          path: ~/arm-toolchain/*.deb
+          key: arm-toolchain-${{ steps.os.outputs.release }}-${{ runner.arch }}-v1
+
+      - name: Download Arm toolchain
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/arm-toolchain/partial
+          for attempt in 1 2 3; do
+            # A stalled mirror would otherwise use up the whole job timeout.
+            if sudo timeout 120 sh -c "apt-get update && apt-get install -y --download-only \
+              -o Dir::Cache::archives=$HOME/arm-toolchain \
+              gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib"; then
+              exit 0
+            fi
+            echo "::warning::Arm toolchain download attempt $attempt failed"
+            # apt does not leave a slow mirror by itself, so drop the preferred one.
+            sudo sed -i '/priority:1$/d' /etc/apt/apt-mirrors.txt
+          done
+          exit 1
+
+      - name: Install Arm toolchain
+        run: sudo dpkg -i ~/arm-toolchain/*.deb
 
       - name: Configure
         env:
