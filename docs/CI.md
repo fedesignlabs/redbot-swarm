@@ -392,7 +392,13 @@ skips that checkout. The stall-test entry builds the same controller with
 press for the motor stop test described in the
 [controller README](../firmware/pico2_controller/README.md).
 
-Artifacts are uploaded with `actions/upload-artifact@v4`, fail the job if no
+The Arm toolchain packages (about 575 MB) are kept in the GitHub Actions cache,
+so most runs do not depend on the Ubuntu package mirror. On a cache miss, the
+job downloads them with up to three attempts of three minutes each. The cache key
+contains the Ubuntu release; to pick up newer packages within a release, raise
+the `-v1` suffix of the key in `ci.yml`.
+
+Artifacts are uploaded with `actions/upload-artifact@v7`, fail the job if no
 `*.uf2` or `*.elf` file is found, and are kept for 14 days. CI builds the
 images but never flashes or runs them on hardware.
 
