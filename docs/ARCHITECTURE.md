@@ -418,7 +418,12 @@ The simulated MPU-6050 and SHT41 answer the I2C transactions that the drivers
 use. They are disconnected unless a test connects them. The PIO encoder driver is
 replaced, and its counts stay at zero.
 
-The simulation has no physics or I2C bus timing, and the Zero buzzer is
+`tools/virtual_robot.py` starts the same agent and Pico processes against a
+running server; the tests use its code to start their robots. It adds one
+obstacle straight ahead, whose distance follows the ideal wheel speed. The
+`World` interface in that file is where another environment would connect.
+
+The simulation has no other physics or I2C bus timing, and the Zero buzzer is
 disabled. It does not reproduce Arm code generation, interrupt timing, UART baud
 rate or electrical behavior, so it does not replace the bench procedures. See
 [ADR-0018](adr/0018-test-with-software-in-the-loop.md) for the rationale and

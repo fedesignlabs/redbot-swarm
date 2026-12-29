@@ -130,6 +130,28 @@ localhost; this token protects dashboard/admin access only and is never placed
 on the robot. For HTTPS and live audio from another computer, see
 [BUS.md](docs/BUS.md#live-audio).
 
+### Virtual robots
+
+The simulator above imitates a robot's messages. A virtual robot instead runs the
+real Zero agent and Pico controller code, so it behaves more like a real one. It
+needs Linux or WSL and a FreeRTOS-Kernel V11.3.3 checkout. From the repository
+root, in a Python environment there:
+
+```sh
+export FREERTOS_KERNEL_PATH=/path/to/FreeRTOS-Kernel
+python -m pip install -e ./host
+cmake -S firmware/sim -B build/sim -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/sim --parallel
+python tools/virtual_robot.py --robot-id virtual-01
+```
+
+Start the router and server first. Run the launcher again with another
+`--robot-id` for each extra robot. The front range falls as the robot drives
+forward; type `range 500`, `front on` or `button on` to change what the sensors
+see, and `quit` to stop. Turning, the camera and audio are not simulated. See
+[ARCHITECTURE.md](docs/ARCHITECTURE.md#software-in-the-loop-test) for what is real
+and what is simulated.
+
 For Zero deployment, SSH key provisioning, and the boot-supervised tunnel,
 follow the required [Zenoh deployment guide](docs/BUS.md). Do not expose the
 Zenoh router directly to the LAN.
