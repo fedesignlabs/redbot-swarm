@@ -37,6 +37,7 @@ historical record of why that design was chosen.
 - [ADR-0016: Use binary packets as the only Zero-to-Pico UART protocol](0016-use-binary-packets-as-only-uart-protocol.md)
 - [ADR-0017: Track requirements in the repository with test tags](0017-track-requirements-with-test-tags.md)
 - [ADR-0018: Test the full system with software in the loop](0018-test-with-software-in-the-loop.md)
+- [ADR-0019: Report stereo microphone levels from the Zero](0019-report-stereo-microphone-levels.md)
 
 ## Template
 

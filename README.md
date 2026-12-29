@@ -34,7 +34,9 @@ newer. The host agent requires Zenoh, Protobuf, and PySerial; the optional
 `pi` extra adds GPIO Zero and lgpio for the Zero-side buzzer. Task voice
 announcements additionally require `espeak-ng` and an I2S speaker configured
 as the default ALSA output. See the [motion task guide](docs/MOTION_TASKS.md)
-for setup. Validate dependency support and telemetry performance on the Zero
+for setup. Optional stereo microphones require `alsa-utils`; see
+[WIRING.md](docs/WIRING.md#dual-adafruit-6049-microphones-on-the-zero-i2s).
+Validate dependency support and telemetry performance on the Zero
 W before relying on it for the complete robot. See
 [ADR-0005](docs/adr/0005-use-zero-w-as-interim-host.md).
 

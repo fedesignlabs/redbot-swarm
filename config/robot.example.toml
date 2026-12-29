@@ -9,6 +9,11 @@ capabilities = ["leds", "button", "bumpers", "front_range"]
 # height = 480
 # quality = 75
 
+# Optional: only for robots reporting the "mic" capability above.
+# The default matches the googlevoicehat-soundcard overlay.
+# [mic]
+# device = "plughw:CARD=sndrpigooglevoi"
+
 [zenoh]
 # Loopback router, or local end of an authenticated SSH tunnel.
 endpoint = "tcp/127.0.0.1:7447"
