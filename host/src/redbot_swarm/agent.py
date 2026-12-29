@@ -12,6 +12,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from redbot_swarm.audio import AudioSession, Speaker
 from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
 from redbot_swarm.buzzer import BuzzerError, GpioBuzzer
 from redbot_swarm.camera import CameraStream, Picamera2Backend
@@ -1167,8 +1168,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             except zenoh.ZError as exc:
                 raise AgentError(f"could not open Zenoh bus: {exc}") from exc
             uart_link = stack.enter_context(PicoUartLink(args.serial_device))
+            speaker_lock = threading.Lock()
             task_announcer = (
-                TaskAnnouncer() if "speaker_i2s" in robot_config.capabilities else None
+                TaskAnnouncer(speaker_lock)
+                if "speaker_i2s" in robot_config.capabilities
+                else None
             )
             buzzer_context = (
                 GpioBuzzer(args.buzzer_gpio)
@@ -1197,7 +1201,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             microphones = None
             if robot_config.mic_device is not None:
-                microphones = MicrophoneMonitor(robot_config.mic_device)
+                speaker = None
+                if "speaker_i2s" in robot_config.capabilities:
+                    speaker = Speaker(speaker_lock)
+                    speaker.start()
+                    stack.callback(speaker.stop)
+                audio = AudioSession(bus.publish_audio, speaker)
+                bus.open_audio(audio.renew, audio.receive_talk)
+                microphones = MicrophoneMonitor(robot_config.mic_device, audio)
                 microphones.start()
                 stack.callback(microphones.stop)
             with buzzer_context as buzzer:

@@ -1,4 +1,5 @@
 import subprocess
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -33,6 +34,20 @@ class TaskAnnouncerTests(unittest.TestCase):
         with patch("redbot_swarm.task_audio.shutil.which", return_value=None):
             with self.assertRaisesRegex(TaskAnnouncementError, "require.*espeak-ng"):
                 TaskAnnouncer()
+
+    def test_skips_announcement_while_speaker_is_in_use(self) -> None:
+        lock = threading.Lock()
+        with (
+            patch("redbot_swarm.task_audio.shutil.which", return_value="espeak-ng"),
+            patch("redbot_swarm.task_audio.subprocess.run") as run,
+        ):
+            announcer = TaskAnnouncer(lock)
+            with lock, self.assertRaisesRegex(TaskAnnouncementError, "in use"):
+                announcer.announce_started("patrol")
+            run.assert_not_called()
+            announcer.announce_started("patrol")
+            run.assert_called_once()
+        self.assertFalse(lock.locked())
 
     def test_reports_speech_process_failure(self) -> None:
         with (

@@ -1,5 +1,6 @@
 import logging
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from threading import Lock
@@ -14,7 +15,11 @@ from redbot.v1.robot_pb2 import (
     RobotState,
 )
 from redbot.v1.robot_pb2 import TaskStatusUpdate as TaskStatusMessage
+from redbot_swarm.audio import AUDIO_FRAME_BYTES
 from redbot_swarm.bus import (
+    AUDIO_CAPTURE_SUFFIX,
+    AUDIO_LISTEN_SUFFIX,
+    AUDIO_TALK_SUFFIX,
     SCHEMA_VERSION,
     camera_message,
     decode_message,
@@ -66,6 +71,53 @@ def software_versions(message: RobotInfo) -> dict[str, str]:
     return software
 
 
+class AudioChannel:
+    """One operator's live audio link to one robot."""
+
+    def __init__(
+        self,
+        session: zenoh.Session,
+        robot_id: str,
+        receive: Callable[[bytes], None],
+        release: Callable[[], None],
+    ) -> None:
+        self._session = session
+        self._release = release
+        self._listen_key = robot_key(robot_id, AUDIO_LISTEN_SUFFIX)
+        self._talk_key = robot_key(robot_id, AUDIO_TALK_SUFFIX)
+
+        def receive_sample(sample: zenoh.Sample) -> None:
+            frame = sample.payload.to_bytes()
+            if len(frame) == AUDIO_FRAME_BYTES:
+                receive(frame)
+
+        self._subscriber = session.declare_subscriber(
+            robot_key(robot_id, AUDIO_CAPTURE_SUFFIX), receive_sample
+        )
+
+    def renew(self) -> None:
+        self._session.put(self._listen_key, b"1")
+
+    def talk(self, frame: bytes) -> None:
+        self._session.put(
+            self._talk_key,
+            frame,
+            congestion_control=zenoh.CongestionControl.DROP,
+            express=True,
+        )
+
+    def close(self) -> None:
+        try:
+            self._session.put(self._listen_key, b"0")
+            self._subscriber.undeclare()
+        except zenoh.ZError as exc:
+            LOGGER.warning(
+                "Audio stop not sent; the robot's lease will expire: %s", exc
+            )
+        finally:
+            self._release()
+
+
 class ServerBus:
     def __init__(self, store: ServerStore, endpoint: str) -> None:
         self.store = store
@@ -73,6 +125,8 @@ class ServerBus:
         self._led_lock = Lock()
         self._camera_lock = Lock()
         self._camera_frames: dict[str, LatestCameraFrame] = {}
+        self._audio_lock = Lock()
+        self._audio_robots: set[str] = set()
         self._closed = False
         self._session = open_bus(endpoint)
         try:
@@ -105,6 +159,25 @@ class ServerBus:
         with self._callback_lock:
             self._closed = True
         self._session.close()
+
+    def open_audio(
+        self, robot_id: str, receive: Callable[[bytes], None]
+    ) -> AudioChannel | None:
+        """Return a channel, or None if another operator is using the robot."""
+        with self._audio_lock:
+            if robot_id in self._audio_robots:
+                return None
+            self._audio_robots.add(robot_id)
+
+        def release() -> None:
+            with self._audio_lock:
+                self._audio_robots.discard(robot_id)
+
+        try:
+            return AudioChannel(self._session, robot_id, receive, release)
+        except zenoh.ZError:
+            release()
+            raise
 
     def _receive_state(self, sample: zenoh.Sample) -> None:
         with self._callback_lock:
