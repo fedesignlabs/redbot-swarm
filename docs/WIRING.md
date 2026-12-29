@@ -79,7 +79,7 @@ On the Zero W, enable the serial hardware and disable the serial login
 console; the host device is `/dev/serial0`. See the Raspberry Pi setup steps in
 the [README](../README.md). The configured `redbot-agent` owns this device
 when enabled, sending binary LED commands and receiving the Pico's debounced
-button, bumper, range, IMU, SHT41, and INA260 telemetry. It mirrors the button state to the
+button, bumper, range, IMU, SHT41, INA260, and encoder telemetry. It mirrors the button state to the
 Zero-side buzzer and sends wheel targets only for the opt-in forward task. The standalone
 `redbot-uart-test` sends binary motor targets, while `redbot-led-test` sends
 only LED levels. Only one process may own the UART at a time.
@@ -223,6 +223,34 @@ independent power cutoff. The standalone hardware check prints readings once a
 second; compare them with a multimeter before relying on them. Update the Zero
 agent before or together with the Pico firmware, as for the SHT41.
 
+## Wheel encoders
+
+The firmware counts one two-channel quadrature encoder per wheel. The encoder
+part is not yet selected, so check its supply voltage and output type first.
+
+| Encoder signal | Pico 2 W connection |
+| --- | --- |
+| Left A | GP5, header pin 7 |
+| Left B | GP6, header pin 9 |
+| Right A | GP7, header pin 10 |
+| Right B | GP22, header pin 29 |
+| Ground | Pico GND |
+
+The A and B signals must not exceed 3.3 V. The firmware enables the Pico's
+pull-ups, so open-collector outputs work without a 5 V pull-up; use a level
+shifter for encoders that drive their outputs to 5 V.
+
+To check an encoder, run the hardware check with motor power disconnected and
+turn the wheel by hand. The count should rise when the wheel turns forward and
+fall when it turns backward. If it is reversed, swap that encoder's A and B
+wires. If it only moves back and forth by one, one channel is not connected. The
+change over ten full turns, divided by ten, is the counts per wheel revolution.
+
+The bench controller sends the counts at 50 Hz and the dashboard shows the latest
+values. They restart at zero with the Pico, and a disconnected encoder shows an
+unchanging count, not an error. Counts do not control the motors. Update the Zero
+agent before or together with the Pico firmware, as for the SHT41.
+
 ## Camera Module v2.1 on the Zero (CSI)
 
 The Camera Module v2.1 (OV5647, fixed focus) connects to the Zero's CSI
@@ -314,7 +342,7 @@ The FreeRTOS controller logs changed wheel and LED commands, applied wheel
 targets and signed PWM duty, obstacle-guard decisions, button and bumper
 transitions, range status changes, and errors. Duty changes are reported at
 most once a second unless a command or guard state changes. Repeated
-wheel-target refreshes and raw IMU, SHT41, and INA260 samples are not printed. Debug output is
+wheel-target refreshes, encoder counts, and raw IMU, SHT41, and INA260 samples are not printed. Debug output is
 buffered without waiting for the serial monitor; if the buffer fills, a later
 message reports the number of dropped messages. An applied PWM command is not
 proof of motor motion.
@@ -360,4 +388,5 @@ independent disable path have been verified.
   both wheels before attaching motors.
 
 Once the exact motor and encoder parts are known, verify this proposed pin map
-and add encoder wiring rather than assuming a calibrated speed response.
+and measure the encoder counts per wheel revolution rather than assuming a
+calibrated speed response.

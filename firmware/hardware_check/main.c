@@ -5,6 +5,7 @@
 #include "mpu6050.h"
 #include "pico/stdio_uart.h"
 #include "pico/stdlib.h"
+#include "quadrature_encoder.h"
 #include "redbot/board_pins.h"
 #include "redbot/hbridge.h"
 #include "sht4x.h"
@@ -93,6 +94,9 @@ static const motor_step_t motor_steps[] = {
     {"both forward", 1, 1},
     {"both reverse", -1, -1},
 };
+
+static quadrature_encoder_t left_encoder;
+static quadrature_encoder_t right_encoder;
 
 static uint32_t now_ms(void) {
     return to_ms_since_boot(get_absolute_time());
@@ -397,7 +401,17 @@ static void report_power(void) {
            sample.voltage_raw * 0.00125, sample.current_raw * 0.00125);
 }
 
+static void report_encoders(void) {
+    printf("ENCODER left %ld, right %ld counts\n",
+           (long)quadrature_encoder_read(&left_encoder),
+           (long)quadrature_encoder_read(&right_encoder));
+}
+
 static void initialize_sensors(void) {
+    quadrature_encoder_init(&left_encoder, pio0,
+                            REDBOT_PIN_ENCODER_LEFT_A, REDBOT_PIN_ENCODER_LEFT_B);
+    quadrature_encoder_init(&right_encoder, pio1,
+                            REDBOT_PIN_ENCODER_RIGHT_A, REDBOT_PIN_ENCODER_RIGHT_B);
     initialize_output(REDBOT_PIN_RANGE_TRIGGER);
     gpio_init(REDBOT_PIN_RANGE_ECHO);
     gpio_set_dir(REDBOT_PIN_RANGE_ECHO, GPIO_IN);
@@ -439,6 +453,7 @@ int main(void) {
             report_imu();
             report_environment();
             report_power();
+            report_encoders();
         }
         sleep_ms(1);
     }

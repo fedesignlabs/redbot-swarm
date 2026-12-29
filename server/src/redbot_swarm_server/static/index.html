@@ -187,6 +187,8 @@
         <p id="environment-reading" role="status">Unknown</p>
         <p class="section-label">Supply voltage and current</p>
         <p id="power-reading" role="status">Unknown</p>
+        <p class="section-label">Encoder counts</p>
+        <p id="encoder-reading" role="status">Unknown</p>
         <p class="section-label">Health</p>
         <p id="health-status" role="status">Unknown</p>
         <ul id="health-reasons"></ul>
@@ -739,6 +741,13 @@
           ? `${voltage.toFixed(2)} V · ${current.toFixed(2)} A` : "Unknown or stale";
       }
 
+      function encoderReading(robot) {
+        if (!serverAvailable || !robot.online) return "Stale";
+        const {status, left_count: left, right_count: right} = (robot.sensors || {}).encoders || {};
+        return status === "ok" && Number.isInteger(left) && Number.isInteger(right)
+          ? `Left ${left} · Right ${right}` : "Unknown or stale";
+      }
+
       function renderImu(robot) {
         const imu = (robot.sensors || {}).imu || {};
         const fieldsValid = ["accel_g", "gyro_dps"].every(field =>
@@ -906,6 +915,7 @@
         renderImu(selected);
         document.getElementById("environment-reading").textContent = environmentReading(selected);
         document.getElementById("power-reading").textContent = powerReading(selected);
+        document.getElementById("encoder-reading").textContent = encoderReading(selected);
         renderHealth(selected);
         document.getElementById("diagram-description").textContent =
           `Front range: ${rangeReading(selected)}. Front bumper: ${bumperReading(selected, "front")}. Rear bumper: ${bumperReading(selected, "rear")}. Both wheel speeds are unknown.`;
