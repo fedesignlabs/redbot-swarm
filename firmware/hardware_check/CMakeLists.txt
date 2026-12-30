@@ -29,6 +29,7 @@ add_executable(redbot_hardware_check
     main.c
     ../drivers/hcsr04.c
     ../drivers/ina260.c
+    ../drivers/mcp23017.c
     ../drivers/mpu6050.c
     ../drivers/sht4x.c
     ../rp2350/quadrature_encoder.c

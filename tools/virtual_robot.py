@@ -33,8 +33,10 @@ REAR_BUMPER = 15
 MOTOR_PINS = (LEFT_ENABLE, RIGHT_ENABLE, LEFT_IN1, LEFT_IN2, RIGHT_IN3, RIGHT_IN4)
 
 INPUT_PINS = {"front": FRONT_BUMPER, "rear": REAR_BUMPER, "button": BUTTON}
+DROP_OFF_BITS = {"left_drop": 1, "center_drop": 2, "right_drop": 4}
 USAGE = (
-    "commands: range MM | front on|off | rear on|off | button on|off | status | quit"
+    "commands: range MM | front on|off | rear on|off | button on|off | "
+    "left_drop on|off | center_drop on|off | right_drop on|off | status | quit"
 )
 
 
@@ -44,7 +46,8 @@ class PicoState:
     GPIO_COUNT = 30
     IMU = 1 + 2 * GPIO_COUNT
     SHT41 = IMU + 7
-    SIZE = 4 * (SHT41 + 4)
+    DROP_OFF = SHT41 + 4
+    SIZE = 4 * (DROP_OFF + 2)
 
     def __init__(self, path: Path) -> None:
         path.write_bytes(bytes(self.SIZE))
@@ -77,6 +80,17 @@ class PicoState:
         self._words[self.SHT41 + 2] = temperature
         self._words[self.SHT41 + 3] = humidity
         self._words[self.SHT41] = 1
+
+    def connect_drop_off(self, drop_mask: int = 0) -> None:
+        self._words[self.DROP_OFF + 1] = drop_mask
+        self._words[self.DROP_OFF] = 1
+
+    @property
+    def drop_off_mask(self) -> int:
+        return self._words[self.DROP_OFF + 1]
+
+    def disconnect_drop_off(self) -> None:
+        self._words[self.DROP_OFF] = 0
 
     def output(self, pin: int) -> int:
         return self._words[1 + self.GPIO_COUNT + pin]
@@ -119,7 +133,7 @@ class VirtualRobot:
             config.write_text(
                 f'robot_id = "{robot_id}"\n'
                 'capabilities = ["leds", "button", "bumpers", "front_range", '
-                '"drive_open_loop"]\n'
+                '"front_drop_off", "drive_open_loop"]\n'
                 f"[drive]\nwheel_radius_m = {WHEEL_RADIUS_M}\n"
                 f'[zenoh]\nendpoint = "{endpoint}"\n',
                 encoding="utf-8",
@@ -234,6 +248,13 @@ def handle_command(line: str, robot: VirtualRobot, world: World) -> bool:
             world.range_mm = float(value)
         case [name, ("on" | "off") as level] if name in INPUT_PINS:
             robot.pico.set_input(INPUT_PINS[name], level == "on")
+        case [name, ("on" | "off") as level] if name in DROP_OFF_BITS:
+            mask = robot.pico.drop_off_mask
+            if level == "on":
+                mask |= DROP_OFF_BITS[name]
+            else:
+                mask &= ~DROP_OFF_BITS[name]
+            robot.pico.connect_drop_off(mask)
         case _:
             print(USAGE, flush=True)
     return True
@@ -304,6 +325,7 @@ def main() -> int:
         try:
             robot.pico.connect_imu(accel=(0, 0, 16384), gyro=(0, 0, 0))
             robot.pico.connect_sht41(temperature=26214, humidity=29360)
+            robot.pico.connect_drop_off(0)
             print(f"{args.robot_id} running; logs in {directory}\n{USAGE}", flush=True)
             return run(robot, StraightLineWorld(args.range_mm))
         except KeyboardInterrupt:

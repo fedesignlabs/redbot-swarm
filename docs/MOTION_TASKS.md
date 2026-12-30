@@ -3,8 +3,9 @@
 The first executable motion task is `forward_until_obstacle`. It drives both
 wheels forward at a capped open-loop speed, relies on the Pico's local range
 guard to taper speed near an obstacle, and stops when the front range reaches
-50 mm. It also stops on stale/invalid range data, a pressed front bumper, or
-the task's duration limit. Turning, battery cutoffs, and general `wander`
+50 mm. It also stops on stale/invalid range data, a pressed front bumper, a
+front drop-off sensor reporting a drop or stale drop-off data, or the task's
+duration limit. Turning, battery cutoffs, and general `wander`
 behavior are not implemented.
 
 The active-high bumper inputs read unpressed if a switch is disconnected.
@@ -14,12 +15,17 @@ the bumpers are not an emergency stop.
 ## Enable motion on the Zero
 
 Motion is opt-in. Do not add the `drive_open_loop` capability until the motor
-driver and wiring have been checked. The agent requires both that capability
-and `front_range`, plus the measured wheel radius, before it will execute the
-task:
+driver and wiring have been checked. The agent requires `drive_open_loop`, `front_range`, `front_drop_off`, and the
+measured wheel radius before it will execute the task:
 
 ```toml
-capabilities = ["leds", "button", "front_range", "drive_open_loop"]
+capabilities = [
+  "leds",
+  "button",
+  "front_range",
+  "front_drop_off",
+  "drive_open_loop",
+]
 
 [drive]
 wheel_radius_m = 0.03 # Replace with the measured radius of the fitted wheel.

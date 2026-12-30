@@ -15,8 +15,8 @@ The initial software boundary is:
 - **Motion control (Zero W interim / Zero 2 W target):** convert linear
   velocity and yaw rate into left and right wheel angular-velocity targets.
 - **I/O control (Pico 2 W):** drive the two motor channels with a watchdog,
-  control the four LEDs independently, and report button, bumper, and range
-  sensor state. The Zero 2 W uses the Pico button state to control a buzzer.
+  control the four LEDs independently, and report button, bumper, range, and
+  front drop-off sensor state. The Zero 2 W uses the Pico button state to control a buzzer.
 
 The PC server MVP is implemented in `server/` with a FastAPI API, dashboard,
 SQLite storage, and a simulated robot. The Zero agent reports state, retains

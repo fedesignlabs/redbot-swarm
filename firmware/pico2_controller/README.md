@@ -16,7 +16,7 @@ This page describes the software as implemented. Related information lives in:
 flowchart TB
     app["Application: main.c<br/>tasks, interrupts, pin and peripheral setup"]
     core["Portable core: firmware/src<br/>packets, H-bridge mapping, watchdog, obstacle guard"]
-    drivers["Sensor drivers: firmware/drivers<br/>HC-SR04, MPU-6050, SHT41, INA260"]
+    drivers["Sensor drivers: firmware/drivers<br/>HC-SR04, MPU-6050, SHT41, INA260, MCP23017"]
     encoder["Encoder counter: firmware/rp2350<br/>PIO program"]
     rtos["FreeRTOS<br/>scheduler, queues"]
     sdk["Pico SDK<br/>GPIO, PWM, UART, I2C, timers"]
@@ -47,7 +47,7 @@ A higher number means a higher priority. Stack sizes are in 4-byte words.
 | `uart` | 3 | 768 | 1 ms delay between passes | Decodes commands, controls motors and LEDs, sends all telemetry, and writes the debug log |
 | `inputs` | 2 | 256 | 10 ms delay between passes | Debounces the button and both bumpers for 30 ms |
 | `range` | 1 | 256 | Every 100 ms | Triggers the HC-SR04, waits up to 30 ms for the echo, and stores the result |
-| `imu` | 1 | 512 | Every 200 ms | Owns I2C1: reads the INA260 every pass, and the MPU-6050 and SHT41 every 5 s, retrying after errors |
+| `imu` | 1 | 512 | Every 200 ms | Owns I2C1: reads the INA260 and MCP23017 every pass, and the MPU-6050 and SHT41 every 5 s, retrying after errors |
 
 Within the `uart` task:
 
@@ -55,7 +55,7 @@ Within the `uart` task:
 | --- | --- |
 | Motor update, including the obstacle guard | Every 10 ms and on a new target |
 | Sensor snapshot and encoder counts | Every 20 ms |
-| Safety and range packets | Every 100 ms and on an input change |
+| Safety, range, and drop-off packets | Every 100 ms and on an input change |
 | Firmware version and task health | Every second |
 | LED demonstration | Until the first LED command |
 
@@ -80,8 +80,8 @@ flowchart LR
     uart -->|"debug_queue<br/>16 messages"| debug["UART0 debug log"]
 ```
 
-- **Shared state:** `sensors` and the range timestamp are accessed inside short
-  critical sections. There are no mutexes.
+- **Shared state:** `sensors`, the range timestamp, and the drop-off timestamp
+  and sample are accessed inside short critical sections. There are no mutexes.
 - **Output ownership:** after startup, only the `uart` task writes to the motors,
   LEDs and UART1. Keep it that way, or add synchronization.
 - **Encoders:** one PIO state machine per wheel counts every edge and samples
@@ -103,6 +103,10 @@ Motor outputs start low and move only after an open-loop wheel command.
 - **Obstacle guard:** forward speed tapers from 100 mm to zero at 50 mm and
   resumes at 75 mm. An invalid range, or one older than 300 ms, blocks forward
   motion. Reverse is not limited.
+- **Drop-off guard:** any front drop-off sensor reporting no floor, a sample
+  older than 500 ms, or a missing MCP23017 blocks forward motion; reverse is
+  not limited. After a detected drop, forward stays latched until the forward
+  request is released and the floor stays clear for 250 ms.
 - **Closed-loop commands:** rejected as unsupported. They do not refresh the
   watchdog.
 - **Fatal errors:** `fail()` disables interrupts, forces the motor pins low,

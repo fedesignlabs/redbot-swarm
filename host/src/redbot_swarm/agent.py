@@ -29,6 +29,7 @@ from redbot_swarm.task_audio import TaskAnnouncementError, TaskAnnouncer
 from redbot_swarm.uart import (
     PICO_TASKS,
     BenchSnapshot,
+    DropOffSample,
     EncoderSample,
     EnvironmentSample,
     FirmwareInfo,
@@ -47,6 +48,7 @@ MOTION_COMMAND_INTERVAL_SECONDS = 0.1
 BUTTON_STATE_STALE_AFTER_SECONDS = 1.0
 BUMPER_STATE_STALE_AFTER_SECONDS = 1.0
 RANGE_STATE_STALE_AFTER_SECONDS = 1.0
+DROP_OFF_STATE_STALE_AFTER_SECONDS = 1.0
 IMU_STATE_STALE_AFTER_SECONDS = 12.0
 ENVIRONMENT_STATE_STALE_AFTER_SECONDS = 12.0
 POWER_STATE_STALE_AFTER_SECONDS = 1.0
@@ -280,6 +282,7 @@ class ZeroAgent:
         uart_link.set_imu_handler(self._receive_imu)
         uart_link.set_environment_handler(self._receive_environment)
         uart_link.set_power_handler(self._receive_power)
+        uart_link.set_drop_off_handler(self._receive_drop_off)
         uart_link.set_encoder_handler(self._receive_encoders)
         uart_link.set_info_handler(self._receive_info)
         uart_link.set_health_handler(self._receive_health)
@@ -289,6 +292,8 @@ class ZeroAgent:
         self._environment_sample: EnvironmentSample | None = None
         self._power_received_at: float | None = None
         self._power_sample: PowerSample | None = None
+        self._drop_off_received_at: float | None = None
+        self._drop_off_sample: DropOffSample | None = None
         self._encoder_received_at: float | None = None
         self._encoder_sample: EncoderSample | None = None
         self._firmware_info: FirmwareInfo | None = None
@@ -345,6 +350,8 @@ class ZeroAgent:
                 self._environment_received_at = None
                 self._power_sample = None
                 self._power_received_at = None
+                self._drop_off_sample = None
+                self._drop_off_received_at = None
                 self._encoder_sample = None
                 self._encoder_received_at = None
                 self._pico_health = None
@@ -406,6 +413,11 @@ class ZeroAgent:
         with self._sensor_lock:
             self._power_sample = sample
             self._power_received_at = time.monotonic()
+
+    def _receive_drop_off(self, sample: DropOffSample | None) -> None:
+        with self._sensor_lock:
+            self._drop_off_sample = sample
+            self._drop_off_received_at = time.monotonic()
 
     def _receive_encoders(self, sample: EncoderSample) -> None:
         with self._sensor_lock:
@@ -527,6 +539,8 @@ class ZeroAgent:
             environment_sample = self._environment_sample
             power_received_at = self._power_received_at
             power_sample = self._power_sample
+            drop_off_received_at = self._drop_off_received_at
+            drop_off_sample = self._drop_off_sample
             encoder_received_at = self._encoder_received_at
             encoder_sample = self._encoder_sample
             pico_health = self._pico_health
@@ -625,6 +639,21 @@ class ZeroAgent:
                 "voltage_v": power_sample.voltage_raw / 800.0,
                 "current_a": power_sample.current_raw / 800.0,
             }
+        drop_off_sensor: dict[str, Any]
+        if (
+            drop_off_received_at is None
+            or now - drop_off_received_at > DROP_OFF_STATE_STALE_AFTER_SECONDS
+        ):
+            drop_off_sensor = {"status": "unknown"}
+        elif drop_off_sample is None:
+            drop_off_sensor = {"status": "error"}
+        else:
+            drop_off_sensor = {
+                "status": "ok",
+                "left_drop": bool(drop_off_sample.drop_mask & 1),
+                "center_drop": bool(drop_off_sample.drop_mask & 2),
+                "right_drop": bool(drop_off_sample.drop_mask & 4),
+            }
         encoder_sensor: dict[str, Any]
         if (
             encoder_sample is None
@@ -648,6 +677,7 @@ class ZeroAgent:
             "imu": imu_sensor,
             "environment": environment_sensor,
             "power": power_sensor,
+            "drop_off": drop_off_sensor,
             "encoders": encoder_sensor,
             "camera": self._camera_report(now),
         }
@@ -757,11 +787,12 @@ class ZeroAgent:
         if (
             config is None
             or "drive_open_loop" not in config.capabilities
+            or "front_drop_off" not in config.capabilities
             or config.wheel_radius_m is None
         ):
             raise ValueError(
-                "forward task requires drive_open_loop capability and "
-                "drive.wheel_radius_m"
+                "forward task requires drive_open_loop and front_drop_off "
+                "capabilities and drive.wheel_radius_m"
             )
         parameters = ForwardTaskParameters.parse(task.get("parameters", {}))
         return parameters, parameters.wheel_targets(config.wheel_radius_m)
@@ -880,6 +911,8 @@ class ZeroAgent:
             range_received_at = self._range_state_received_at
             bumper_received_at = self._bumper_state_received_at
             front_bumper_pressed = self._front_bumper_pressed
+            drop_off_received_at = self._drop_off_received_at
+            drop_off_sample = self._drop_off_sample
 
         if (
             range_received_at is None
@@ -908,6 +941,20 @@ class ZeroAgent:
             return
         if front_bumper_pressed:
             self._finish_motion_task(task, "failed", "front bumper is pressed")
+            return
+        if (
+            drop_off_received_at is None
+            or now - drop_off_received_at > DROP_OFF_STATE_STALE_AFTER_SECONDS
+            or drop_off_sample is None
+        ):
+            self._finish_motion_task(
+                task, "failed", "front drop-off data is stale or invalid"
+            )
+            return
+        if drop_off_sample.drop_mask:
+            self._finish_motion_task(
+                task, "failed", "front drop-off sensor detected a drop"
+            )
             return
         if distance_mm <= OBSTACLE_STOP_DISTANCE_MM:
             self._finish_motion_task(task, "completed", "obstacle detected; stopped")

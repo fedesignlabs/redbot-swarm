@@ -35,7 +35,7 @@ class UartPacketTests(unittest.TestCase):
     # Verifies: COM-002
     def test_shared_vectors_encode_and_decode(self) -> None:
         vectors = list(_read_vectors())
-        self.assertEqual(len(vectors), 11)
+        self.assertEqual(len(vectors), 12)
         for name, packet, expected_frame in vectors:
             with self.subTest(vector=name):
                 self.assertEqual(encode_packet(packet), expected_frame)

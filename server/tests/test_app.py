@@ -254,7 +254,10 @@ class ServerApiTests(unittest.TestCase):
     def test_task_catalog_and_forward_parameter_validation(self) -> None:
         catalog = self.client.get("/api/task-types").json()
         self.assertEqual([task["id"] for task in catalog], ["forward_until_obstacle"])
-        self.assertEqual(catalog[0]["capabilities"], ["drive_open_loop", "front_range"])
+        self.assertEqual(
+            catalog[0]["capabilities"],
+            ["drive_open_loop", "front_range", "front_drop_off"],
+        )
         for parameters in (
             {"speed_m_s": 0},
             {"speed_m_s": 0.26},  # TODO: make this a parameter + 1

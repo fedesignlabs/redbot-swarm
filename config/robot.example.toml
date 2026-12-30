@@ -1,5 +1,5 @@
 robot_id = "robot-01"
-capabilities = ["leds", "button", "bumpers", "front_range"]
+capabilities = ["leds", "button", "bumpers", "front_range", "front_drop_off"]
 
 # Optional: only for robots reporting the "camera" capability above.
 # Defaults: fps=2, width=640, height=480, quality=75.

@@ -197,6 +197,8 @@
         <p id="power-reading" role="status">Unknown</p>
         <p class="section-label">Encoder counts</p>
         <p id="encoder-reading" role="status">Unknown</p>
+        <p class="section-label">Front drop-off sensors</p>
+        <p id="drop-off-reading" role="status">Unknown</p>
         <p class="section-label">Health</p>
         <p id="health-status" role="status">Unknown</p>
         <ul id="health-reasons"></ul>
@@ -932,6 +934,15 @@
           ? `Left ${left} · Right ${right}` : "Unknown or stale";
       }
 
+      function dropOffReading(robot) {
+        if (!serverAvailable || !robot.online) return "Stale";
+        const dropOff = (robot.sensors || {}).drop_off || {};
+        if (dropOff.status === "error") return "Sensor unavailable";
+        if (dropOff.status !== "ok") return "Unknown or stale";
+        const side = key => dropOff[key] === true ? "drop" : dropOff[key] === false ? "floor" : "?";
+        return `Left: ${side("left_drop")} · Center: ${side("center_drop")} · Right: ${side("right_drop")}`;
+      }
+
       function renderImu(robot) {
         const imu = (robot.sensors || {}).imu || {};
         const fieldsValid = ["accel_g", "gyro_dps"].every(field =>
@@ -1102,6 +1113,7 @@
         document.getElementById("microphone-reading").textContent = microphoneReading(selected);
         document.getElementById("power-reading").textContent = powerReading(selected);
         document.getElementById("encoder-reading").textContent = encoderReading(selected);
+        document.getElementById("drop-off-reading").textContent = dropOffReading(selected);
         renderHealth(selected);
         document.getElementById("diagram-description").textContent =
           `Front range: ${rangeReading(selected)}. Front bumper: ${bumperReading(selected, "front")}. Rear bumper: ${bumperReading(selected, "rear")}. Both wheel speeds are unknown.`;

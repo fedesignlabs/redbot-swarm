@@ -25,9 +25,13 @@ enum {
     REDBOT_BENCH_TEL_SNAPSHOT = 0x87,
     REDBOT_BENCH_TEL_HEALTH = 0x88,
     REDBOT_BENCH_TEL_ENVIRONMENT = 0x89,
+    REDBOT_BENCH_TEL_DROP_OFF = 0x8a,
     REDBOT_BENCH_RANGE_OK = 0,
     REDBOT_BENCH_RANGE_TIMEOUT = 1,
     REDBOT_BENCH_RANGE_OUT_OF_RANGE = 2,
+    REDBOT_BENCH_DROP_OFF_OK = 0,
+    REDBOT_BENCH_DROP_OFF_ERROR = 1,
+    REDBOT_BENCH_DROP_OFF_MASK_MAX = 0x07,
     REDBOT_BENCH_BOARD_UNKNOWN = 0,
     REDBOT_BENCH_BOARD_PICO2 = 1,
     REDBOT_BENCH_BOARD_PICO2_W = 2,
@@ -49,6 +53,8 @@ typedef struct {
     uint16_t button_count;
     uint8_t range_status;
     uint16_t range_mm;
+    uint8_t drop_off_status;
+    uint8_t drop_off_mask;
 } redbot_bench_sensors_t;
 
 typedef struct {
@@ -108,6 +114,11 @@ bool redbot_bench_safety_packet(
     redbot_packet_t *packet
 );
 bool redbot_bench_range_packet(
+    const redbot_bench_sensors_t *sensors,
+    uint8_t sequence,
+    redbot_packet_t *packet
+);
+bool redbot_bench_drop_off_packet(
     const redbot_bench_sensors_t *sensors,
     uint8_t sequence,
     redbot_packet_t *packet
