@@ -57,6 +57,18 @@ class LedCommand(_message.Message):
     right_b: int
     def __init__(self, schema_version: _Optional[int] = ..., robot_id: _Optional[str] = ..., left_a: _Optional[int] = ..., left_b: _Optional[int] = ..., right_a: _Optional[int] = ..., right_b: _Optional[int] = ...) -> None: ...
 
+class VelocityCommand(_message.Message):
+    __slots__ = ("schema_version", "robot_id", "linear_m_s", "angular_rad_s")
+    SCHEMA_VERSION_FIELD_NUMBER: _ClassVar[int]
+    ROBOT_ID_FIELD_NUMBER: _ClassVar[int]
+    LINEAR_M_S_FIELD_NUMBER: _ClassVar[int]
+    ANGULAR_RAD_S_FIELD_NUMBER: _ClassVar[int]
+    schema_version: int
+    robot_id: str
+    linear_m_s: float
+    angular_rad_s: float
+    def __init__(self, schema_version: _Optional[int] = ..., robot_id: _Optional[str] = ..., linear_m_s: _Optional[float] = ..., angular_rad_s: _Optional[float] = ...) -> None: ...
+
 class Task(_message.Message):
     __slots__ = ("schema_version", "robot_id", "task_id", "task_type", "parameters_json", "status", "progress", "message", "created_at", "updated_at")
     SCHEMA_VERSION_FIELD_NUMBER: _ClassVar[int]

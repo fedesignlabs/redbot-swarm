@@ -5,7 +5,8 @@ wheels forward at a capped open-loop speed, relies on the Pico's local range
 guard to taper speed near an obstacle, and stops when the front range reaches
 50 mm. It also stops on stale/invalid range data, a pressed front bumper, a
 front drop-off sensor reporting a drop or stale drop-off data, or the task's
-duration limit. Turning, battery cutoffs, and general `wander`
+duration limit. Turning is available only through live dashboard teleoperation,
+not as an autonomous task; battery cutoffs and general `wander`
 behavior are not implemented.
 
 The active-high bumper inputs read unpressed if a switch is disconnected.
@@ -15,8 +16,9 @@ the bumpers are not an emergency stop.
 ## Enable motion on the Zero
 
 Motion is opt-in. Do not add the `drive_open_loop` capability until the motor
-driver and wiring have been checked. The agent requires `drive_open_loop`, `front_range`, `front_drop_off`, and the
-measured wheel radius before it will execute the task:
+driver and wiring have been checked. The agent requires `drive_open_loop`,
+`front_range`, `front_drop_off`, and the measured wheel radius before it will
+execute the task or accept live teleoperation:
 
 ```toml
 capabilities = [
@@ -29,11 +31,47 @@ capabilities = [
 
 [drive]
 wheel_radius_m = 0.03 # Replace with the measured radius of the fitted wheel.
+track_width_m = 0.13 # Replace with the measured distance between wheel centres.
 ```
 
-`0.03` is an example only. The task maps linear speed to equal open-loop wheel
-angular targets using this radius; encoder counts are not used, so actual
-speed depends on the motor, supply, load, and surface.
+`0.03` and `0.13` are examples only. The forward task maps linear speed to equal
+open-loop wheel angular targets using this radius; live teleoperation also uses
+the track width for turns. Encoder counts are not used, so actual speed depends
+on the motor, supply, load, and surface.
+
+## Live remote control
+
+The dashboard's **Remote control** section drives the selected robot with the
+keyboard or on-screen buttons:
+
+| Key | Action |
+| --- | --- |
+| W | Drive forward |
+| S | Drive backward |
+| A | Turn left |
+| D | Turn right |
+| Space | Stop (zero target) |
+
+The speed fields default to `0.10 m/s` and `1.0 rad/s` and are limited to
+`0.25 m/s` and `2.0 rad/s`. Holding a key repeats the command every 150 ms;
+releasing it sends a zero target. Commands are published on
+`swarm/robot/{robot_id}/cmd/vel` as `VelocityCommand` and expire on the robot
+after 0.5 s without a newer command, so a lost browser or network connection
+stops the motors. Teleop is refused while a task is active, when front range,
+bumper, or front drop-off data is stale, when the matching bumper is pressed,
+when a forward drop-off is detected, and for robots that do not report
+`drive_open_loop`, `front_range`, and `front_drop_off`.
+
+A velocity command is a motion-level command and is not persisted as a task;
+it works for physical robots (when drive is configured) and the server's
+simulated robot. It is not an emergency stop; keep the Pico watchdog and the
+independent motor power cutoff as the safety layers. The direct HTTP API is:
+
+```sh
+curl -X POST http://127.0.0.1:8000/api/robots/robot-01/velocity \
+  -H "Content-Type: application/json" \
+  -d '{"linear_m_s":0.10,"angular_rad_s":0.0}'
+```
 
 ## Enable task voice announcements
 

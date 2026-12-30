@@ -12,6 +12,8 @@ The initial software boundary is:
   per-robot Pico LED levels.
 - **Remote commands (Zero W interim / Zero 2 W target):** receive a
   body-velocity command for one robot, using a robot-specific command key.
+  The dashboard drives the selected robot with W, A, S, and D (and Space to
+  stop) over that command; see [MOTION_TASKS.md](docs/MOTION_TASKS.md#live-remote-control).
 - **Motion control (Zero W interim / Zero 2 W target):** convert linear
   velocity and yaw rate into left and right wheel angular-velocity targets.
 - **I/O control (Pico 2 W):** drive the two motor channels with a watchdog,
@@ -22,8 +24,9 @@ The PC server MVP is implemented in `server/` with a FastAPI API, dashboard,
 SQLite storage, and a simulated robot. The Zero agent reports state, retains
 accepted tasks locally, and carries robot state, capabilities, LED targets,
 and task traffic over Zenoh. It executes only the opt-in, bounded
-`forward_until_obstacle` task when the robot config declares open-loop drive
-and front-range capabilities. With an I2S speaker configured, it can also
+`forward_until_obstacle` task when the robot config declares open-loop drive,
+front-range, and front drop-off capabilities, and accepts live dashboard WASD
+teleoperation when that drive is configured. With an I2S speaker configured, it can also
 announce the task name when that task enters the running state. The dashboard
 and administrative API remain HTTP/WebSocket services; other task types are
 not executed.
@@ -122,8 +125,10 @@ python -m redbot_swarm_server --database server\data\redbot_server.sqlite3
 python -m redbot_swarm_server.simulator --robot-id sim-01
 ```
 
-The dashboard at `http://127.0.0.1:8000` queues tasks and sets LED targets.
-The simulator and Zero use Zenoh for robot state, task, and LED traffic.
+The dashboard at `http://127.0.0.1:8000` queues tasks, sets LED targets, and
+drives the selected robot with WASD remote control (Space stops). The simulator
+and Zero use Zenoh for robot state, task, LED, and teleoperation velocity
+traffic.
 `REDBOT_ZENOH_ENDPOINT` defaults to `tcp/127.0.0.1:7447`; keep the router
 loopback-only. Set `REDBOT_SERVER_TOKEN` when binding the HTTP server beyond
 localhost; this token protects dashboard/admin access only and is never placed
@@ -148,9 +153,10 @@ python tools/virtual_robot.py --robot-id virtual-01
 Start the router and server first. Run the launcher again with another
 `--robot-id` for each extra robot. The front range falls as the robot drives
 forward; type `range 500`, `front on` or `button on` to change what the sensors
-see, and `quit` to stop. Turning, the camera and audio are not simulated. See
-[ARCHITECTURE.md](docs/ARCHITECTURE.md#software-in-the-loop-test) for what is real
-and what is simulated.
+see, and `quit` to stop. The dashboard's WASD remote control drives virtual
+robots the same way as physical ones. The camera and audio are not simulated.
+See [ARCHITECTURE.md](docs/ARCHITECTURE.md#software-in-the-loop-test) for what
+is real and what is simulated.
 
 ### Webots visualization
 
@@ -192,8 +198,8 @@ python -m pip install -e ./host
 python -m unittest discover -s host/tests -v
 ```
 
-The initial host command is a dry run only. Supply the robot ID, measured
-geometry, and a sample body-velocity command:
+The standalone dry-run host command still performs no I/O. Supply the robot ID,
+measured geometry, and a sample body-velocity command:
 
 ```sh
 python -m redbot_swarm \
@@ -208,7 +214,8 @@ The geometry values above are illustrative; replace them with measurements
 for the assembled robot. This command prints the planned command key and
 calculated wheel targets. It does not open a network or serial connection,
 use GPIO, or control motors. The server agent is separate from this dry-run:
-it can execute only the explicitly enabled forward obstacle-guarded task.
+it can execute only the explicitly enabled forward obstacle-guarded task and
+the dashboard's live velocity teleoperation.
 See [MOTION_TASKS.md](docs/MOTION_TASKS.md) for its configuration, limits, and
 server API. The agent requires the binary Pico UART and reports button
 state/count, bumpers, and front range from the Pico's 50 Hz snapshots. It also

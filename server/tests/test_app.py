@@ -315,6 +315,7 @@ class ServerApiTests(unittest.TestCase):
         self.assertEqual(robot["robot_id"], "robot-01")
         self.assertTrue(robot["online"])
         self.assertEqual(robot["mode"], "idle")
+        self.assertEqual(robot["capabilities"], [])
         self.assertEqual(robot["software"], {})
         self.assertEqual(
             robot["sensors"],
@@ -503,6 +504,99 @@ class ServerApiTests(unittest.TestCase):
             ).status_code,
             409,
         )
+
+    # Verifies: SEC-002
+    def test_teleop_endpoints_require_auth_and_validate_requests(self) -> None:
+        client = self.make_client(
+            Path(self.temp_dir.name) / "teleop-auth.sqlite3",
+            auth_token="secret",
+        )
+        self.assertEqual(
+            client.post(
+                "/api/robots/robot-01/velocity",
+                json={"linear_m_s": 0.1, "angular_rad_s": 0.0},
+            ).status_code,
+            401,
+        )
+        self.assertEqual(client.get("/api/teleop-config").status_code, 401)
+        headers = {"Authorization": "Bearer secret"}
+        config = client.get("/api/teleop-config", headers=headers)
+        self.assertEqual(config.status_code, 200)
+        self.assertEqual(config.json()["max_linear_m_s"], 0.25)
+
+    # Verifies: TEL-007
+    def test_velocity_endpoint_publishes_bounded_twist(self) -> None:
+        client = self.client
+        payload = {"linear_m_s": 0.1, "angular_rad_s": 0.0}
+        # No robot state yet.
+        self.assertEqual(
+            client.post("/api/robots/robot-01/velocity", json=payload).status_code,
+            409,
+        )
+        self.report_state(client)
+        # Missing drive capabilities.
+        self.assertEqual(
+            client.post("/api/robots/robot-01/velocity", json=payload).status_code,
+            409,
+        )
+        client.app.state.store.set_robot_info(
+            "robot-01", ["drive_open_loop", "front_range", "front_drop_off"], {}
+        )
+        for invalid in (
+            {"linear_m_s": 0.26, "angular_rad_s": 0.0},
+            {"linear_m_s": -0.26, "angular_rad_s": 0.0},
+            {"linear_m_s": 0.0, "angular_rad_s": 2.1},
+            {"linear_m_s": 0.0, "angular_rad_s": -2.1},
+            {"linear_m_s": 0.1},
+            {"linear_m_s": 0.1, "angular_rad_s": 0.0, "extra": True},
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(
+                    client.post(
+                        "/api/robots/robot-01/velocity", json=invalid
+                    ).status_code,
+                    422,
+                )
+        response = client.post("/api/robots/robot-01/velocity", json=payload)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json(),
+            {"robot_id": "robot-01", "linear_m_s": 0.1, "angular_rad_s": 0.0},
+        )
+        client.app.state.bus.publish_velocity.assert_called_once_with(
+            "robot-01", 0.1, 0.0
+        )
+
+    # Verifies: TEL-009
+    def test_velocity_endpoint_refuses_during_active_task_and_bus_failure(self) -> None:
+        client = self.client
+        client.app.state.store.set_robot_info(
+            "robot-01", ["drive_open_loop", "front_range", "front_drop_off"], {}
+        )
+        task = client.app.state.store.create_task(
+            "robot-01", "forward_until_obstacle", {}
+        )
+        client.app.state.store.update_task_status(
+            "robot-01", task["task_id"], "accepted", 0.0, None
+        )
+        self.report_state(client, active_task_id=task["task_id"])
+        response = client.post(
+            "/api/robots/robot-01/velocity",
+            json={"linear_m_s": 0.1, "angular_rad_s": 0.0},
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("active task", response.json()["detail"])
+
+        client.app.state.store.update_task_status(
+            "robot-01", task["task_id"], "cancelled", None, None
+        )
+        self.report_state(client)
+        client.app.state.bus.publish_velocity.side_effect = zenoh.ZError("down")
+        response = client.post(
+            "/api/robots/robot-01/velocity",
+            json={"linear_m_s": 0.1, "angular_rad_s": 0.0},
+        )
+        self.assertEqual(response.status_code, 503)
 
     def test_camera_frame_endpoint_serves_latest_jpeg(self) -> None:
         from datetime import datetime

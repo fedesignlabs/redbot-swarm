@@ -241,7 +241,8 @@ python -m unittest discover -s host/tests -v
 ```
 
 These tests cover the agent state machine, UART packet decoding and encoding,
-the forward task, kinematics and remote keys, camera handling, task audio,
+the forward task, kinematics and teleop limits, remote keys, camera handling,
+task audio,
 the GPIO buzzer, the LED and UART test commands, robot configuration and the
 shared UART test vectors. The bus is mocked in these tests, so they need no
 hardware and no Zenoh router.

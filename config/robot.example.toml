@@ -1,6 +1,12 @@
 robot_id = "robot-01"
 capabilities = ["leds", "button", "bumpers", "front_range", "front_drop_off"]
 
+# Optional: add "drive_open_loop" above and this table to enable the forward
+# task and dashboard WASD teleoperation. Use measured geometry.
+# [drive]
+# wheel_radius_m = 0.03
+# track_width_m = 0.13
+
 # Optional: only for robots reporting the "camera" capability above.
 # Defaults: fps=2, width=640, height=480, quality=75.
 # [camera]

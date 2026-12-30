@@ -7,7 +7,13 @@ from typing import Any
 
 import zenoh
 from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
+from redbot_swarm.models import TwistCommand
 from redbot_swarm.remote.keys import velocity_command_key
+from redbot_swarm.remote.teleop import (
+    TELEOP_COMMAND_TTL_SECONDS,
+    TeleopSample,
+    validate_teleop_twist,
+)
 from redbot_swarm.robot_config import RobotConfig, validate_bus_endpoint
 
 
@@ -50,6 +56,8 @@ class SimulatedRobot:
         self.camera_fps = max(1, min(5, int(camera_fps)))
         self._camera_next_frame_at = 0.0
         self._camera_frame_count = 0
+        self.teleop_command: TwistCommand | None = None
+        self.teleop_received_at: float | None = None
 
     def _queue_status(
         self,
@@ -116,18 +124,78 @@ class SimulatedRobot:
             )
             self.last_queued_progress = self.progress
 
+    def _poll_velocity_command(self) -> None:
+        take = getattr(self.bus, "take_velocity_command", None)
+        if take is None:
+            return
+        try:
+            sample = take()
+        except Exception:
+            return
+        if not isinstance(sample, TeleopSample):
+            return
+        if self.active_task is not None:
+            self.teleop_command = None
+            self.teleop_received_at = None
+            return
+        try:
+            command = validate_teleop_twist(
+                sample.command.linear_m_s, sample.command.angular_rad_s
+            )
+        except ValueError:
+            self.teleop_command = None
+            self.teleop_received_at = None
+            return
+        if command.linear_m_s == 0.0 and command.angular_rad_s == 0.0:
+            self.teleop_command = None
+            self.teleop_received_at = None
+            return
+        self.teleop_command = command
+        # This loop may run slower than the command TTL, so start the local
+        # expiry window when the latest command is consumed.
+        self.teleop_received_at = time.monotonic()
+
+    def _active_teleop(self) -> TwistCommand | None:
+        if (
+            self.teleop_command is None
+            or self.teleop_received_at is None
+            or self.active_task is not None
+        ):
+            self.teleop_command = None
+            self.teleop_received_at = None
+            return None
+        if time.monotonic() - self.teleop_received_at > TELEOP_COMMAND_TTL_SECONDS:
+            self.teleop_command = None
+            self.teleop_received_at = None
+            return None
+        return self.teleop_command
+
     def _report_state(self) -> None:
         if self.camera_enabled:
             camera_sensor: dict[str, Any] = {"status": "streaming"}
         else:
             camera_sensor = {"status": "disabled"}
+        teleop = self._active_teleop()
         try:
             self.bus.report_state(
                 {
-                    "mode": "running" if self.active_task is not None else "idle",
+                    "mode": (
+                        "running"
+                        if self.active_task is not None
+                        else "teleoperating"
+                        if teleop is not None
+                        else "idle"
+                    ),
                     "motion": {
                         "task_progress": self.progress,
-                        "linear_m_s": 0.05 if self.active_task is not None else 0.0,
+                        "linear_m_s": (
+                            0.05
+                            if self.active_task is not None
+                            else teleop.linear_m_s
+                            if teleop is not None
+                            else 0.0
+                        ),
+                        "angular_rad_s": teleop.angular_rad_s if teleop else 0.0,
                     },
                     "health": {"status": "ok", "reasons": []},
                     "sensors": {
@@ -228,9 +296,10 @@ class SimulatedRobot:
         try:
             self._flush_status_updates()
             self._poll_camera_command()
+            self._poll_velocity_command()
             self._publish_camera_frame()
             self._report_state()
-            if self.active_task is None:
+            if self.active_task is None and self.teleop_command is None:
                 self._poll_for_task()
             self._set_connection(True)
         except ServerUnavailableError as exc:
@@ -291,10 +360,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(str(exc))
 
     capabilities: tuple[str, ...] = (
-        ("simulated", "camera") if args.camera else ("simulated",)
+        ("simulated", "drive_open_loop", "front_range", "front_drop_off", "camera")
+        if args.camera
+        else ("simulated", "drive_open_loop", "front_range", "front_drop_off")
     )
     config = RobotConfig(
-        args.robot_id, capabilities, endpoint, camera=_camera_config(capabilities)
+        args.robot_id,
+        capabilities,
+        endpoint,
+        wheel_radius_m=0.03,
+        camera=_camera_config(capabilities),
+        track_width_m=0.13,
     )
     try:
         from redbot_swarm.bus import AgentBus

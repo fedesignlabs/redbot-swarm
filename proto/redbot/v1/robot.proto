@@ -33,6 +33,15 @@ message LedCommand {
   uint32 right_b = 6;
 }
 
+// Live body-velocity teleoperation command. Expires on the robot if a new
+// command does not arrive within its local timeout.
+message VelocityCommand {
+  uint32 schema_version = 1;
+  string robot_id = 2;
+  double linear_m_s = 3;
+  double angular_rad_s = 4;
+}
+
 // parameters_json carries the task parameters as JSON text so integers and
 // large numbers survive unchanged; google.protobuf.Struct stores doubles only.
 message Task {

@@ -23,9 +23,12 @@ reports the latest pair as `sensors.encoders`.
 Once per second it sends its firmware version and FreeRTOS task health; the
 agent publishes the versions in `RobotInfo` and derives the robot's `health`
 from that report and the UART error counters.
-The image accepts guarded open-loop wheel commands. Motion tasks are opt-in
-on the Zero; see [MOTION_TASKS.md](MOTION_TASKS.md) for limitations and
-hardware precautions.
+The image accepts guarded open-loop wheel commands. Motion tasks and live
+body-velocity teleoperation are opt-in on the Zero; see
+[MOTION_TASKS.md](MOTION_TASKS.md) for limitations and hardware precautions.
+The server publishes dashboard teleoperation as `VelocityCommand` Protobuf
+messages on `swarm/robot/{robot_id}/cmd/vel`; the command expires on the robot
+after 0.5 s if no newer one arrives.
 
 The remote path is a systemd-supervised SSH local forward to a loopback-only
 Zenoh router. There is no direct-LAN Zenoh or HTTP robot transport mode.

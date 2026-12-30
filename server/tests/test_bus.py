@@ -586,6 +586,28 @@ class ZenohIntegrationTests(unittest.TestCase):
                 lambda: self.agent.take_led_levels() == LedLevels(**target),
             )
 
+    # Verifies: TEL-008
+    def test_teleop_velocity_command_crosses_the_bus(self) -> None:
+        drive_agent = AgentBus(
+            RobotConfig(
+                "robot-01",
+                ("drive_open_loop", "front_range", "front_drop_off"),
+                self.endpoint,
+                wheel_radius_m=0.03,
+            )
+        )
+        self.addCleanup(lambda: drive_agent.__exit__(None, None, None))
+        received = []
+        self.eventually(
+            lambda: self.bridge.publish_velocity("robot-01", 0.12, -0.5),
+            lambda: (
+                (sample := drive_agent.take_velocity_command()) is not None
+                and (received.append(sample) or True)
+            ),
+        )
+        self.assertAlmostEqual(received[-1].command.linear_m_s, 0.12)
+        self.assertAlmostEqual(received[-1].command.angular_rad_s, -0.5)
+
     def test_camera_preview_command_and_frame_over_zenoh(self) -> None:
         from redbot.v1.robot_pb2 import CameraCommand
         from redbot_swarm.robot_config import CameraConfig

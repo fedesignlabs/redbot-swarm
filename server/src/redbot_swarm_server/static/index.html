@@ -73,6 +73,20 @@
       .camera-controls label { min-width: 110px; }
       .camera-controls button { background: #135ba1; color: white; border: 0; border-radius: .3rem; padding: .6rem; cursor: pointer; }
       .camera-stale { border-color: #98312b; }
+      .remote-control { border: 1px solid #d6dde4; border-radius: .5rem; padding: .75rem; display: grid; gap: .75rem; }
+      .remote-pad { display: grid; grid-template-columns: repeat(3, minmax(90px, 1fr)); gap: .5rem; max-width: 420px; }
+      .remote-pad button, #teleop-stop {
+        background: #edf0f3; color: #17212b; border: 1px solid #c5d0da;
+        border-radius: .35rem; padding: .65rem; cursor: pointer;
+      }
+      .remote-pad button[aria-pressed="true"] { background: #135ba1; color: white; border-color: #135ba1; }
+      .remote-pad .pad-up { grid-column: 2; }
+      .remote-pad .pad-left { grid-column: 1; grid-row: 2; }
+      .remote-pad .pad-down { grid-column: 2; grid-row: 2; }
+      .remote-pad .pad-right { grid-column: 3; grid-row: 2; }
+      .remote-controls { display: flex; gap: .5rem; flex-wrap: wrap; align-items: end; }
+      .remote-controls label { min-width: 130px; }
+      #teleop-stop { background: #98312b; color: white; border-color: #98312b; }
       form button { background: #135ba1; color: white; border: 0; border-radius: .3rem; padding: .6rem; cursor: pointer; }
       button:disabled { opacity: .55; cursor: not-allowed; }
       #task-parameters { display: contents; }
@@ -99,10 +113,12 @@
     </header>
     <main>
       <section class="panel notice">
-        Forward motion is open-loop and requires configured drive capability,
-        fresh range and bumper data. Cancellation may be delayed while disconnected;
-        it is not an emergency stop. Use an independent hardware motor-disable path.
-        Use a trusted LAN only; do not expose this server to the Internet.
+        Forward motion and remote control are open-loop and require configured
+        drive capability, fresh range, bumper, and drop-off data. Teleoperation
+        commands expire after 0.5 s without a new command. Cancellation may be
+        delayed while disconnected; neither control is an emergency stop. Use an
+        independent hardware motor-disable path. Use a trusted LAN only; do not
+        expose this server to the Internet.
       </section>
 
       <section class="panel">
@@ -169,6 +185,21 @@
           </svg>
         </div>
         <small>Sensor and LED positions are schematic. LED controls set desired brightness; the Pico does not report LED state. Wheel speeds are not reported by the current system.</small>
+        <p class="section-label">Remote control</p>
+        <section class="remote-control" id="remote-control" aria-label="Selected robot remote control">
+          <div class="remote-pad" role="group" aria-label="WASD movement controls">
+            <button type="button" class="pad-up" data-teleop-action="forward" disabled>W · Forward</button>
+            <button type="button" class="pad-left" data-teleop-action="left" disabled>A · Left</button>
+            <button type="button" class="pad-down" data-teleop-action="backward" disabled>S · Back</button>
+            <button type="button" class="pad-right" data-teleop-action="right" disabled>D · Right</button>
+          </div>
+          <div class="remote-controls">
+            <label>Speed (m/s)<input id="teleop-speed" type="number" min="0.01" max="0.25" step="0.01" value="0.10"></label>
+            <label>Turn speed (rad/s)<input id="teleop-turn-speed" type="number" min="0.1" max="2" step="0.1" value="1.0"></label>
+            <button type="button" id="teleop-stop" disabled>Stop (Space)</button>
+          </div>
+          <p id="teleop-message" class="muted" aria-live="polite">Select an online drive-capable robot, then use W, A, S, D and Space.</p>
+        </section>
         <p class="section-label">IMU · Sensor axes</p>
         <p id="imu-status" role="status">Unknown</p>
         <p id="imu-tilt"></p>
@@ -308,6 +339,11 @@
       const cameraView = document.getElementById("camera-view");
       const ledForm = document.getElementById("led-form");
       const ledMessage = document.getElementById("led-message");
+      const teleopMessage = document.getElementById("teleop-message");
+      const teleopSpeedInput = document.getElementById("teleop-speed");
+      const teleopTurnSpeedInput = document.getElementById("teleop-turn-speed");
+      const teleopStopButton = document.getElementById("teleop-stop");
+      const teleopPadButtons = [...document.querySelectorAll("[data-teleop-action]")];
       const ledFields = ["left_a", "left_b", "right_a", "right_b"];
       const tokenStorageKey = "redbot-server-token";
       const cards = new Map();
@@ -332,6 +368,12 @@
       let cameraFrameTimer = null;
       let cameraStatusTimer = null;
       let cameraBusy = false;
+      let teleopActiveAction = null;
+      let teleopTimer = null;
+      let teleopInFlight = false;
+      let teleopPendingAction = null;
+      let teleopPointerAction = null;
+      let teleopRobotId = null;
       const audioListen = document.getElementById("audio-listen");
       const audioTalk = document.getElementById("audio-talk");
       const audioMessage = document.getElementById("audio-message");
@@ -396,6 +438,182 @@
         const token = apiTokenInput.value.trim();
         if (token) headers.Authorization = `Bearer ${token}`;
         return fetch(url, {...options, headers});
+      }
+
+      function selectedTeleopRobot() {
+        return robots.find(robot => robot.robot_id === selectedRobotId) || null;
+      }
+
+      function teleopUnavailableReason() {
+        const robot = selectedTeleopRobot();
+        if (!serverAvailable) return "Server unavailable.";
+        if (!robot) return "Select a robot.";
+        if (!robot.online) return "Robot is offline or stale.";
+        const capabilities = Array.isArray(robot.capabilities) ? robot.capabilities : [];
+        if (!capabilities.includes("drive_open_loop") ||
+            !capabilities.includes("front_range") ||
+            !capabilities.includes("front_drop_off")) {
+          return "Robot must report drive_open_loop, front_range, and front_drop_off capabilities.";
+        }
+        if (robot.active_task_id) return "Cancel the active task before teleoperating.";
+        return "";
+      }
+
+      function teleopTwistFor(action) {
+        const speed = Number(teleopSpeedInput.value);
+        const turnSpeed = Number(teleopTurnSpeedInput.value);
+        if (!Number.isFinite(speed) || speed <= 0 || speed > 0.25) {
+          throw new Error("Speed must be greater than 0 and at most 0.25 m/s.");
+        }
+        if (!Number.isFinite(turnSpeed) || turnSpeed <= 0 || turnSpeed > 2) {
+          throw new Error("Turn speed must be greater than 0 and at most 2 rad/s.");
+        }
+        switch (action) {
+          case "forward": return {linear_m_s: speed, angular_rad_s: 0};
+          case "backward": return {linear_m_s: -speed, angular_rad_s: 0};
+          case "left": return {linear_m_s: 0, angular_rad_s: turnSpeed};
+          case "right": return {linear_m_s: 0, angular_rad_s: -turnSpeed};
+          case "stop": return {linear_m_s: 0, angular_rad_s: 0};
+          default: throw new Error(`Unknown teleop action: ${action}`);
+        }
+      }
+
+      function setTeleopPressed(action) {
+        for (const button of teleopPadButtons) {
+          button.setAttribute("aria-pressed", String(button.dataset.teleopAction === action));
+        }
+      }
+
+      function renderTeleop() {
+        const reason = teleopUnavailableReason();
+        const disabled = !!reason;
+        teleopPadButtons.forEach(button => { button.disabled = disabled; });
+        teleopStopButton.disabled = disabled;
+        if (reason) {
+          teleopMessage.textContent = reason;
+          teleopActiveAction = null;
+          setTeleopPressed(null);
+          window.clearInterval(teleopTimer);
+          teleopTimer = null;
+        }
+      }
+
+      async function loadTeleopConfig() {
+        try {
+          const response = await apiFetch("/api/teleop-config");
+          if (!response.ok) return;
+          const result = await response.json();
+          if (Number.isFinite(result.max_linear_m_s)) {
+            teleopSpeedInput.max = String(result.max_linear_m_s);
+            teleopSpeedInput.value = String(result.default_linear_m_s);
+          }
+          if (Number.isFinite(result.max_angular_rad_s)) {
+            teleopTurnSpeedInput.max = String(result.max_angular_rad_s);
+            teleopTurnSpeedInput.value = String(result.default_angular_rad_s);
+          }
+        } catch (error) {
+          // Defaults in the form remain usable.
+        }
+      }
+
+      async function sendTeleop(action) {
+        const reason = teleopUnavailableReason();
+        if (reason) {
+          teleopMessage.textContent = reason;
+          teleopActiveAction = null;
+          setTeleopPressed(null);
+          window.clearInterval(teleopTimer);
+          teleopTimer = null;
+          return;
+        }
+        if (teleopInFlight) {
+          // Keep only the newest request so a Stop is not lost behind a queued move.
+          teleopPendingAction = action;
+          return;
+        }
+        const robotId = selectedRobotId;
+        let twist;
+        try {
+          twist = teleopTwistFor(action);
+        } catch (error) {
+          teleopMessage.textContent = error.message;
+          teleopActiveAction = null;
+          setTeleopPressed(null);
+          window.clearInterval(teleopTimer);
+          teleopTimer = null;
+          return;
+        }
+        teleopInFlight = true;
+        try {
+          const response = await apiFetch(
+            `/api/robots/${encodeURIComponent(robotId)}/velocity`,
+            {
+              method: "POST",
+              headers: {"Content-Type": "application/json"},
+              body: JSON.stringify(twist),
+            },
+          );
+          const result = await response.json();
+          if (!response.ok) {
+            const detail = response.status === 401
+              ? "Unauthorized. Enter the server bearer token above."
+              : result.detail || `HTTP ${response.status}`;
+            throw new Error(detail);
+          }
+          teleopMessage.textContent = `Sent ${action} to ${robotId}. Commands expire if no new command arrives.`;
+        } catch (error) {
+          teleopMessage.textContent = `Remote control failed: ${error.message}`;
+          teleopActiveAction = null;
+          setTeleopPressed(null);
+          window.clearInterval(teleopTimer);
+          teleopTimer = null;
+        } finally {
+          teleopInFlight = false;
+          const pending = teleopPendingAction;
+          teleopPendingAction = null;
+          if (pending !== null) sendTeleop(pending);
+        }
+      }
+
+      function startTeleop(action) {
+        if (action === "stop") {
+          stopTeleop(false);
+          return;
+        }
+        teleopActiveAction = action;
+        setTeleopPressed(action);
+        if (!teleopTimer) {
+          sendTeleop(action);
+          teleopTimer = window.setInterval(() => {
+            if (teleopActiveAction) sendTeleop(teleopActiveAction);
+          }, 150);
+        }
+      }
+
+      function stopTeleop(sendStop) {
+        teleopActiveAction = null;
+        setTeleopPressed(null);
+        window.clearInterval(teleopTimer);
+        teleopTimer = null;
+        if (sendStop) sendTeleop("stop");
+      }
+
+      function teleopKeyAction(event) {
+        if (event.ctrlKey || event.metaKey || event.altKey) return null;
+        const target = event.target;
+        if (target instanceof HTMLElement &&
+            (target.tagName === "INPUT" || target.tagName === "TEXTAREA" ||
+             target.tagName === "SELECT" || target.isContentEditable)) {
+          return null;
+        }
+        switch (event.key.toLowerCase()) {
+          case "w": return "forward";
+          case "s": return "backward";
+          case "a": return "left";
+          case "d": return "right";
+          case " ": return "stop";
+          default: return null;
+        }
       }
 
       function updateLedOwnership() {
@@ -1074,6 +1292,9 @@
         const selected = robots.find(robot => robot.robot_id === selectedRobotId);
         robotDetail.hidden = !selected;
         if (audioSession && audioSession.robotId !== selected?.robot_id) stopAudio();
+        if (selectedRobotId !== teleopRobotId) stopTeleop(false);
+        teleopRobotId = selectedRobotId;
+        renderTeleop();
         if (!selected) {
           ledLevelsRobotId = null;
           ledLevelsRequestId += 1;
@@ -1157,6 +1378,7 @@
         ledLevelsRobotId = null;
         ledLevelsRequestId += 1;
         loadServerVersion();
+        loadTeleopConfig();
         refreshRobots();
         refreshRobotInfo();
         loadTaskTypes();
@@ -1411,7 +1633,44 @@
         }
       });
 
+      for (const button of teleopPadButtons) {
+        const action = button.dataset.teleopAction;
+        button.addEventListener("pointerdown", event => {
+          event.preventDefault();
+          button.setPointerCapture?.(event.pointerId);
+          teleopPointerAction = action;
+          startTeleop(action);
+        });
+        for (const name of ["pointerup", "pointercancel", "pointerleave", "blur"]) {
+          button.addEventListener(name, () => {
+            if (teleopPointerAction !== action) return;
+            teleopPointerAction = null;
+            stopTeleop(true);
+          });
+        }
+      }
+      teleopStopButton.addEventListener("click", () => stopTeleop(true));
+      window.addEventListener("keydown", event => {
+        const action = teleopKeyAction(event);
+        if (!action) return;
+        event.preventDefault();
+        if (action === "stop") {
+          if (!event.repeat) stopTeleop(true);
+          return;
+        }
+        if (!event.repeat) startTeleop(action);
+      });
+      window.addEventListener("keyup", event => {
+        const action = teleopKeyAction(event);
+        if (!action || action === "stop") return;
+        if (!teleopActiveAction || teleopActiveAction === action) stopTeleop(true);
+      });
+      window.addEventListener("blur", () => stopTeleop(true));
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) stopTeleop(true);
+      });
       loadServerVersion();
+      loadTeleopConfig();
       refreshRobots();
       refreshRobotInfo();
       loadTaskTypes();

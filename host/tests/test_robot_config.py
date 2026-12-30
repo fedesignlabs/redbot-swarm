@@ -31,12 +31,13 @@ class RobotConfigTests(unittest.TestCase):
                 'robot_id = "robot-01"\n'
                 'capabilities = ["front_range", "front_drop_off", '
                 '"drive_open_loop"]\n'
-                "[drive]\nwheel_radius_m = 0.03\n"
+                "[drive]\nwheel_radius_m = 0.03\ntrack_width_m = 0.13\n"
                 '[zenoh]\nendpoint = "tcp/127.0.0.1:7447"\n',
                 encoding="utf-8",
             )
             config = RobotConfig.load(path)
         self.assertEqual(config.wheel_radius_m, 0.03)
+        self.assertEqual(config.track_width_m, 0.13)
 
         for content in (
             'capabilities = ["drive_open_loop"]\n',
@@ -51,6 +52,31 @@ class RobotConfigTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 with self.assertRaises(ValueError):
+                    RobotConfig.load(path)
+
+    def test_default_track_width_and_invalid_track_width(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "robot.toml"
+            path.write_text(
+                'robot_id = "robot-01"\n'
+                'capabilities = ["front_range", "front_drop_off", '
+                '"drive_open_loop"]\n'
+                "[drive]\nwheel_radius_m = 0.03\n"
+                '[zenoh]\nendpoint = "tcp/127.0.0.1:7447"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(RobotConfig.load(path).track_width_m, 0.13)
+
+        for width in ("0", "-0.13", "nan", '"wide"'):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "robot.toml"
+                path.write_text(
+                    'robot_id = "robot-01"\ncapabilities = ["front_range"]\n'
+                    f"[drive]\nwheel_radius_m = 0.03\ntrack_width_m = {width}\n"
+                    '[zenoh]\nendpoint = "tcp/127.0.0.1:7447"\n',
+                    encoding="utf-8",
+                )
+                with self.subTest(width=width), self.assertRaises(ValueError):
                     RobotConfig.load(path)
 
     def test_rejects_invalid_wheel_radius(self) -> None:

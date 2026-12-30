@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeGuard
 
-from redbot_swarm.remote.keys import velocity_command_key
+from redbot_swarm.remote.keys import validate_robot_id
 
 
 def _is_finite_number(value: object) -> TypeGuard[int | float]:
@@ -107,6 +107,7 @@ class RobotConfig:
     wheel_radius_m: float | None = None
     camera: CameraConfig | None = None
     mic_device: str | None = None
+    track_width_m: float = 0.13
 
     @classmethod
     def load(cls, path: Path) -> "RobotConfig":
@@ -115,13 +116,14 @@ class RobotConfig:
         robot_id = data.get("robot_id")
         if not isinstance(robot_id, str):
             raise ValueError("robot configuration requires robot_id")
-        velocity_command_key(robot_id)
+        validate_robot_id(robot_id)
         capabilities = validate_capabilities(data.get("capabilities"))
         bus = data.get("zenoh")
         if not isinstance(bus, dict) or not isinstance(bus.get("endpoint"), str):
             raise ValueError("robot configuration requires zenoh.endpoint")
         drive = data.get("drive")
         wheel_radius_m = None
+        track_width_m = 0.13
         if drive is not None:
             if not isinstance(drive, dict):
                 raise ValueError("drive configuration must be a table")
@@ -131,6 +133,12 @@ class RobotConfig:
                     "drive.wheel_radius_m must be finite and greater than zero"
                 )
             wheel_radius_m = float(radius)
+            width = drive.get("track_width_m", track_width_m)
+            if not _is_finite_number(width) or width <= 0.0:
+                raise ValueError(
+                    "drive.track_width_m must be finite and greater than zero"
+                )
+            track_width_m = float(width)
         if "drive_open_loop" in capabilities:
             if "front_range" not in capabilities:
                 raise ValueError("drive_open_loop requires the front_range capability")
@@ -162,4 +170,5 @@ class RobotConfig:
             wheel_radius_m,
             camera,
             mic_device,
+            track_width_m,
         )

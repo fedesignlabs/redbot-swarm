@@ -116,9 +116,10 @@ GPIO17 buzzer from the Pico button. It derives robot health from the Pico's
 once-per-second FreeRTOS task-health report and both ends' UART error
 counters, and announces the Zero host, Pico firmware, and Pico board versions
 in `RobotInfo`. Motor execution is opt-in via `drive_open_loop`, `front_range`,
-`front_drop_off`, and a measured wheel radius. The only supported task is `forward_until_obstacle`; it is
-open-loop and provides no measured motion feedback, so motion telemetry
-remains `unknown`.
+`front_drop_off`, and a measured wheel radius. The only supported task is
+`forward_until_obstacle`; live dashboard teleoperation also uses the opt-in
+drive path. Both are open-loop and provide no measured motion feedback, so
+wheel-speed telemetry remains `unknown`.
 
 The deployed Zero runs `redbot-agent.service` alongside the supervised
 `redbot-zenoh-tunnel@<user>.service`. The tunnel uses a dedicated forwarding
@@ -132,8 +133,8 @@ part of its time-critical motor-control loop. Losing the PC connection alone
 does not cancel the task: the Zero continues within its local safety and
 duration limits, retains task state, and reconciles status after reconnecting.
 A cancellation submitted while disconnected takes effect when the Zero
-reconnects. This applies to autonomous tasks, not a future direct-
-teleoperation mode that depends on a live command stream.
+reconnects. This applies to autonomous tasks, not the live teleoperation mode
+whose commands expire when the stream stops.
 
 The dashboard/admin API binds to localhost by default. LAN binding requires a
 server bearer token; it protects HTTP and WebSocket administration, not Zenoh.
@@ -147,8 +148,9 @@ localization support.
 
 The binary bench controller keeps motor outputs low at startup and after its
 800 ms watchdog expires; it supports explicitly requested open-loop bench
-wheel targets. The Zero agent sends them only for the opt-in
-`forward_until_obstacle` task. A Pico-side range supervisor slows and stops
+wheel targets. The Zero agent sends them for the opt-in
+`forward_until_obstacle` task and live dashboard teleoperation. A Pico-side
+range supervisor slows and stops
 forward targets using fresh sensor data, without starting motion at boot. It
 sends snapshots at 50 Hz and repeats
 the latest 10 Hz range result with its age. See
@@ -211,13 +213,29 @@ and router are started in the server environment.
 
 ### Remote commands
 
-The planned host command interface is a robot-specific body-velocity command:
+The host command interface is a robot-specific body-velocity command:
 
-- `linear_m_s`: forward speed in metres per second.
-- `angular_rad_s`: yaw rate in radians per second; positive turns left.
+- `linear_m_s`: forward speed in metres per second, from −0.25 to 0.25.
+- `angular_rad_s`: yaw rate in radians per second; positive turns left, from
+  −2 to 2.
 
-The planned command key is `swarm/robot/{robot_id}/cmd/vel`. Robot IDs are
-validated by the helper in `host/src/redbot_swarm/remote/keys.py`.
+The command key is `swarm/robot/{robot_id}/cmd/vel` and its payload is the
+versioned Protobuf `VelocityCommand`. Robot IDs are validated by the helper
+in `host/src/redbot_swarm/remote/keys.py`.
+
+The dashboard's **Remote control** section sends these commands with W (forward),
+S (backward), A (left), and D (right); Space sends a stop. The browser
+repeats the held command while the key is down, and the server publishes each
+one with drop congestion control. The Zero accepts commands only when the robot
+has `drive_open_loop`, `front_range`, `front_drop_off`, and a configured wheel
+radius; it converts the twist to wheel targets using the configured track width
+(default 0.13 m). A command expires after 0.5 s without a newer one, and teleop
+is refused while a task is active, when range, bumper, or front drop-off data
+is stale, when the relevant bumper is pressed, or when a forward drop-off is
+detected. The Zero reports `mode: teleoperating` and the latest twist in
+`motion` while active. See [MOTION_TASKS.md](MOTION_TASKS.md#live-remote-control).
+The server simulator honours the same velocity commands so simulated robots can
+be driven from the dashboard too.
 
 This velocity command is a motion-level interface, distinct from the server's
 generic task envelope. The MVP persists task type and parameters and tracks
@@ -255,10 +273,10 @@ The current inter-board link is 3.3 V binary UART: the Zero uses
 `/dev/serial0`, and the Pico uses UART1 on GP8 (TX) and GP9 (RX), at 460800
 baud, 8N1. The Zero sends binary LED and wheel commands and receives COBS/CRC16-framed
 telemetry, including a 50 Hz sensor snapshot. Snapshots carry a boot ID,
-wrapping sequence index, uptime, button and bumper inputs, and the most recent
-10 Hz range result with its age. Button, bumper, and range data older than one
-second are reported as unknown. The bench firmware applies an obstacle guard
-and watchdog to wheel targets.
+wrapping sequence index, uptime, button, bumper and front drop-off inputs, and
+the most recent 10 Hz range result with its age. Button, bumper, drop-off, and
+range data older than one second are reported as unknown. The bench firmware
+applies an obstacle guard, drop-off guard, and watchdog to wheel targets.
 
 ### Interface catalogue
 
@@ -266,10 +284,12 @@ and watchdog to wheel targets.
 | --- | --- | --- | --- |
 | Browser | `GET /`, `GET /api/robots`, `GET /api/robots/live` | Dashboard snapshots | Implemented; HTTP/WebSocket auth uses the server bearer token when configured |
 | Browser | `POST /api/robots/{id}/tasks` | Queue a task | Implemented with a generic task type and parameters |
+| Browser | `POST /api/robots/{id}/velocity`, `GET /api/teleop-config` | Live WASD teleoperation and limits | Implemented; requires an online robot with `drive_open_loop`, `front_range`, and `front_drop_off`, and no active task |
 | Browser | `PUT /api/robots/{id}/leds` | Set desired brightness for four Pico LEDs | Implemented; saves and publishes the target over Zenoh |
-| Zero agent | `swarm/robot/{id}/state`, `swarm/robot/{id}/info` | Heartbeat, health, capabilities, and software versions | Protobuf over Zenoh; state includes button, bumpers, range, and health from Pico task telemetry; motion remains `unknown` |
+| Zero agent | `swarm/robot/{id}/state`, `swarm/robot/{id}/info` | Heartbeat, health, capabilities, and software versions | Protobuf over Zenoh; state includes button, bumpers, range, and health from Pico task telemetry; `motion` reports the commanded teleop twist and otherwise `unknown` |
 | Zero agent | `swarm/robot/{id}/task/next`, `swarm/robot/{id}/task/status` | Claim and acknowledge tasks | Zenoh queryables; executes the opt-in forward task, retains local state, and optionally announces task start over I2S audio |
 | Zero agent | `swarm/robot/{id}/cmd/leds` | Receive desired LED levels | Zenoh query/subscription; binary LED frame sent to Pico |
+| Zero agent | `swarm/robot/{id}/cmd/vel` | Receive latest body-velocity command | Protobuf `VelocityCommand` over Zenoh; expires after 0.5 s; open-loop wheel targets |
 | Browser | `PUT /api/robots/{id}/camera`, `GET /api/robots/{id}/camera`, `GET /api/robots/{id}/camera.jpg` | Operator preview control and latest frame | Implemented; requires reported `camera` capability and an online robot; bearer-authenticated |
 | Zero agent | `swarm/robot/{id}/cmd/camera` | Receive desired preview state | Protobuf `CameraCommand` over Zenoh; subscription plus recovery query |
 | Zero agent | `swarm/robot/{id}/sensor/camera/jpeg` | Publish preview frames | Raw JPEG (`image/jpeg`), ≤256 KiB, drop congestion; server caches latest frame in memory only |
@@ -332,7 +352,7 @@ sequenceDiagram
     end
 ```
 
-### Forward task and planned motion control
+### Forward task and live motion control
 
 The first onboard executor is `forward_until_obstacle`. It converts a bounded
 linear speed to equal open-loop wheel angular targets using the configured
@@ -342,9 +362,9 @@ data is stale. The task also stops on a pressed front bumper, invalid range,
 or its hard duration limit. See [MOTION_TASKS.md](MOTION_TASKS.md) for the
 server task and cancellation API.
 
-General differential-drive control will convert a body-velocity command into
-left/right wheel angular velocities. For track width `b`, wheel radius `r`,
-forward speed `v`, and yaw rate `w`:
+Live teleoperation converts a body-velocity command into left/right wheel
+angular velocities. For track width `b`, wheel radius `r`, forward speed `v`,
+and yaw rate `w`:
 
 ```text
 left_rad_s  = (v - w * b / 2) / r
@@ -352,12 +372,13 @@ right_rad_s = (v + w * b / 2) / r
 ```
 
 Geometry is configuration, not assumed hardware truth. The implementation is
-in `host/src/redbot_swarm/motion/kinematics.py`; the dry-run command and the
-standalone UART motor diagnostic use it. The Zero agent does not accept
-arbitrary body-velocity commands or turns. The Pico maps wheel targets
-linearly to PWM, with 5 rad/s as the full-duty scale and saturation beyond
-it. That is a bench-test mapping, not calibrated speed control; replace it
-with encoder-based control once the encoders are calibrated.
+in `host/src/redbot_swarm/motion/kinematics.py`; the Zero agent uses it for
+teleoperation (scaling down if a wheel would exceed 5 rad/s), and the dry-run
+command and standalone UART motor diagnostic use it directly. The Pico maps
+wheel targets linearly to PWM, with 5 rad/s as the full-duty scale and
+saturation beyond it. That is a bench-test mapping, not calibrated speed
+control; replace it with encoder-based control once the encoders are
+calibrated.
 
 ### Portable firmware core and hardware check
 
