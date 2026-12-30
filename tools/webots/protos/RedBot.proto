@@ -1,0 +1,284 @@
+#VRML_SIM R2027a utf8
+# RedBot Swarm virtual robot for Webots.
+#
+# The controller is tools/webots/controllers/redbot_bridge/redbot_bridge.py.
+# It runs the real Zero agent and Pico controller code through
+# tools/virtual_robot.py and maps the Webots devices to the simulated Pico.
+#
+# Wheel radius (0.03 m), track width (0.13 m) and chassis size are placeholders,
+# not measured values. Update them when the physical robot is measured.
+
+PROTO RedBot [
+  field SFVec3f    translation      0 0 0
+  field SFRotation rotation         0 0 1 0
+  field SFString   name             "RedBot"
+  field SFString   controller       "redbot_bridge"
+  field MFString   controllerArgs   [ "robot-01" ]
+]
+{
+  Robot {
+    translation IS translation
+    rotation IS rotation
+    name IS name
+    controller IS controller
+    controllerArgs IS controllerArgs
+    window "<none>"
+    children [
+      Pose {
+        translation 0 0 0.04
+        children [
+          Shape {
+            appearance PBRAppearance {
+              baseColor 0.15 0.25 0.6
+              roughness 0.6
+              metalness 0
+            }
+            geometry DEF CHASSIS_BOX Box {
+              size 0.13 0.11 0.06
+            }
+          }
+        ]
+      }
+      HingeJoint {
+        jointParameters HingeJointParameters {
+          axis 0 1 0
+          anchor 0 0.065 0.03
+        }
+        device [
+          RotationalMotor {
+            name "left wheel motor"
+            maxVelocity 10
+            maxTorque 2
+          }
+          PositionSensor {
+            name "left wheel sensor"
+          }
+        ]
+        endPoint Solid {
+          translation 0 0.065 0.03
+          children [
+            DEF WHEEL Pose {
+              rotation 1 0 0 1.5708
+              children [
+                Shape {
+                  appearance PBRAppearance {
+                    baseColor 0.05 0.05 0.05
+                    roughness 0.9
+                    metalness 0
+                  }
+                  geometry Cylinder {
+                    height 0.02
+                    radius 0.03
+                  }
+                }
+              ]
+            }
+          ]
+          name "left wheel"
+          boundingObject USE WHEEL
+          physics Physics {
+            density -1
+            mass 0.05
+          }
+        }
+      }
+      HingeJoint {
+        jointParameters HingeJointParameters {
+          axis 0 1 0
+          anchor 0 -0.065 0.03
+        }
+        device [
+          RotationalMotor {
+            name "right wheel motor"
+            maxVelocity 10
+            maxTorque 2
+          }
+          PositionSensor {
+            name "right wheel sensor"
+          }
+        ]
+        endPoint Solid {
+          translation 0 -0.065 0.03
+          children [
+            USE WHEEL
+          ]
+          name "right wheel"
+          boundingObject USE WHEEL
+          physics Physics {
+            density -1
+            mass 0.05
+          }
+        }
+      }
+      DistanceSensor {
+        translation 0.068 0 0.055
+        children [
+          Shape {
+            appearance PBRAppearance {
+              baseColor 0.9 0.85 0.2
+              roughness 0.5
+              metalness 0
+            }
+            geometry Box {
+              size 0.004 0.02 0.01
+            }
+          }
+        ]
+        name "front range"
+        lookupTable [
+          0 0 0
+          5 5000 0
+        ]
+        type "generic"
+        numberOfRays 1
+        aperture 0.1
+      }
+      TouchSensor {
+        translation 0.068 0 0.03
+        children [
+          Shape {
+            appearance PBRAppearance {
+              baseColor 0.9 0.2 0.2
+              roughness 0.5
+              metalness 0
+            }
+            geometry DEF FRONT_BUMPER_BOX Box {
+              size 0.006 0.1 0.03
+            }
+          }
+        ]
+        name "front bumper"
+        type "bumper"
+        boundingObject USE FRONT_BUMPER_BOX
+        physics Physics {
+          density -1
+          mass 0.01
+        }
+      }
+      TouchSensor {
+        translation -0.068 0 0.03
+        children [
+          Shape {
+            appearance PBRAppearance {
+              baseColor 0.9 0.2 0.2
+              roughness 0.5
+              metalness 0
+            }
+            geometry DEF REAR_BUMPER_BOX Box {
+              size 0.006 0.1 0.03
+            }
+          }
+        ]
+        name "rear bumper"
+        type "bumper"
+        boundingObject USE REAR_BUMPER_BOX
+        physics Physics {
+          density -1
+          mass 0.01
+        }
+      }
+      Accelerometer {
+        translation 0 0 0.04
+        name "accelerometer"
+      }
+      Gyro {
+        translation 0 0 0.04
+        name "gyro"
+      }
+      LED {
+        translation 0.03 0.035 0.071
+        children [
+          Shape {
+            appearance PBRAppearance {
+              baseColor 1 1 1
+              roughness 0.5
+              metalness 0
+              emissiveIntensity 10
+            }
+            geometry Box {
+              size 0.012 0.012 0.004
+            }
+          }
+        ]
+        name "left_a"
+        gradual TRUE
+        color [
+          1 1 1
+        ]
+      }
+      LED {
+        translation 0.03 0.012 0.071
+        children [
+          Shape {
+            appearance PBRAppearance {
+              baseColor 1 1 1
+              roughness 0.5
+              metalness 0
+              emissiveIntensity 10
+            }
+            geometry Box {
+              size 0.012 0.012 0.004
+            }
+          }
+        ]
+        name "left_b"
+        gradual TRUE
+        color [
+          1 1 1
+        ]
+      }
+      LED {
+        translation 0.03 -0.012 0.071
+        children [
+          Shape {
+            appearance PBRAppearance {
+              baseColor 1 1 1
+              roughness 0.5
+              metalness 0
+              emissiveIntensity 10
+            }
+            geometry Box {
+              size 0.012 0.012 0.004
+            }
+          }
+        ]
+        name "right_a"
+        gradual TRUE
+        color [
+          1 1 1
+        ]
+      }
+      LED {
+        translation 0.03 -0.035 0.071
+        children [
+          Shape {
+            appearance PBRAppearance {
+              baseColor 1 1 1
+              roughness 0.5
+              metalness 0
+              emissiveIntensity 10
+            }
+            geometry Box {
+              size 0.012 0.012 0.004
+            }
+          }
+        ]
+        name "right_b"
+        gradual TRUE
+        color [
+          1 1 1
+        ]
+      }
+    ]
+    boundingObject Pose {
+      translation 0 0 0.04
+      children [
+        USE CHASSIS_BOX
+      ]
+    }
+    physics Physics {
+      density -1
+      mass 0.5
+    }
+  }
+}

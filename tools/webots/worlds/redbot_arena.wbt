@@ -1,0 +1,89 @@
+#VRML_SIM R2027a utf8
+# Two virtual RedBot Swarm robots in a simple arena.
+#
+# Each RedBot node runs tools/webots/controllers/redbot_bridge with its robot id
+# as the controller argument. Start the Zenoh router and the PC server first;
+# the bridge starts the real Zero agent and simulated Pico for each robot.
+#
+# Geometry in RedBot.proto is a placeholder until the chassis is measured.
+
+EXTERNPROTO "../protos/RedBot.proto"
+
+WorldInfo {
+  info [
+    "RedBot Swarm virtual robots."
+    "Start the Zenoh router and server before running this world."
+  ]
+  title "RedBot Swarm Arena"
+  basicTimeStep 20
+}
+
+Viewpoint {
+  orientation -0.25 -0.35 0.9 1.2
+  position -1.4 -1.6 1.1
+}
+
+Background {
+  skyColor [
+    0.4 0.55 0.7
+  ]
+}
+
+DirectionalLight {
+  direction -0.3 -0.3 -1
+  intensity 1.5
+}
+
+Solid {
+  translation 0 0 -0.01
+  children [
+    Shape {
+      appearance PBRAppearance {
+        baseColor 0.75 0.75 0.72
+        roughness 0.9
+        metalness 0
+      }
+      geometry Plane {
+        size 4 4
+      }
+    }
+  ]
+  name "floor"
+  boundingObject Plane {
+    size 4 4
+  }
+}
+
+Solid {
+  translation 0.9 0 0.15
+  children [
+    Shape {
+      appearance PBRAppearance {
+        baseColor 0.55 0.35 0.2
+        roughness 0.8
+        metalness 0
+      }
+      geometry DEF OBSTACLE_BOX Box {
+        size 0.1 1.2 0.3
+      }
+    }
+  ]
+  name "obstacle"
+  boundingObject USE OBSTACLE_BOX
+}
+
+RedBot {
+  translation -0.6 0.25 0
+  name "robot-01"
+  controllerArgs [
+    "robot-01"
+  ]
+}
+
+RedBot {
+  translation -0.6 -0.25 0
+  name "robot-02"
+  controllerArgs [
+    "robot-02"
+  ]
+}

@@ -152,6 +152,28 @@ see, and `quit` to stop. Turning, the camera and audio are not simulated. See
 [ARCHITECTURE.md](docs/ARCHITECTURE.md#software-in-the-loop-test) for what is real
 and what is simulated.
 
+### Webots visualization
+
+An optional Webots R2027a view shows virtual robots in a 3D arena. Each Webots
+`RedBot` node runs its own controller, which starts the same agent and simulated
+Pico as `tools/virtual_robot.py` and maps the Webots devices to the Pico's
+shared state. It needs Linux or WSL with Webots installed, the simulated Pico
+built as above, and both the Zenoh router and server running from the Python
+environment where you launch Webots.
+
+```sh
+export REDBOT_PICO_SIM="$PWD/build/sim/redbot_pico_sim"
+webots --mode=realtime tools/webots/worlds/redbot_arena.wbt
+```
+
+Use realtime mode: the Pico watchdog and range-staleness limits are wall-clock
+based. The default arena has two robots, `robot-01` and `robot-02`; add another
+`RedBot` node with a unique `robot_id` in its `controllerArgs` for each extra
+robot. Chassis geometry in `tools/webots/protos/RedBot.proto` is a placeholder
+until the robot is measured, and camera, audio and physics are not modeled
+beyond what Webots provides. See
+[ADR-0021](docs/adr/0021-use-webots-for-virtual-robot-visualization.md).
+
 For Zero deployment, SSH key provisioning, and the boot-supervised tunnel,
 follow the required [Zenoh deployment guide](docs/BUS.md). Do not expose the
 Zenoh router directly to the LAN.

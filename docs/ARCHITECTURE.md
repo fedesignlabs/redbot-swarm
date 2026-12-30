@@ -423,6 +423,14 @@ running server; the tests use its code to start their robots. It adds one
 obstacle straight ahead, whose distance follows the ideal wheel speed. The
 `World` interface in that file is where another environment would connect.
 
+An optional Webots view uses that seam: `tools/webots/worlds/redbot_arena.wbt`
+holds one `RedBot` node per robot, and each node's controller in
+`tools/webots/controllers/redbot_bridge` starts a `VirtualRobot` and maps the
+Webots wheel motors, range sensor, bumpers, IMU and LEDs to the simulated Pico's
+shared state. It is a development and operator tool, not part of the automated
+tests or bench evidence. See
+[ADR-0021](adr/0021-use-webots-for-virtual-robot-visualization.md).
+
 The simulation has no other physics or I2C bus timing, and the Zero buzzer is
 disabled. It does not reproduce Arm code generation, interrupt timing, UART baud
 rate or electrical behavior, so it does not replace the bench procedures. See
