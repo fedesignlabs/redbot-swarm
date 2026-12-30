@@ -87,3 +87,10 @@ RedBot {
     "robot-02"
   ]
 }
+
+# Ground-truth pose overlay for the robots above.
+Robot {
+  name "fleet-supervisor"
+  controller "fleet_supervisor"
+  supervisor TRUE
+}

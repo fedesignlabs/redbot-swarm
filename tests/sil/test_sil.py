@@ -353,6 +353,22 @@ class SoftwareInTheLoopTests(unittest.TestCase):
 
         self.wait_for("motors after manual reset", drives_again)
 
+    # Verifies: TEL-003
+    def test_encoder_counts_reach_server(self) -> None:
+        self.wait_for("robot telemetry", lambda: self.robot_sees_range(1.0), 30)
+        self.assertEqual(
+            self.sensor("encoders"),
+            {"status": "ok", "left_count": 0, "right_count": 0},
+        )
+        self.pico.set_encoder_counts(1234, -56)
+        self.wait_for(
+            "encoder counts",
+            lambda: (
+                self.sensor("encoders")
+                == {"status": "ok", "left_count": 1234, "right_count": -56}
+            ),
+        )
+
     def test_i2c_sensor_readings_and_faults_reach_server(self) -> None:
         def environment_is(temperature_c: float, humidity: float) -> bool:
             reading = self.sensor("environment")

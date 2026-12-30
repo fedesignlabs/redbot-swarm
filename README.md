@@ -175,9 +175,12 @@ webots --mode=realtime tools/webots/worlds/redbot_arena.wbt
 Use realtime mode: the Pico watchdog and range-staleness limits are wall-clock
 based. The default arena has two robots, `robot-01` and `robot-02`; add another
 `RedBot` node with a unique `robot_id` in its `controllerArgs` for each extra
-robot. Chassis geometry in `tools/webots/protos/RedBot.proto` is a placeholder
-until the robot is measured, and camera, audio and physics are not modeled
-beyond what Webots provides. See
+robot. Each robot's Webots ground-truth position and heading are drawn as an
+arrow and a label by a `fleet_supervisor` node. Wheel position sensors feed the
+simulated encoder counts. Chassis geometry in
+`tools/webots/protos/RedBot.proto` is a placeholder until the robot is
+measured, and camera, audio and physics are not modeled beyond what Webots
+provides. See
 [ADR-0021](docs/adr/0021-use-webots-for-virtual-robot-visualization.md).
 
 For Zero deployment, SSH key provisioning, and the boot-supervised tunnel,

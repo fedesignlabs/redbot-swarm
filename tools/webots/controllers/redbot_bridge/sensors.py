@@ -11,6 +11,9 @@ GYRO_COUNTS_PER_DPS = 131.0
 MIN_RANGE_MM = 20
 MAX_RANGE_MM = 4000
 GRAVITY_M_S2 = 9.81
+# Placeholder until the encoder is selected and measured as described in
+# docs/WIRING.md; the PIO counter counts every edge of both channels.
+ENCODER_COUNTS_PER_REV = 24
 
 
 def distance_to_range_mm(value: float) -> int:
@@ -33,3 +36,14 @@ def imu_to_raw(accel: list[float], gyro: list[float]) -> tuple[int, ...]:
     )
     gyro_raw = tuple(round(math.degrees(value) * GYRO_COUNTS_PER_DPS) for value in gyro)
     return (*accel_raw, *gyro_raw)
+
+
+def wheel_angle_to_counts(radians: float) -> int:
+    """Convert a Webots hinge-joint angle (rad) to quadrature edge counts.
+
+    The position sensor reports the accumulated joint angle, the same
+    quantity the Pico's PIO counter accumulates from boot.
+    """
+    if not math.isfinite(radians):
+        return 0
+    return round(radians / (2.0 * math.pi) * ENCODER_COUNTS_PER_REV)
