@@ -45,6 +45,7 @@ typedef struct {
     int32_t sht41_raw[2]; // Temperature, humidity.
     int32_t drop_off_connected;
     int32_t drop_off_mask; // Bit 0 left, 1 center, 2 right: 1 means no floor.
+    int32_t encoder_counts[2]; // Left, right quadrature edges since boot.
 } sim_state_t;
 
 struct uart_inst {
@@ -324,19 +325,19 @@ void uart_puts(uart_inst_t *uart, const char *text) {
     uart_write_blocking(uart, (const uint8_t *)text, strlen(text));
 }
 
-// PIO programs cannot run here, so the simulated wheels never turn.
+// PIO programs cannot run here; the shared state supplies the counts.
 void quadrature_encoder_init(
     quadrature_encoder_t *encoder, PIO pio, uint pin_a, uint pin_b
 ) {
-    (void)encoder;
     (void)pio;
-    (void)pin_a;
     (void)pin_b;
+    // Remember which wheel this encoder belongs to in sm, as the Pico driver
+    // would store its PIO state machine index there.
+    encoder->sm = pin_a == REDBOT_PIN_ENCODER_LEFT_A ? 0U : 1U;
 }
 
 int32_t quadrature_encoder_read(const quadrature_encoder_t *encoder) {
-    (void)encoder;
-    return 0;
+    return state->encoder_counts[encoder->sm];
 }
 
 uint i2c_init(i2c_inst_t *i2c, uint baudrate) {

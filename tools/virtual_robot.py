@@ -47,7 +47,8 @@ class PicoState:
     IMU = 1 + 2 * GPIO_COUNT
     SHT41 = IMU + 7
     DROP_OFF = SHT41 + 4
-    SIZE = 4 * (DROP_OFF + 2)
+    ENCODERS = DROP_OFF + 2
+    SIZE = 4 * (ENCODERS + 2)
 
     def __init__(self, path: Path) -> None:
         path.write_bytes(bytes(self.SIZE))
@@ -91,6 +92,10 @@ class PicoState:
 
     def disconnect_drop_off(self) -> None:
         self._words[self.DROP_OFF] = 0
+
+    def set_encoder_counts(self, left: int, right: int) -> None:
+        self._words[self.ENCODERS] = left
+        self._words[self.ENCODERS + 1] = right
 
     def output(self, pin: int) -> int:
         return self._words[1 + self.GPIO_COUNT + pin]

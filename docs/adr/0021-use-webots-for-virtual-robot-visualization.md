@@ -27,6 +27,16 @@ changing any robot code.
 - One Webots world, `tools/webots/worlds/redbot_arena.wbt`, holds one `RedBot`
   per robot. A robot is added by adding a node with a unique `robot_id` in its
   `controllerArgs`.
+- A `fleet_supervisor` node overlays each robot's Webots ground-truth position
+  and heading as an arrow and a label. It only visualizes and never commands the
+  robots.
+- Each `RedBot` controller maps its wheel position sensors to the simulated
+  Pico's encoder counts, using a placeholder counts-per-revolution value until
+  the encoder is measured.
+- Each `RedBot` has three downward-looking cliff DistanceSensors. Their
+  readings drive the simulated Pico's drop-off mask, and the arena floor has a
+  pit so the drop-off guard can be watched stopping forward motion. The
+  sensors model a floor edge only: they are not calibrated to a sensor part.
 - Geometry in `tools/webots/protos/RedBot.proto` is a placeholder until the
   chassis is measured.
 - Run Webots in realtime mode: the Pico watchdog and range-staleness limits are

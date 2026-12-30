@@ -441,7 +441,7 @@ to a manual reset.
 
 The simulated MPU-6050 and SHT41 answer the I2C transactions that the drivers
 use. They are disconnected unless a test connects them. The PIO encoder driver is
-replaced, and its counts stay at zero.
+replaced, and its counts come from the shared state instead of turning wheels.
 
 `tools/virtual_robot.py` starts the same agent and Pico processes against a
 running server; the tests use its code to start their robots. It adds one
@@ -451,9 +451,13 @@ obstacle straight ahead, whose distance follows the ideal wheel speed. The
 An optional Webots view uses that seam: `tools/webots/worlds/redbot_arena.wbt`
 holds one `RedBot` node per robot, and each node's controller in
 `tools/webots/controllers/redbot_bridge` starts a `VirtualRobot` and maps the
-Webots wheel motors, range sensor, bumpers, IMU and LEDs to the simulated Pico's
-shared state. It is a development and operator tool, not part of the automated
-tests or bench evidence. See
+Webots wheel motors, wheel position sensors, range sensor, bumpers, IMU, cliff
+sensors and LEDs to the simulated Pico's shared state. The arena floor has a
+pit, so the cliff sensors see no floor over it and the drop-off guard reacts as
+it would at a step edge. A `fleet_supervisor` controller
+overlays each robot's Webots ground-truth position and heading as an arrow and
+a label; it only visualizes and never commands the robots. It is a development
+and operator tool, not part of the automated tests or bench evidence. See
 [ADR-0021](adr/0021-use-webots-for-virtual-robot-visualization.md).
 
 The simulation has no other physics or I2C bus timing, and the Zero buzzer is

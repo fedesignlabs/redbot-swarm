@@ -5,8 +5,10 @@ tools/virtual_robot.py's VirtualRobot. This controller only translates between
 Webots devices and the simulated Pico's shared state:
 
 - wheel motor velocity (rad/s) <- PicoState.wheel_speeds()
+- wheel position sensors (rad) -> PicoState.set_encoder_counts()
 - front range sensor (mm) -> PicoState.set_range_mm()
 - front/rear bumper TouchSensor -> PicoState.set_input()
+- left/center/right cliff DistanceSensor -> PicoState.connect_drop_off()
 - Accelerometer and Gyro -> PicoState.connect_imu() in MPU-6050 raw units
 - LED devices <- PicoState.output()
 
@@ -38,7 +40,12 @@ for entry in (ROOT / "host" / "src", ROOT / "tools", ROOT / "server" / "src"):
             value if not existing else value + os.pathsep + existing
         )
 
-from sensors import distance_to_range_mm, imu_to_raw  # noqa: E402
+from sensors import (  # noqa: E402
+    cliff_to_drop_off_mask,
+    distance_to_range_mm,
+    imu_to_raw,
+    wheel_angle_to_counts,
+)
 from virtual_robot import (  # noqa: E402
     FRONT_BUMPER,
     REAR_BUMPER,
@@ -85,15 +92,26 @@ class RedBotBridge(Robot):
         self._left_motor.setVelocity(0.0)
         self._right_motor.setVelocity(0.0)
 
+        self._left_encoder = self.getDevice("left wheel sensor")
+        self._right_encoder = self.getDevice("right wheel sensor")
+        self._left_encoder.enable(TIME_STEP_MS)
+        self._right_encoder.enable(TIME_STEP_MS)
+
         self._front_range = self.getDevice("front range")
         self._front_bumper = self.getDevice("front bumper")
         self._rear_bumper = self.getDevice("rear bumper")
+        self._left_cliff = self.getDevice("left cliff")
+        self._center_cliff = self.getDevice("center cliff")
+        self._right_cliff = self.getDevice("right cliff")
         self._accelerometer = self.getDevice("accelerometer")
         self._gyro = self.getDevice("gyro")
         for device in (
             self._front_range,
             self._front_bumper,
             self._rear_bumper,
+            self._left_cliff,
+            self._center_cliff,
+            self._right_cliff,
             self._accelerometer,
             self._gyro,
         ):
@@ -108,14 +126,23 @@ class RedBotBridge(Robot):
             return step
 
         self._pico.set_range_mm(distance_to_range_mm(self._front_range.getValue()))
+        self._pico.set_encoder_counts(
+            wheel_angle_to_counts(self._left_encoder.getValue()),
+            wheel_angle_to_counts(self._right_encoder.getValue()),
+        )
         self._pico.set_input(FRONT_BUMPER, self._front_bumper.getValue() > 0.0)
         self._pico.set_input(REAR_BUMPER, self._rear_bumper.getValue() > 0.0)
         raw = imu_to_raw(
             list(self._accelerometer.getValues()), list(self._gyro.getValues())
         )
         self._pico.connect_imu(accel=raw[:3], gyro=raw[3:])
-        # The Webots model has no cliff sensors, so the drop-off mask stays clear.
-        self._pico.connect_drop_off(0)
+        self._pico.connect_drop_off(
+            cliff_to_drop_off_mask(
+                self._left_cliff.getValue(),
+                self._center_cliff.getValue(),
+                self._right_cliff.getValue(),
+            )
+        )
 
         left, right = self._pico.wheel_speeds()
         self._left_motor.setVelocity(left)
