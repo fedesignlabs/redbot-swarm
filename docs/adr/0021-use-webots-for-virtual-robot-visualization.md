@@ -33,6 +33,10 @@ changing any robot code.
 - Each `RedBot` controller maps its wheel position sensors to the simulated
   Pico's encoder counts, using a placeholder counts-per-revolution value until
   the encoder is measured.
+- Each `RedBot` has three downward-looking cliff DistanceSensors. Their
+  readings drive the simulated Pico's drop-off mask, and the arena floor has a
+  pit so the drop-off guard can be watched stopping forward motion. The
+  sensors model a floor edge only: they are not calibrated to a sensor part.
 - Geometry in `tools/webots/protos/RedBot.proto` is a placeholder until the
   chassis is measured.
 - Run Webots in realtime mode: the Pico watchdog and range-staleness limits are

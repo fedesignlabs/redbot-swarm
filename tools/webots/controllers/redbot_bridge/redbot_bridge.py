@@ -8,6 +8,7 @@ Webots devices and the simulated Pico's shared state:
 - wheel position sensors (rad) -> PicoState.set_encoder_counts()
 - front range sensor (mm) -> PicoState.set_range_mm()
 - front/rear bumper TouchSensor -> PicoState.set_input()
+- left/center/right cliff DistanceSensor -> PicoState.connect_drop_off()
 - Accelerometer and Gyro -> PicoState.connect_imu() in MPU-6050 raw units
 - LED devices <- PicoState.output()
 
@@ -40,6 +41,7 @@ for entry in (ROOT / "host" / "src", ROOT / "tools", ROOT / "server" / "src"):
         )
 
 from sensors import (  # noqa: E402
+    cliff_to_drop_off_mask,
     distance_to_range_mm,
     imu_to_raw,
     wheel_angle_to_counts,
@@ -98,12 +100,18 @@ class RedBotBridge(Robot):
         self._front_range = self.getDevice("front range")
         self._front_bumper = self.getDevice("front bumper")
         self._rear_bumper = self.getDevice("rear bumper")
+        self._left_cliff = self.getDevice("left cliff")
+        self._center_cliff = self.getDevice("center cliff")
+        self._right_cliff = self.getDevice("right cliff")
         self._accelerometer = self.getDevice("accelerometer")
         self._gyro = self.getDevice("gyro")
         for device in (
             self._front_range,
             self._front_bumper,
             self._rear_bumper,
+            self._left_cliff,
+            self._center_cliff,
+            self._right_cliff,
             self._accelerometer,
             self._gyro,
         ):
@@ -128,8 +136,13 @@ class RedBotBridge(Robot):
             list(self._accelerometer.getValues()), list(self._gyro.getValues())
         )
         self._pico.connect_imu(accel=raw[:3], gyro=raw[3:])
-        # The Webots model has no cliff sensors, so the drop-off mask stays clear.
-        self._pico.connect_drop_off(0)
+        self._pico.connect_drop_off(
+            cliff_to_drop_off_mask(
+                self._left_cliff.getValue(),
+                self._center_cliff.getValue(),
+                self._right_cliff.getValue(),
+            )
+        )
 
         left, right = self._pico.wheel_speeds()
         self._left_motor.setVelocity(left)

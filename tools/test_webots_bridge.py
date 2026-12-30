@@ -17,6 +17,7 @@ sys.path.insert(0, str(SUPERVISOR))
 from pose import format_pose, heading_rad  # noqa: E402
 from sensors import (  # noqa: E402
     ENCODER_COUNTS_PER_REV,
+    cliff_to_drop_off_mask,
     distance_to_range_mm,
     imu_to_raw,
     wheel_angle_to_counts,
@@ -59,6 +60,21 @@ class EncoderConversionTests(unittest.TestCase):
     def test_non_finite_angle_is_zero(self) -> None:
         self.assertEqual(wheel_angle_to_counts(math.nan), 0)
         self.assertEqual(wheel_angle_to_counts(math.inf), 0)
+
+
+class CliffConversionTests(unittest.TestCase):
+    def test_floor_is_clear(self) -> None:
+        self.assertEqual(cliff_to_drop_off_mask(0.0, 0.0, 0.0), 0)
+
+    def test_each_sensor_sets_its_bit(self) -> None:
+        self.assertEqual(cliff_to_drop_off_mask(1.0, 0.0, 0.0), 1)
+        self.assertEqual(cliff_to_drop_off_mask(0.0, 1.0, 0.0), 2)
+        self.assertEqual(cliff_to_drop_off_mask(0.0, 0.0, 1.0), 4)
+        self.assertEqual(cliff_to_drop_off_mask(1.0, 1.0, 1.0), 7)
+
+    def test_non_finite_value_is_a_drop(self) -> None:
+        self.assertEqual(cliff_to_drop_off_mask(math.nan, 0.0, 0.0), 1)
+        self.assertEqual(cliff_to_drop_off_mask(0.0, math.inf, 0.0), 2)
 
 
 class PoseTests(unittest.TestCase):

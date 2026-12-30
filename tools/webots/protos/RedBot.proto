@@ -185,6 +185,78 @@ PROTO RedBot [
         translation 0 0 0.04
         name "gyro"
       }
+      DistanceSensor {
+        translation 0.06 0.04 0.006
+        rotation 0 1 0 1.5707963
+        children [
+          Shape {
+            appearance PBRAppearance {
+              baseColor 0.95 0.95 0.95
+              roughness 0.5
+              metalness 0
+            }
+            geometry Box {
+              size 0.008 0.008 0.002
+            }
+          }
+        ]
+        name "left cliff"
+        lookupTable [
+          0 0 0
+          0.08 0 0
+          0.3 1 0
+        ]
+        type "generic"
+        numberOfRays 1
+      }
+      DistanceSensor {
+        translation 0.06 0 0.006
+        rotation 0 1 0 1.5707963
+        children [
+          Shape {
+            appearance PBRAppearance {
+              baseColor 0.95 0.95 0.95
+              roughness 0.5
+              metalness 0
+            }
+            geometry Box {
+              size 0.008 0.008 0.002
+            }
+          }
+        ]
+        name "center cliff"
+        lookupTable [
+          0 0 0
+          0.08 0 0
+          0.3 1 0
+        ]
+        type "generic"
+        numberOfRays 1
+      }
+      DistanceSensor {
+        translation 0.06 -0.04 0.006
+        rotation 0 1 0 1.5707963
+        children [
+          Shape {
+            appearance PBRAppearance {
+              baseColor 0.95 0.95 0.95
+              roughness 0.5
+              metalness 0
+            }
+            geometry Box {
+              size 0.008 0.008 0.002
+            }
+          }
+        ]
+        name "right cliff"
+        lookupTable [
+          0 0 0
+          0.08 0 0
+          0.3 1 0
+        ]
+        type "generic"
+        numberOfRays 1
+      }
       LED {
         translation 0.03 0.035 0.071
         children [

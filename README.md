@@ -177,7 +177,9 @@ based. The default arena has two robots, `robot-01` and `robot-02`; add another
 `RedBot` node with a unique `robot_id` in its `controllerArgs` for each extra
 robot. Each robot's Webots ground-truth position and heading are drawn as an
 arrow and a label by a `fleet_supervisor` node. Wheel position sensors feed the
-simulated encoder counts. Chassis geometry in
+simulated encoder counts, and three downward-looking cliff sensors read the
+floor, so driving a robot's front over the 0.6 m pit in the arena makes its
+drop-off guard stop forward motion. Chassis geometry in
 `tools/webots/protos/RedBot.proto` is a placeholder until the robot is
 measured, and camera, audio and physics are not modeled beyond what Webots
 provides. See

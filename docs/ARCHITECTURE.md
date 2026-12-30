@@ -451,8 +451,10 @@ obstacle straight ahead, whose distance follows the ideal wheel speed. The
 An optional Webots view uses that seam: `tools/webots/worlds/redbot_arena.wbt`
 holds one `RedBot` node per robot, and each node's controller in
 `tools/webots/controllers/redbot_bridge` starts a `VirtualRobot` and maps the
-Webots wheel motors, wheel position sensors, range sensor, bumpers, IMU and
-LEDs to the simulated Pico's shared state. A `fleet_supervisor` controller
+Webots wheel motors, wheel position sensors, range sensor, bumpers, IMU, cliff
+sensors and LEDs to the simulated Pico's shared state. The arena floor has a
+pit, so the cliff sensors see no floor over it and the drop-off guard reacts as
+it would at a step edge. A `fleet_supervisor` controller
 overlays each robot's Webots ground-truth position and heading as an arrow and
 a label; it only visualizes and never commands the robots. It is a development
 and operator tool, not part of the automated tests or bench evidence. See

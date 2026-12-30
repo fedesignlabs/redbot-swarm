@@ -47,3 +47,19 @@ def wheel_angle_to_counts(radians: float) -> int:
     if not math.isfinite(radians):
         return 0
     return round(radians / (2.0 * math.pi) * ENCODER_COUNTS_PER_REV)
+
+
+def cliff_to_drop_off_mask(left: float, center: float, right: float) -> int:
+    """Convert Webots cliff sensor values to the Pico's 3-bit drop mask.
+
+    A cliff sensor's lookup table returns 1 when its ray finds no floor, which
+    is a detected drop, and 0 over the floor. Bit 0 is left, bit 1 center and
+    bit 2 right, matching the MCP23017 GPA0-GPA2 wiring in docs/WIRING.md. A
+    non-finite value is treated as a drop, as a disconnected sensor is
+    electrically.
+    """
+    mask = 0
+    for bit, value in enumerate((left, center, right)):
+        if not math.isfinite(value) or value > 0:
+            mask |= 1 << bit
+    return mask

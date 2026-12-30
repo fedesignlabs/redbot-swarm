@@ -34,8 +34,11 @@ DirectionalLight {
   intensity 1.5
 }
 
+# Floor slabs leave a 0.6 m x 0.6 m pit at x=0.2..0.8, y=0..0.6, on
+# robot-01's lane. Driving a robot's front sensors over it gives a drop-off
+# reading.
 Solid {
-  translation 0 0 -0.01
+  translation -0.9 0 -0.01
   children [
     Shape {
       appearance PBRAppearance {
@@ -43,17 +46,65 @@ Solid {
         roughness 0.9
         metalness 0
       }
-      geometry Plane {
-        size 4 4
+      geometry DEF FLOOR_WEST Box {
+        size 2.2 4 0.02
       }
     }
   ]
-  name "floor"
-  boundingObject Plane {
-    size 4 4
-  }
+  name "floor west"
+  boundingObject USE FLOOR_WEST
 }
-
+Solid {
+  translation 1.1 1.3 -0.01
+  children [
+    Shape {
+      appearance PBRAppearance {
+        baseColor 0.75 0.75 0.72
+        roughness 0.9
+        metalness 0
+      }
+      geometry DEF FLOOR_NORTH Box {
+        size 1.8 1.4 0.02
+      }
+    }
+  ]
+  name "floor north"
+  boundingObject USE FLOOR_NORTH
+}
+Solid {
+  translation 1.1 -1 -0.01
+  children [
+    Shape {
+      appearance PBRAppearance {
+        baseColor 0.75 0.75 0.72
+        roughness 0.9
+        metalness 0
+      }
+      geometry DEF FLOOR_SOUTH Box {
+        size 1.8 2 0.02
+      }
+    }
+  ]
+  name "floor south"
+  boundingObject USE FLOOR_SOUTH
+}
+Solid {
+  translation 1.4 0.3 -0.01
+  children [
+    Shape {
+      appearance PBRAppearance {
+        baseColor 0.75 0.75 0.72
+        roughness 0.9
+        metalness 0
+      }
+      geometry DEF FLOOR_EAST Box {
+        size 1.2 0.6 0.02
+      }
+    }
+  ]
+  name "floor east"
+  boundingObject USE FLOOR_EAST
+}
 Solid {
   translation 0.9 0 0.15
   children [
