@@ -1,0 +1,35 @@
+"""Unit conversions between Webots sensor values and the simulated Pico."""
+
+from __future__ import annotations
+
+import math
+
+# MPU-6050 defaults used by firmware/drivers/mpu6050.c: +/-2 g, +/-250 deg/s.
+ACCEL_COUNTS_PER_G = 16384.0
+GYRO_COUNTS_PER_DPS = 131.0
+# Same valid window as firmware/include/redbot/obstacle_guard.h.
+MIN_RANGE_MM = 20
+MAX_RANGE_MM = 4000
+GRAVITY_M_S2 = 9.81
+
+
+def distance_to_range_mm(value: float) -> int:
+    """Convert the range sensor's millimetre value to the Pico's input.
+
+    The RedBot proto lookup table maps metres to millimetres, and an
+    out-of-range or non-finite value is reported as no echo (-1).
+    """
+    if not math.isfinite(value) or not MIN_RANGE_MM <= value <= MAX_RANGE_MM:
+        return -1
+    return int(value)
+
+
+def imu_to_raw(accel: list[float], gyro: list[float]) -> tuple[int, ...]:
+    """Convert Webots accelerometer (m/s2) and gyro (rad/s) to MPU-6050 raw."""
+    if not all(math.isfinite(v) for v in (*accel, *gyro)):
+        return tuple(0 for _ in range(6))
+    accel_raw = tuple(
+        round(value / GRAVITY_M_S2 * ACCEL_COUNTS_PER_G) for value in accel
+    )
+    gyro_raw = tuple(round(math.degrees(value) * GYRO_COUNTS_PER_DPS) for value in gyro)
+    return (*accel_raw, *gyro_raw)

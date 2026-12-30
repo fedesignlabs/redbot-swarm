@@ -20,6 +20,9 @@ Testing/
 *.sqlite3
 *.pem
 
+# Webots per-user UI state
+*.wbproj
+
 # Editor / OS
 *.code-workspace
 .vscode/
