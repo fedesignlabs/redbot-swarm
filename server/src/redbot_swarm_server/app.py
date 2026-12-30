@@ -30,6 +30,14 @@ from redbot_swarm.motion.forward_task import (
     ForwardTaskParameters,
 )
 from redbot_swarm.remote.keys import velocity_command_key
+from redbot_swarm.remote.teleop import (
+    TELEOP_DEFAULT_ANGULAR_RAD_S,
+    TELEOP_DEFAULT_LINEAR_M_S,
+    TELEOP_MAX_ANGULAR_RAD_S,
+    TELEOP_MAX_LINEAR_M_S,
+    TELEOP_STOP,
+    validate_teleop_twist,
+)
 
 from redbot_swarm_server.bus import ServerBus
 from redbot_swarm_server.director import (
@@ -48,6 +56,7 @@ from redbot_swarm_server.models import (
     RobotView,
     TaskCreate,
     TaskView,
+    VelocityRequest,
 )
 from redbot_swarm_server.store import (
     InvalidTaskTransitionError,
@@ -414,6 +423,69 @@ def create_app(
                 detail="LED target saved but bus publication failed; agent will retry",
             ) from exc
         return {"levels": saved}
+
+    @app.post(
+        "/api/robots/{robot_id}/velocity",
+        dependencies=[Depends(require_auth)],
+    )
+    def set_velocity(robot_id: str, request: VelocityRequest) -> dict[str, Any]:
+        _validate_robot_id(robot_id)
+        try:
+            command = validate_teleop_twist(request.linear_m_s, request.angular_rad_s)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        robot = next(
+            (
+                item
+                for item in store.list_robots(stale_after_seconds)
+                if item["robot_id"] == robot_id
+            ),
+            None,
+        )
+        if robot is None or not robot["online"]:
+            raise HTTPException(status_code=409, detail="robot is offline or unknown")
+        info = store.get_robot_info(robot_id)
+        if info is None or not {
+            "drive_open_loop",
+            "front_range",
+            "front_drop_off",
+        }.issubset(info["capabilities"]):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "robot must report drive_open_loop, front_range, and "
+                    "front_drop_off capabilities"
+                ),
+            )
+        if robot.get("active_task_id") is not None:
+            raise HTTPException(
+                status_code=409, detail="robot has an active task; cancel it first"
+            )
+        import zenoh
+
+        try:
+            app.state.bus.publish_velocity(
+                robot_id, command.linear_m_s, command.angular_rad_s
+            )
+        except zenoh.ZError as exc:
+            raise HTTPException(
+                status_code=503, detail="velocity command could not reach the bus"
+            ) from exc
+        return {
+            "robot_id": robot_id,
+            "linear_m_s": command.linear_m_s,
+            "angular_rad_s": command.angular_rad_s,
+        }
+
+    @app.get("/api/teleop-config", dependencies=[Depends(require_auth)])
+    def teleop_config() -> dict[str, Any]:
+        return {
+            "max_linear_m_s": TELEOP_MAX_LINEAR_M_S,
+            "max_angular_rad_s": TELEOP_MAX_ANGULAR_RAD_S,
+            "default_linear_m_s": TELEOP_DEFAULT_LINEAR_M_S,
+            "default_angular_rad_s": TELEOP_DEFAULT_ANGULAR_RAD_S,
+            "stop_action": TELEOP_STOP,
+        }
 
     @app.get(
         "/api/robots/{robot_id}/camera",

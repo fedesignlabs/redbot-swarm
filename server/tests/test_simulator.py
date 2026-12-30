@@ -91,6 +91,36 @@ class SimulatedRobotTests(unittest.TestCase):
         self.assertFalse(robot.connected)
         bus.next_task.assert_not_called()
 
+    # Verifies: TEL-008
+    def test_simulator_reports_teleop_twist_and_expires_it(self) -> None:
+        from redbot_swarm.models import TwistCommand
+        from redbot_swarm.remote.teleop import TeleopSample
+
+        bus = Mock()
+        bus.next_task.return_value = None
+        robot = SimulatedRobot(
+            bus,
+            "sim-01",
+            interval_seconds=0.1,
+            task_duration_seconds=1.0,
+        )
+        bus.take_velocity_command.side_effect = [
+            TeleopSample(TwistCommand(0.1, -0.5), 10.0),
+            None,
+        ]
+        with patch("redbot_swarm_server.simulator.time.monotonic", return_value=10.0):
+            robot.step()
+        report = bus.report_state.call_args.args[0]
+        self.assertEqual(report["mode"], "teleoperating")
+        self.assertEqual(report["motion"]["linear_m_s"], 0.1)
+        self.assertEqual(report["motion"]["angular_rad_s"], -0.5)
+
+        with patch("redbot_swarm_server.simulator.time.monotonic", return_value=11.0):
+            robot.step()
+        report = bus.report_state.call_args.args[0]
+        self.assertEqual(report["mode"], "idle")
+        self.assertEqual(report["motion"]["linear_m_s"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -95,6 +95,9 @@ when changing a requirement or its tests.
 | TEL-004 | Encoder counts become `unknown` after 1 s without a packet or when the Pico reboots. | Implemented | Test |
 | TEL-005 | The robot reports separate left, center, and right front drop-off states from the MCP23017. | Implemented | Test; Bench: [front drop-off sensors](WIRING.md#front-drop-off-sensors) |
 | TEL-006 | A missing or failed MCP23017 is reported as `error`, and drop-off readings become `unknown` after 1 s without a packet or when the Pico reboots. | Implemented | Test |
+| TEL-007 | Dashboard teleoperation accepts only finite body velocities within ±0.25 m/s and ±2 rad/s, rejecting anything else. | Implemented | Test |
+| TEL-008 | A teleop velocity command is converted to wheel targets and expires to a zero target if no new command arrives, for physical and simulated robots. | Implemented | Test |
+| TEL-009 | Teleop motion is refused during an active task, on stale range, bumper, or drop-off data, when the relevant bumper is pressed, when a forward drop-off is detected, or when the robot lacks drive capabilities. | Implemented | Test |
 
 ## Access
 

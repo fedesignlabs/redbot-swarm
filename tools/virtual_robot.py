@@ -134,7 +134,7 @@ class VirtualRobot:
                 f'robot_id = "{robot_id}"\n'
                 'capabilities = ["leds", "button", "bumpers", "front_range", '
                 '"front_drop_off", "drive_open_loop"]\n'
-                f"[drive]\nwheel_radius_m = {WHEEL_RADIUS_M}\n"
+                f"[drive]\nwheel_radius_m = {WHEEL_RADIUS_M}\ntrack_width_m = 0.13\n"
                 f'[zenoh]\nendpoint = "{endpoint}"\n',
                 encoding="utf-8",
             )

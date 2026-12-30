@@ -242,8 +242,8 @@ and on debounced button or bumper changes. The Zero agent uses this binary
 protocol to send LED commands and derives reported sensor state from
 snapshots, odometry, IMU, environment, and power packets, and health and versions from info and health
 packets; it validates the redundant safety and range packets without
-applying them. It sends wheel targets only for the opt-in forward task. Other catalogue entries
-describe future work.
+applying them. It sends wheel targets only for the opt-in forward task and live teleoperation.
+Other catalogue entries describe future work.
 
 `TEL_ODOM_RAW` is a 12-byte little-endian payload sent after each snapshot: the
 Pico's microsecond clock, then the signed left and right encoder counts since the

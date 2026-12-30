@@ -119,7 +119,8 @@ Motor outputs start low and move only after an open-loop wheel command.
 Current limitations:
 
 - The button and bumpers are only reported. They do not stop the motors on the
-  Pico; the Zero stops its forward task on a front bumper press.
+  Pico; the Zero stops its forward task and live teleoperation on a pressed
+  bumper.
 - Motor control shares a task with communication and logging. The
   [target design](../../docs/SYSTEM_DESIGN.md#23-rp2350-pio-and-freertos-task-layout)
   gives it a separate, higher-priority task.

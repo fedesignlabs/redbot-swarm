@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 from collections.abc import Callable
 from importlib.metadata import PackageNotFoundError, version
 from queue import Empty, Full, Queue
@@ -17,11 +18,13 @@ from redbot.v1.robot_pb2 import (
     RobotState,
     Task,
     TaskStatusUpdate,
+    VelocityCommand,
 )
 
 from redbot_swarm.audio import AUDIO_FRAME_BYTES
 from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
 from redbot_swarm.models import CameraSettings, LedLevels, is_valid_jpeg
+from redbot_swarm.remote.teleop import TeleopSample, validate_teleop_twist
 from redbot_swarm.robot_config import (
     CAMERA_MAX_DIMENSION,
     CAMERA_MAX_FPS,
@@ -51,6 +54,7 @@ BusMessage = TypeVar(
     TaskStatusUpdate,
     BenchSnapshotMessage,
     CameraCommand,
+    VelocityCommand,
 )
 
 
@@ -165,6 +169,18 @@ def led_message(robot_id: str, levels: LedLevels) -> LedCommand:
     )
 
 
+def velocity_message(
+    robot_id: str, linear_m_s: float, angular_rad_s: float
+) -> VelocityCommand:
+    command = validate_teleop_twist(linear_m_s, angular_rad_s)
+    return VelocityCommand(
+        schema_version=SCHEMA_VERSION,
+        robot_id=robot_id,
+        linear_m_s=command.linear_m_s,
+        angular_rad_s=command.angular_rad_s,
+    )
+
+
 def task_message(robot_id: str, task: dict) -> Task:
     message = Task(
         schema_version=SCHEMA_VERSION,
@@ -214,6 +230,7 @@ class AgentBus:
         self.config = config
         self._levels: Queue[LedLevels] = Queue(maxsize=1)
         self._camera_commands: Queue[tuple[bool, CameraSettings]] = Queue(maxsize=1)
+        self._velocity_commands: Queue[TeleopSample] = Queue(maxsize=1)
         self._camera_frames_dropped = 0
         self._snapshot_publish_failed = False
         self._session = open_bus(config.endpoint)
@@ -221,6 +238,10 @@ class AgentBus:
             self._subscriber = self._session.declare_subscriber(
                 robot_key(config.robot_id, "cmd/leds"), self._receive_leds
             )
+            if "drive_open_loop" in config.capabilities:
+                self._velocity_subscriber = self._session.declare_subscriber(
+                    robot_key(config.robot_id, "cmd/vel"), self._receive_velocity
+                )
             if "camera" in config.capabilities:
                 self._camera_subscriber = self._session.declare_subscriber(
                     robot_key(config.robot_id, "cmd/camera"), self._receive_camera
@@ -290,6 +311,31 @@ class AgentBus:
             self._receive_leds(reply.ok)
         else:
             LOGGER.warning("LED bus query failed: %s", reply.err)
+
+    def _receive_velocity(self, sample: zenoh.Sample) -> None:
+        try:
+            message = decode_message(
+                VelocityCommand, sample.payload.to_bytes(), self.config.robot_id
+            )
+            command = validate_teleop_twist(message.linear_m_s, message.angular_rad_s)
+            try:
+                self._velocity_commands.get_nowait()
+            except Empty:
+                pass
+            try:
+                self._velocity_commands.put_nowait(
+                    TeleopSample(command, time.monotonic())
+                )
+            except Full:
+                LOGGER.warning("Discarded concurrent teleop update")
+        except (DecodeError, ValueError) as exc:
+            LOGGER.warning("Discarded invalid velocity bus command: %s", exc)
+
+    def take_velocity_command(self) -> TeleopSample | None:
+        try:
+            return self._velocity_commands.get_nowait()
+        except Empty:
+            return None
 
     def _receive_camera(self, sample: zenoh.Sample) -> None:
         try:

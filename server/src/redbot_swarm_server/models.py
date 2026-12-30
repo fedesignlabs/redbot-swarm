@@ -2,6 +2,10 @@ from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
+from redbot_swarm.remote.teleop import (
+    TELEOP_MAX_ANGULAR_RAD_S,
+    TELEOP_MAX_LINEAR_M_S,
+)
 
 TaskStatus = Literal[
     "queued", "accepted", "running", "completed", "failed", "cancelled"
@@ -47,6 +51,14 @@ class LedLevelsResponse(BaseModel):
     levels: LedLevels | None
 
 
+class VelocityRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    linear_m_s: FiniteFloat = Field(ge=-TELEOP_MAX_LINEAR_M_S, le=TELEOP_MAX_LINEAR_M_S)
+    angular_rad_s: FiniteFloat = Field(
+        ge=-TELEOP_MAX_ANGULAR_RAD_S, le=TELEOP_MAX_ANGULAR_RAD_S
+    )
+
+
 class CameraCommandRequest(BaseModel):
     enabled: bool
     fps: int | None = Field(default=None, ge=1, le=5, strict=True)
@@ -86,6 +98,7 @@ class RobotView(BaseModel):
     motion: dict[str, Any]
     health: dict[str, Any]
     sensors: dict[str, Any]
+    capabilities: list[str] = Field(default_factory=list)
     # Versions the robot reported; a missing key means not reported.
     software: dict[str, str] = Field(default_factory=dict)
     active_task_id: str | None

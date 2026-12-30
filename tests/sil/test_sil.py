@@ -39,8 +39,11 @@ from virtual_robot import (  # noqa: E402
 PICO_SIM = os.environ.get("REDBOT_PICO_SIM")
 ROBOT_ID = "robot-01"
 SPEED_M_S = 0.05
+TELEOP_SPEED_M_S = 0.10
 TASKS_PATH = f"/api/robots/{ROBOT_ID}/tasks"
+VELOCITY_PATH = f"/api/robots/{ROBOT_ID}/velocity"
 FULL_PWM = SPEED_M_S / WHEEL_RADIUS_M / FULL_SCALE_RAD_S * PWM_WRAP
+TELEOP_PWM = TELEOP_SPEED_M_S / WHEEL_RADIUS_M / FULL_SCALE_RAD_S * PWM_WRAP
 
 
 def free_port() -> int:
@@ -275,6 +278,25 @@ class SoftwareInTheLoopTests(unittest.TestCase):
         )
         self.assertEqual(self.task()["message"], "obstacle detected; stopped")
 
+    # Verifies: TEL-008
+    def test_dashboard_velocity_teleoperation_drives_and_expires(self) -> None:
+        self.wait_for("robot telemetry", lambda: self.robot_sees_range(1.0), 30)
+        self.assertTrue(self.pico.motors_off())
+
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            self.api(
+                VELOCITY_PATH,
+                {"linear_m_s": TELEOP_SPEED_M_S, "angular_rad_s": 0.0},
+            )
+            self.wait_for("teleop motor speed", lambda: self.pwm_is(TELEOP_PWM))
+            if time.monotonic() < deadline:
+                time.sleep(0.15)
+        self.assertTrue(self.pwm_is(TELEOP_PWM))
+
+        self.wait_for("motors stop after teleop expiry", self.pico.motors_off, 3.0)
+        self.assert_motors_stay_off()
+
     # Verifies: SAF-011
     def test_motors_stay_off_after_boot_until_wheel_command(self) -> None:
         def telemetry_with_motors_off() -> bool:
@@ -440,6 +462,8 @@ class StraightLineWorldTests(unittest.TestCase):
         world.step(1.0, 2.0, -2.0)
         self.assertAlmostEqual(world.range_mm, 170)
         world.step(1.0, -1.0, -1.0)
+        self.assertAlmostEqual(world.range_mm, 200)
+        world.step(0.5, 0.0, 0.0)
         self.assertAlmostEqual(world.range_mm, 200)
         world.step(100.0, 5.0, 5.0)
         self.assertEqual(world.range_mm, 0)

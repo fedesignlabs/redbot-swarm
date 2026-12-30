@@ -19,8 +19,9 @@ from redbot_swarm.agent import (
 )
 from redbot_swarm.bus_errors import BusUnavailableError
 from redbot_swarm.camera import CameraStream
-from redbot_swarm.models import CameraSettings, LedLevels, WheelTargets
+from redbot_swarm.models import CameraSettings, LedLevels, TwistCommand, WheelTargets
 from redbot_swarm.protocol import UartPacket, encode_packet
+from redbot_swarm.remote.teleop import TeleopSample
 from redbot_swarm.robot_config import CameraConfig, RobotConfig
 from redbot_swarm.uart import (
     TEL_RANGE,
@@ -1306,6 +1307,187 @@ class ZeroAgentTests(unittest.TestCase):
             AgentStateStore(self.state_path, self.robot_id).load_button_state(),
             (True, 2),
         )
+
+    def teleop_agent(self):
+        uart = FakePicoUartLink()
+        bus = Mock()
+        bus.take_led_levels.return_value = None
+        bus.take_velocity_command.return_value = None
+        config = RobotConfig(
+            self.robot_id,
+            ("front_range", "front_drop_off", "drive_open_loop"),
+            "tcp/localhost:7447",
+            wheel_radius_m=0.03,
+            track_width_m=0.13,
+        )
+        store = AgentStateStore(self.state_path, self.robot_id)
+        agent = ZeroAgent(self.robot_id, store, 1.0, uart, bus, robot_config=config)
+        self.receive_snapshot(uart, 100.0)
+        self.receive_drop_off(uart, 100.0)
+        return agent, uart, bus
+
+    # Verifies: TEL-008
+    def test_teleop_velocity_drives_wheels_and_expires(self) -> None:
+        agent, uart, bus = self.teleop_agent()
+        bus.take_velocity_command.side_effect = [
+            TeleopSample(TwistCommand(0.1, 0.0), 100.0),
+            None,
+            None,
+            None,
+            None,
+        ]
+        agent._service_uart(100.0)
+        self.assertAlmostEqual(uart.sent_wheel_targets[-1].left_rad_s, 0.1 / 0.03)
+        self.assertEqual(
+            uart.sent_wheel_targets[-1].left_rad_s,
+            uart.sent_wheel_targets[-1].right_rad_s,
+        )
+
+        # Refreshes continue while the command and sensor data are fresh.
+        self.receive_snapshot(uart, 100.2)
+        agent._service_uart(100.2)
+        self.assertAlmostEqual(uart.sent_wheel_targets[-1].left_rad_s, 0.1 / 0.03)
+        self.receive_snapshot(uart, 100.44)
+        agent._service_uart(100.45)
+        self.assertGreater(uart.sent_wheel_targets[-1].left_rad_s, 0.0)
+        # Expiry sends zero once, then stays quiet.
+        self.receive_snapshot(uart, 100.6)
+        agent._service_uart(100.6)
+        self.assertEqual(uart.sent_wheel_targets[-1], WheelTargets(0.0, 0.0))
+        count = len(uart.sent_wheel_targets)
+        agent._service_uart(100.8)
+        self.assertEqual(len(uart.sent_wheel_targets), count)
+
+    # Verifies: TEL-008
+    def test_teleop_turn_and_reverse_use_kinematics(self) -> None:
+        agent, uart, bus = self.teleop_agent()
+        bus.take_velocity_command.return_value = TeleopSample(
+            TwistCommand(0.0, 1.0), 100.0
+        )
+        agent._service_uart(100.0)
+        self.assertAlmostEqual(
+            uart.sent_wheel_targets[-1].left_rad_s, -0.13 / 2.0 / 0.03
+        )
+        self.assertAlmostEqual(
+            uart.sent_wheel_targets[-1].right_rad_s, 0.13 / 2.0 / 0.03
+        )
+
+        bus.take_velocity_command.return_value = TeleopSample(
+            TwistCommand(-0.1, 0.0), 100.1
+        )
+        agent._service_uart(100.1)
+        self.assertAlmostEqual(uart.sent_wheel_targets[-1].left_rad_s, -0.1 / 0.03)
+
+    # Verifies: TEL-009
+    def test_teleop_stops_for_stale_range_or_pressed_bumper(self) -> None:
+        agent, uart, bus = self.teleop_agent()
+        bus.take_velocity_command.return_value = TeleopSample(
+            TwistCommand(0.1, 0.0), 100.0
+        )
+        self.receive_snapshot(uart, 100.0, front_bumper=True)
+        agent._service_uart(100.0)
+        self.assertEqual(uart.sent_wheel_targets[-1], WheelTargets(0.0, 0.0))
+
+        self.receive_snapshot(uart, 100.1, range_status="timeout", range_mm=None)
+        bus.take_velocity_command.return_value = TeleopSample(
+            TwistCommand(0.1, 0.0), 100.1
+        )
+        agent._service_uart(100.1)
+        self.assertEqual(uart.sent_wheel_targets[-1], WheelTargets(0.0, 0.0))
+
+    # Verifies: TEL-009
+    def test_teleop_refuses_forward_on_drop_off_and_allows_reverse(self) -> None:
+        agent, uart, bus = self.teleop_agent()
+        self.receive_snapshot(uart, 100.0)
+        self.receive_drop_off(uart, 100.0, drop_mask=2)
+        bus.take_velocity_command.return_value = TeleopSample(
+            TwistCommand(0.1, 0.0), 100.0
+        )
+        agent._service_uart(100.0)
+        self.assertEqual(uart.sent_wheel_targets[-1], WheelTargets(0.0, 0.0))
+
+        self.receive_snapshot(uart, 100.1)
+        bus.take_velocity_command.return_value = TeleopSample(
+            TwistCommand(-0.1, 0.0), 100.1
+        )
+        agent._service_uart(100.1)
+        self.assertLess(uart.sent_wheel_targets[-1].left_rad_s, 0.0)
+
+    # Verifies: TEL-008
+    def test_teleop_stop_command_and_zero_velocity_stop(self) -> None:
+        agent, uart, bus = self.teleop_agent()
+        bus.take_velocity_command.return_value = TeleopSample(
+            TwistCommand(0.1, 0.0), 100.0
+        )
+        agent._service_uart(100.0)
+        bus.take_velocity_command.return_value = TeleopSample(
+            TwistCommand(0.0, 0.0), 100.1
+        )
+        agent._service_uart(100.1)
+        self.assertEqual(uart.sent_wheel_targets[-1], WheelTargets(0.0, 0.0))
+
+    # Verifies: TEL-009
+    def test_active_task_takes_over_from_teleop_and_sends_zero(self) -> None:
+        agent, uart, bus = self.teleop_agent()
+        bus.take_velocity_command.return_value = TeleopSample(
+            TwistCommand(0.1, 0.0), 100.0
+        )
+        agent._service_uart(100.0)
+        self.assertGreater(uart.sent_wheel_targets[-1].left_rad_s, 0.0)
+
+        agent.active_task = {
+            "task_id": "task-1",
+            "robot_id": self.robot_id,
+            "task_type": "forward_until_obstacle",
+            "parameters": {},
+            "status": "accepted",
+        }
+        agent._service_uart(100.1)
+        self.assertEqual(uart.sent_wheel_targets[-1], WheelTargets(0.0, 0.0))
+        self.assertFalse(agent._teleop_active)
+
+    # Verifies: TEL-009
+    def test_teleop_blocks_motion_without_drive_configuration(self) -> None:
+        uart = FakePicoUartLink()
+        bus = Mock()
+        bus.take_led_levels.return_value = None
+        bus.take_velocity_command.return_value = TeleopSample(
+            TwistCommand(0.1, 0.0), 100.0
+        )
+        agent = ZeroAgent(
+            self.robot_id,
+            AgentStateStore(self.state_path, self.robot_id),
+            1.0,
+            uart,
+            bus,
+        )
+        agent._service_uart(100.0)
+        self.assertTrue(
+            all(
+                target.left_rad_s == 0.0 and target.right_rad_s == 0.0
+                for target in uart.sent_wheel_targets
+            )
+        )
+
+    # Verifies: TEL-008
+    def test_teleop_state_reports_mode_and_twist(self) -> None:
+        agent, uart, bus = self.teleop_agent()
+        bus.take_velocity_command.return_value = TeleopSample(
+            TwistCommand(0.1, 0.0), 100.0
+        )
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
+            agent._service_uart(100.0)
+            agent._report_state()
+        report = bus.report_state.call_args.args[0]
+        self.assertEqual(report["mode"], "teleoperating")
+        self.assertEqual(report["motion"]["status"], "open_loop_teleop")
+        self.assertEqual(report["motion"]["linear_m_s"], 0.1)
+
+        with patch("redbot_swarm.agent.time.monotonic", return_value=101.0):
+            agent._report_state()
+        report = bus.report_state.call_args.args[0]
+        self.assertEqual(report["mode"], "idle")
+        self.assertEqual(report["motion"], {"status": "unknown"})
 
     def test_cli_no_longer_accepts_http_or_telemetry_opt_in_flags(self) -> None:
         for args in (

@@ -346,7 +346,9 @@ class ServerStore:
         with self._connection() as connection:
             robot_rows = connection.execute(
                 """
-                SELECT robots.*, robot_info.software_json FROM robots
+                SELECT robots.*, robot_info.capabilities_json,
+                       robot_info.software_json
+                FROM robots
                 LEFT JOIN robot_info ON robot_info.robot_id = robots.robot_id
                 ORDER BY robots.robot_id
                 """
@@ -378,6 +380,11 @@ class ServerStore:
                         "motion": _decode_json(row["motion_json"]),
                         "health": _decode_json(row["health_json"]),
                         "sensors": _decode_json(row["sensors_json"]),
+                        "capabilities": (
+                            _decode_json(row["capabilities_json"])
+                            if row["capabilities_json"] is not None
+                            else []
+                        ),
                         "software": (
                             _decode_json(row["software_json"])
                             if row["software_json"] is not None

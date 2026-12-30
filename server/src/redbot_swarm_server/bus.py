@@ -28,6 +28,7 @@ from redbot_swarm.bus import (
     robot_key,
     state_report,
     task_message,
+    velocity_message,
 )
 from redbot_swarm.models import (
     CameraSettings,
@@ -440,3 +441,15 @@ class ServerBus:
                 message.SerializeToString(),
                 encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
             )
+
+    def publish_velocity(
+        self, robot_id: str, linear_m_s: float, angular_rad_s: float
+    ) -> None:
+        message = velocity_message(robot_id, linear_m_s, angular_rad_s)
+        self._session.put(
+            robot_key(robot_id, "cmd/vel"),
+            message.SerializeToString(),
+            encoding=zenoh.Encoding.APPLICATION_PROTOBUF,
+            congestion_control=zenoh.CongestionControl.DROP,
+            express=True,
+        )

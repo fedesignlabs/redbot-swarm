@@ -1,6 +1,6 @@
 import unittest
 
-from redbot_swarm.remote.keys import velocity_command_key
+from redbot_swarm.remote.keys import validate_robot_id, velocity_command_key
 
 
 class VelocityCommandKeyTests(unittest.TestCase):
@@ -31,6 +31,11 @@ class VelocityCommandKeyTests(unittest.TestCase):
             with self.subTest(robot_id=robot_id):
                 with self.assertRaises(ValueError):
                     velocity_command_key(robot_id)
+                with self.assertRaises(ValueError):
+                    validate_robot_id(robot_id)
+
+    def test_validate_robot_id_returns_valid_ids(self) -> None:
+        self.assertEqual(validate_robot_id("robot-01"), "robot-01")
 
 
 if __name__ == "__main__":

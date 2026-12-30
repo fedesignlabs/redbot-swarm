@@ -41,6 +41,7 @@ historical record of why that design was chosen.
 - [ADR-0020: Add push-to-talk live audio](0020-add-push-to-talk-live-audio.md)
 - [ADR-0021: Use Webots to visualize virtual robots](0021-use-webots-for-virtual-robot-visualization.md)
 - [ADR-0022: Add front drop-off sensors on an MCP23017 expander](0022-add-front-drop-off-sensors.md)
+- [ADR-0023: Add dashboard body-velocity teleoperation](0023-add-dashboard-velocity-teleoperation.md)
 
 ## Template
 

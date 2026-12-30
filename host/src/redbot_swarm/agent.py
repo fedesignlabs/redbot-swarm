@@ -17,12 +17,18 @@ from redbot_swarm.bus_errors import BusRejectedError, BusUnavailableError
 from redbot_swarm.buzzer import BuzzerError, GpioBuzzer
 from redbot_swarm.camera import CameraStream, Picamera2Backend
 from redbot_swarm.microphones import MicrophoneMonitor
-from redbot_swarm.models import CameraSettings, WheelTargets
+from redbot_swarm.models import CameraSettings, TwistCommand, WheelTargets
 from redbot_swarm.motion.forward_task import (
     FORWARD_TASK_TYPE,
     OBSTACLE_STOP_DISTANCE_MM,
     RANGE_FRESHNESS_SECONDS,
     ForwardTaskParameters,
+)
+from redbot_swarm.motion.teleop import teleop_wheel_targets
+from redbot_swarm.remote.teleop import (
+    TELEOP_COMMAND_TTL_SECONDS,
+    TeleopSample,
+    validate_teleop_twist,
 )
 from redbot_swarm.robot_config import RobotConfig
 from redbot_swarm.task_audio import TaskAnnouncementError, TaskAnnouncer
@@ -317,6 +323,10 @@ class ZeroAgent:
         self._last_motion_command_at: float | None = None
         self._motion_targets: WheelTargets | None = None
         self._force_motor_stop = False
+        self._teleop_lock = threading.Lock()
+        self._teleop_sample: TeleopSample | None = None
+        self._teleop_active = False
+        self._teleop_last_sent_at: float | None = None
         if self.active_task is not None and self.active_task.get("status") == "running":
             self.active_task = {
                 **self.active_task,
@@ -521,8 +531,18 @@ class ZeroAgent:
             active_task = (
                 dict(self.active_task) if self.active_task is not None else None
             )
-        task_id = active_task["task_id"] if active_task is not None else None
         now = time.monotonic()
+        with self._teleop_lock:
+            teleop_sample = (
+                self._teleop_sample
+                if self._teleop_active and active_task is None
+                else None
+            )
+        teleop_active = (
+            teleop_sample is not None
+            and now - teleop_sample.received_at <= TELEOP_COMMAND_TTL_SECONDS
+        )
+        task_id = active_task["task_id"] if active_task is not None else None
         with self._sensor_lock:
             button_received_at = self._button_state_received_at
             bumper_received_at = self._bumper_state_received_at
@@ -683,15 +703,24 @@ class ZeroAgent:
         }
         if self.microphones is not None:
             sensors["microphones"] = self.microphones.report(now)
+        motion: dict[str, Any] = {"status": "unknown"}
+        if teleop_active and teleop_sample is not None:
+            motion = {
+                "status": "open_loop_teleop",
+                "linear_m_s": teleop_sample.command.linear_m_s,
+                "angular_rad_s": teleop_sample.command.angular_rad_s,
+            }
         report = {
             "mode": (
                 "task_running"
                 if active_task is not None and active_task.get("status") == "running"
                 else "task_accepted"
                 if task_id is not None
+                else "teleoperating"
+                if teleop_active
                 else "idle"
             ),
-            "motion": {"status": "unknown"},
+            "motion": motion,
             "health": self._health_report(
                 now, pico_health, pico_health_received_at, link_errors_at
             ),
@@ -778,7 +807,8 @@ class ZeroAgent:
             or now - self._button_state_received_at > BUTTON_STATE_STALE_AFTER_SECONDS
         ):
             self.buzzer.set_active(False)
-        self._service_motion_task(now)
+        task_controls_motion = self._service_motion_task(now)
+        self._service_teleop(now, task_controls_motion)
 
     def _forward_task_plan(
         self, task: dict[str, Any]
@@ -873,7 +903,7 @@ class ZeroAgent:
 
         self._set_active_task(task, needs_ack=True)
 
-    def _service_motion_task(self, now: float) -> None:
+    def _service_motion_task(self, now: float) -> bool:
         with self._task_lock:
             task = dict(self.active_task) if self.active_task is not None else None
             force_stop = self._force_motor_stop
@@ -891,13 +921,13 @@ class ZeroAgent:
             or task.get("task_type") != FORWARD_TASK_TYPE
             or task.get("status") != "running"
         ):
-            return
+            return task is not None or force_stop
 
         try:
             parameters, targets = self._forward_task_plan(task)
         except ValueError as exc:
             self._finish_motion_task(task, "failed", str(exc))
-            return
+            return True
 
         if self._motion_task_id != task["task_id"]:
             self._motion_task_id = task["task_id"]
@@ -919,7 +949,7 @@ class ZeroAgent:
             and self._motion_started_at is not None
             and now - self._motion_started_at <= RANGE_FRESHNESS_SECONDS
         ):
-            return
+            return True
         if (
             range_status != "ok"
             or distance_mm is None
@@ -929,7 +959,7 @@ class ZeroAgent:
             self._finish_motion_task(
                 task, "failed", "front range data is stale or invalid"
             )
-            return
+            return True
         if (
             bumper_received_at is None
             or now - bumper_received_at > BUMPER_STATE_STALE_AFTER_SECONDS
@@ -938,10 +968,10 @@ class ZeroAgent:
             self._finish_motion_task(
                 task, "failed", "front bumper data is stale or invalid"
             )
-            return
+            return True
         if front_bumper_pressed:
             self._finish_motion_task(task, "failed", "front bumper is pressed")
-            return
+            return True
         if (
             drop_off_received_at is None
             or now - drop_off_received_at > DROP_OFF_STATE_STALE_AFTER_SECONDS
@@ -950,21 +980,21 @@ class ZeroAgent:
             self._finish_motion_task(
                 task, "failed", "front drop-off data is stale or invalid"
             )
-            return
+            return True
         if drop_off_sample.drop_mask:
             self._finish_motion_task(
                 task, "failed", "front drop-off sensor detected a drop"
             )
-            return
+            return True
         if distance_mm <= OBSTACLE_STOP_DISTANCE_MM:
             self._finish_motion_task(task, "completed", "obstacle detected; stopped")
-            return
+            return True
         if (
             self._motion_started_at is not None
             and now - self._motion_started_at >= parameters.max_duration_s
         ):
             self._finish_motion_task(task, "completed", "maximum duration reached")
-            return
+            return True
 
         if (
             self._last_motion_command_at is None
@@ -972,6 +1002,135 @@ class ZeroAgent:
         ):
             self.uart_link.send_wheel_targets(self._motion_targets or targets)
             self._last_motion_command_at = now
+        return True
+
+    def _take_velocity_command(self) -> TeleopSample | None:
+        take = getattr(self.bus, "take_velocity_command", None)
+        if take is None:
+            return None
+        try:
+            sample = take()
+        except Exception:
+            return None
+        return sample if isinstance(sample, TeleopSample) else None
+
+    def _teleop_wheel_targets(self, command: TwistCommand, now: float) -> WheelTargets:
+        config = self.robot_config
+        if (
+            config is None
+            or "drive_open_loop" not in config.capabilities
+            or "front_range" not in config.capabilities
+            or "front_drop_off" not in config.capabilities
+            or config.wheel_radius_m is None
+        ):
+            raise ValueError(
+                "teleoperation requires drive_open_loop, front_range, "
+                "front_drop_off and drive.wheel_radius_m"
+            )
+        targets = teleop_wheel_targets(
+            command, config.wheel_radius_m, config.track_width_m
+        )
+        forward_wheels = targets.left_rad_s > 0.0 or targets.right_rad_s > 0.0
+        reverse_wheels = targets.left_rad_s < 0.0 or targets.right_rad_s < 0.0
+        if not forward_wheels and not reverse_wheels:
+            return targets
+        with self._sensor_lock:
+            range_status = self._range_status
+            distance_mm = self._range_distance_mm
+            range_received_at = self._range_state_received_at
+            bumper_received_at = self._bumper_state_received_at
+            front_bumper_pressed = self._front_bumper_pressed
+            rear_bumper_pressed = self._rear_bumper_pressed
+            drop_off_received_at = self._drop_off_received_at
+            drop_off_sample = self._drop_off_sample
+        bumpers_fresh = (
+            bumper_received_at is not None
+            and now - bumper_received_at <= BUMPER_STATE_STALE_AFTER_SECONDS
+        )
+        if forward_wheels:
+            if (
+                range_status != "ok"
+                or distance_mm is None
+                or range_received_at is None
+                or now - range_received_at > RANGE_FRESHNESS_SECONDS
+            ):
+                raise ValueError("front range data is stale or invalid")
+            if not bumpers_fresh or front_bumper_pressed is None:
+                raise ValueError("front bumper data is stale or invalid")
+            if front_bumper_pressed:
+                raise ValueError("front bumper is pressed")
+            if (
+                drop_off_received_at is None
+                or now - drop_off_received_at > DROP_OFF_STATE_STALE_AFTER_SECONDS
+                or drop_off_sample is None
+            ):
+                raise ValueError("front drop-off data is stale or invalid")
+            if drop_off_sample.drop_mask:
+                raise ValueError("front drop-off sensor detected a drop")
+            if distance_mm <= OBSTACLE_STOP_DISTANCE_MM:
+                raise ValueError("obstacle detected")
+        if reverse_wheels:
+            if not bumpers_fresh or rear_bumper_pressed is None:
+                raise ValueError("rear bumper data is stale or invalid")
+            if rear_bumper_pressed:
+                raise ValueError("rear bumper is pressed")
+        return targets
+
+    def _stop_teleop(self) -> None:
+        with self._teleop_lock:
+            was_active = self._teleop_active or self._teleop_last_sent_at is not None
+            self._teleop_active = False
+            self._teleop_sample = None
+            self._teleop_last_sent_at = None
+        if was_active:
+            self.uart_link.send_wheel_targets(WheelTargets(0.0, 0.0))
+
+    def _service_teleop(self, now: float, task_controls_motion: bool) -> None:
+        sample = self._take_velocity_command()
+        if task_controls_motion:
+            with self._teleop_lock:
+                was_active = (
+                    self._teleop_active or self._teleop_last_sent_at is not None
+                )
+                self._teleop_active = False
+                self._teleop_sample = None
+                self._teleop_last_sent_at = None
+            if was_active and self._motion_task_id is None:
+                self.uart_link.send_wheel_targets(WheelTargets(0.0, 0.0))
+            return
+        if sample is not None:
+            try:
+                command = validate_teleop_twist(
+                    sample.command.linear_m_s, sample.command.angular_rad_s
+                )
+            except ValueError:
+                self._stop_teleop()
+                return
+            if command.linear_m_s == 0.0 and command.angular_rad_s == 0.0:
+                self._stop_teleop()
+                return
+            with self._teleop_lock:
+                self._teleop_sample = TeleopSample(command, sample.received_at)
+                self._teleop_active = True
+                self._teleop_last_sent_at = None
+        with self._teleop_lock:
+            if not self._teleop_active or self._teleop_sample is None:
+                return
+            teleop = self._teleop_sample
+        if now - teleop.received_at > TELEOP_COMMAND_TTL_SECONDS:
+            self._stop_teleop()
+            return
+        try:
+            targets = self._teleop_wheel_targets(teleop.command, now)
+        except ValueError:
+            self._stop_teleop()
+            return
+        if (
+            self._teleop_last_sent_at is None
+            or now - self._teleop_last_sent_at >= MOTION_COMMAND_INTERVAL_SECONDS
+        ):
+            self.uart_link.send_wheel_targets(targets)
+            self._teleop_last_sent_at = now
 
     def _finish_motion_task(
         self, task: dict[str, Any], status: str, message: str
@@ -1009,7 +1168,9 @@ class ZeroAgent:
         self._report_state(service_buzzer=service_uart)
         with self._task_lock:
             has_active_task = self.active_task is not None
-        if not has_active_task:
+        with self._teleop_lock:
+            teleop_active = self._teleop_active
+        if not has_active_task and not teleop_active:
             self._poll_for_task()
 
         with self._task_lock:
