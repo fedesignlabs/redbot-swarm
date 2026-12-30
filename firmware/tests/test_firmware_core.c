@@ -122,6 +122,19 @@ static void test_obstacle_guard_rejects_invalid_input(void) {
     ));
 }
 
+static redbot_drop_off_sample_t drop_off_sample(
+    bool valid,
+    uint8_t drop_mask,
+    uint32_t sample_age_ms
+) {
+    const redbot_drop_off_sample_t sample = {
+        .valid = valid,
+        .drop_mask = drop_mask,
+        .sample_age_ms = sample_age_ms,
+    };
+    return sample;
+}
+
 // Verifies: SAF-013
 static void test_drop_off_guard_blocks_forward_until_clear(void) {
     redbot_drop_off_guard_t guard;
@@ -133,51 +146,59 @@ static void test_drop_off_guard_blocks_forward_until_clear(void) {
     assert(redbot_drop_off_guard_blocked(&guard));
 
     // Valid, clear samples must persist for clear_ms before forward resumes.
+    redbot_drop_off_sample_t sample = drop_off_sample(true, 0U, 0U);
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0U, 0U, 1000U, 1.0f, 2.0f, &left, &right
+        &guard, 1.0f, 2.0f, &sample, 1000U, &left, &right
     ));
     assert(left == 0.0f && right == 0.0f);
+    sample = drop_off_sample(true, 0U, 100U);
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0U, 100U, 1249U, 1.0f, 2.0f, &left, &right
+        &guard, 1.0f, 2.0f, &sample, 1249U, &left, &right
     ));
     assert(left == 0.0f && right == 0.0f);
+    sample = drop_off_sample(true, 0U, 0U);
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0U, 0U, 1250U, 1.0f, 2.0f, &left, &right
+        &guard, 1.0f, 2.0f, &sample, 1250U, &left, &right
     ));
     assert(left == 1.0f && right == 2.0f);
 
     // Reverse stays available during a drop or invalid reading.
+    sample = drop_off_sample(true, 0x02U, 0U);
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0x02U, 0U, 1260U, 1.0f, -1.0f, &left, &right
+        &guard, 1.0f, -1.0f, &sample, 1260U, &left, &right
     ));
     assert(left == 0.0f && right == -1.0f);
+    sample = drop_off_sample(false, 0U, 0U);
     assert(redbot_drop_off_guard_apply(
-        &guard, false, 0U, 0U, 1270U, 1.0f, 1.0f, &left, &right
+        &guard, 1.0f, 1.0f, &sample, 1270U, &left, &right
     ));
     assert(left == 0.0f && right == 0.0f);
 
     // Releasing the forward request and holding a clear floor for clear_ms
     // resumes forward motion.
+    sample = drop_off_sample(true, 0U, 0U);
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0U, 0U, 1280U, 0.0f, 0.0f, &left, &right
+        &guard, 0.0f, 0.0f, &sample, 1280U, &left, &right
     ));
     assert(left == 0.0f && right == 0.0f);
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0U, 0U, 1300U, 1.0f, 1.0f, &left, &right
+        &guard, 1.0f, 1.0f, &sample, 1300U, &left, &right
     ));
     assert(left == 0.0f && right == 0.0f);
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0U, 0U, 1530U, 1.0f, 1.0f, &left, &right
+        &guard, 1.0f, 1.0f, &sample, 1530U, &left, &right
     ));
     assert(left == 1.0f && right == 1.0f);
 
     // An old or out-of-mask sample blocks forward motion again.
+    sample = drop_off_sample(true, 0U, 501U);
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0U, 501U, 1540U, 1.0f, 1.0f, &left, &right
+        &guard, 1.0f, 1.0f, &sample, 1540U, &left, &right
     ));
     assert(left == 0.0f && right == 0.0f);
+    sample = drop_off_sample(true, 0x08U, 0U);
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0x08U, 0U, 1550U, 1.0f, 1.0f, &left, &right
+        &guard, 1.0f, 1.0f, &sample, 1550U, &left, &right
     ));
     assert(left == 0.0f && right == 0.0f);
 }
@@ -188,66 +209,69 @@ static void test_drop_off_guard_latches_until_request_released(void) {
     assert(redbot_drop_off_guard_init(&guard, 500U, 250U));
     float left = 0.0f;
     float right = 0.0f;
+    redbot_drop_off_sample_t clear = drop_off_sample(true, 0U, 0U);
 
     // Clear the initial state, then a detected edge latches forward off.
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0U, 0U, 1000U, 1.0f, 1.0f, &left, &right
+        &guard, 1.0f, 1.0f, &clear, 1000U, &left, &right
     ));
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0U, 0U, 1250U, 1.0f, 1.0f, &left, &right
+        &guard, 1.0f, 1.0f, &clear, 1250U, &left, &right
     ));
     assert(left == 1.0f && right == 1.0f);
     assert(!redbot_drop_off_guard_blocked(&guard));
 
     // Edge detected; reverse remains possible to back away.
+    const redbot_drop_off_sample_t edge = drop_off_sample(true, 0x01U, 0U);
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0x01U, 0U, 1300U, 1.0f, 1.0f, &left, &right
+        &guard, 1.0f, 1.0f, &edge, 1300U, &left, &right
     ));
     assert(left == 0.0f && right == 0.0f);
     assert(redbot_drop_off_guard_blocked(&guard));
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0x01U, 0U, 1310U, 1.0f, -1.0f, &left, &right
+        &guard, 1.0f, -1.0f, &edge, 1310U, &left, &right
     ));
     assert(left == 0.0f && right == -1.0f);
 
     // Once the floor is clear, forward stays latched while the command is still
     // held, so a robot at the edge cannot immediately drive over it again.
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0U, 0U, 1400U, 1.0f, 1.0f, &left, &right
+        &guard, 1.0f, 1.0f, &clear, 1400U, &left, &right
     ));
     assert(left == 0.0f && right == 0.0f);
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0U, 0U, 1700U, 1.0f, 1.0f, &left, &right
+        &guard, 1.0f, 1.0f, &clear, 1700U, &left, &right
     ));
     assert(left == 0.0f && right == 0.0f);
     assert(redbot_drop_off_guard_blocked(&guard));
 
     // Releasing the request (zero or reverse) clears the latch after clear_ms.
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0U, 0U, 1800U, 0.0f, 0.0f, &left, &right
+        &guard, 0.0f, 0.0f, &clear, 1800U, &left, &right
     ));
     assert(left == 0.0f && right == 0.0f);
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0U, 0U, 1949U, 1.0f, 1.0f, &left, &right
+        &guard, 1.0f, 1.0f, &clear, 1949U, &left, &right
     ));
     assert(left == 0.0f && right == 0.0f);
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0U, 0U, 2049U, 1.0f, 1.0f, &left, &right
+        &guard, 1.0f, 1.0f, &clear, 2049U, &left, &right
     ));
     assert(left == 0.0f && right == 0.0f);
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0U, 0U, 2050U, 1.0f, 1.0f, &left, &right
+        &guard, 1.0f, 1.0f, &clear, 2050U, &left, &right
     ));
     assert(left == 1.0f && right == 1.0f);
     assert(!redbot_drop_off_guard_blocked(&guard));
 
     // A fresh drop re-latches even if the old forward request was still held.
+    const redbot_drop_off_sample_t right_edge = drop_off_sample(true, 0x04U, 0U);
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0x04U, 0U, 3000U, 1.0f, 1.0f, &left, &right
+        &guard, 1.0f, 1.0f, &right_edge, 3000U, &left, &right
     ));
     assert(left == 0.0f && right == 0.0f);
     assert(redbot_drop_off_guard_apply(
-        &guard, true, 0U, 0U, 3100U, 1.0f, 1.0f, &left, &right
+        &guard, 1.0f, 1.0f, &clear, 3100U, &left, &right
     ));
     assert(left == 0.0f && right == 0.0f);
     assert(redbot_drop_off_guard_blocked(&guard));
@@ -256,14 +280,18 @@ static void test_drop_off_guard_latches_until_request_released(void) {
 static void test_drop_off_guard_rejects_invalid_input(void) {
     redbot_drop_off_guard_t guard;
     assert(redbot_drop_off_guard_init(&guard, 500U, 250U));
+    const redbot_drop_off_sample_t sample = drop_off_sample(true, 0U, 0U);
     float left = 2.0f;
     float right = 3.0f;
     assert(!redbot_drop_off_guard_apply(
-        &guard, true, 0U, 0U, 0U, NAN, 0.0f, &left, &right
+        &guard, NAN, 0.0f, &sample, 0U, &left, &right
     ));
     assert(left == 2.0f && right == 3.0f);
     assert(!redbot_drop_off_guard_apply(
-        &guard, true, 0U, 0U, 0U, 1.0f, 0.0f, NULL, &right
+        &guard, 1.0f, 0.0f, &sample, 0U, NULL, &right
+    ));
+    assert(!redbot_drop_off_guard_apply(
+        &guard, 1.0f, 0.0f, NULL, 0U, &left, &right
     ));
     assert(!redbot_drop_off_guard_blocked(NULL));
 }

@@ -15,6 +15,12 @@ typedef struct {
     bool forward_latched;
 } redbot_drop_off_guard_t;
 
+typedef struct {
+    bool valid;
+    uint8_t drop_mask;
+    uint32_t sample_age_ms;
+} redbot_drop_off_sample_t;
+
 bool redbot_drop_off_guard_init(
     redbot_drop_off_guard_t *guard,
     uint32_t max_sample_age_ms,
@@ -28,12 +34,10 @@ bool redbot_drop_off_guard_init(
 // clear_ms.
 bool redbot_drop_off_guard_apply(
     redbot_drop_off_guard_t *guard,
-    bool valid,
-    uint8_t drop_mask,
-    uint32_t sample_age_ms,
-    uint32_t now_ms,
     float requested_left_rad_s,
     float requested_right_rad_s,
+    const redbot_drop_off_sample_t *sample,
+    uint32_t now_ms,
     float *safe_left_rad_s,
     float *safe_right_rad_s
 );

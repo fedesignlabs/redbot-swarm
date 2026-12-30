@@ -25,28 +25,26 @@ bool redbot_drop_off_guard_init(
 
 bool redbot_drop_off_guard_apply(
     redbot_drop_off_guard_t *guard,
-    bool valid,
-    uint8_t drop_mask,
-    uint32_t sample_age_ms,
-    uint32_t now_ms,
     float requested_left_rad_s,
     float requested_right_rad_s,
+    const redbot_drop_off_sample_t *sample,
+    uint32_t now_ms,
     float *safe_left_rad_s,
     float *safe_right_rad_s
 ) {
-    if (guard == NULL || safe_left_rad_s == NULL ||
-        safe_right_rad_s == NULL ||
+    if (guard == NULL || sample == NULL ||
+        safe_left_rad_s == NULL || safe_right_rad_s == NULL ||
         !isfinite(requested_left_rad_s) ||
         !isfinite(requested_right_rad_s)) {
         return false;
     }
 
     const bool mask_valid =
-        (drop_mask & (uint8_t)(~REDBOT_DROP_OFF_MASK)) == 0U;
-    const bool detected_drop = valid && mask_valid &&
-        (drop_mask & (uint8_t)REDBOT_DROP_OFF_MASK) != 0U;
-    const bool sample_invalid = !valid || !mask_valid ||
-        sample_age_ms > guard->max_sample_age_ms;
+        (sample->drop_mask & (uint8_t)(~REDBOT_DROP_OFF_MASK)) == 0U;
+    const bool detected_drop = sample->valid && mask_valid &&
+        (sample->drop_mask & (uint8_t)REDBOT_DROP_OFF_MASK) != 0U;
+    const bool sample_invalid = !sample->valid || !mask_valid ||
+        sample->sample_age_ms > guard->max_sample_age_ms;
     if (detected_drop) {
         guard->blocked = true;
         guard->clear_pending = false;

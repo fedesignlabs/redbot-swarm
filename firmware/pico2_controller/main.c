@@ -370,15 +370,18 @@ static bool apply_guarded_wheel_targets(
             &targets->right_rad_s)) {
         return false;
     }
+    const redbot_drop_off_sample_t drop_off_sample = {
+        .valid = targets->drop_off_sampled &&
+            targets->drop_off_status == REDBOT_BENCH_DROP_OFF_OK,
+        .drop_mask = targets->drop_off_mask,
+        .sample_age_ms = targets->drop_off_age_ms,
+    };
     if (!redbot_drop_off_guard_apply(
             drop_off_guard,
-            targets->drop_off_sampled &&
-                targets->drop_off_status == REDBOT_BENCH_DROP_OFF_OK,
-            targets->drop_off_mask,
-            targets->drop_off_age_ms,
-            now_ms,
             targets->left_rad_s,
             targets->right_rad_s,
+            &drop_off_sample,
+            now_ms,
             &targets->left_rad_s,
             &targets->right_rad_s) ||
         !apply_wheel_targets(targets->left_rad_s, targets->right_rad_s)) {
