@@ -26,6 +26,9 @@ enum {
     SHT41_ADDRESS = 0x44,
     SHT41_MEASURE = 0xfd,
     SHT41_MEASURE_US = 8300,
+    MCP23017_ADDRESS = 0x20,
+    MCP23017_IODIRA = 0x00,
+    MCP23017_GPIOA = 0x12,
 };
 
 #define WATCHDOG_RESET_ARG "--watchdog-reset"
@@ -40,6 +43,8 @@ typedef struct {
     int32_t sht41_connected;
     int32_t sht41_corrupt;
     int32_t sht41_raw[2]; // Temperature, humidity.
+    int32_t drop_off_connected;
+    int32_t drop_off_mask; // Bit 0 left, 1 center, 2 right: 1 means no floor.
 } sim_state_t;
 
 struct uart_inst {
@@ -83,7 +88,14 @@ static size_t rx_length;
 
 static uint8_t mpu6050_registers[256] = {[MPU6050_POWER] = MPU6050_SLEEP};
 static uint8_t mpu6050_pointer;
+static uint8_t mcp23017_registers[0x20] = {[MCP23017_IODIRA] = 0xff};
+static uint8_t mcp23017_pointer;
 static uint64_t sht41_ready_us;
+
+static void mcp23017_reset(void) {
+    memset(mcp23017_registers, 0, sizeof(mcp23017_registers));
+    mcp23017_registers[MCP23017_IODIRA] = 0xff;
+}
 
 static volatile bool watchdog_enabled;
 static volatile uint64_t watchdog_deadline_us;
@@ -340,6 +352,12 @@ static bool i2c_device_answers(uint8_t address) {
         }
         return state->imu_connected != 0;
     }
+    if (address == MCP23017_ADDRESS) {
+        if (state->drop_off_connected == 0) {
+            mcp23017_reset();
+        }
+        return state->drop_off_connected != 0;
+    }
     return address == SHT41_ADDRESS && state->sht41_connected != 0;
 }
 
@@ -384,6 +402,11 @@ int i2c_write_timeout_us(i2c_inst_t *i2c, uint8_t address, const uint8_t *data,
         for (size_t i = 1; i < length; ++i) {
             mpu6050_registers[mpu6050_pointer++] = data[i];
         }
+    } else if (address == MCP23017_ADDRESS) {
+        mcp23017_pointer = data[0];
+        for (size_t i = 1; i < length; ++i) {
+            mcp23017_registers[mcp23017_pointer++ & 0x1fU] = data[i];
+        }
     } else if (data[0] == SHT41_MEASURE) {
         sht41_ready_us = get_absolute_time() + SHT41_MEASURE_US;
     }
@@ -401,6 +424,15 @@ int i2c_read_timeout_us(i2c_inst_t *i2c, uint8_t address, uint8_t *data,
     if (address == MPU6050_ADDRESS) {
         for (size_t i = 0; i < length; ++i) {
             data[i] = mpu6050_register(mpu6050_pointer++);
+        }
+        return (int)length;
+    }
+    if (address == MCP23017_ADDRESS) {
+        for (size_t i = 0; i < length; ++i) {
+            const uint8_t reg = mcp23017_pointer++ & 0x1fU;
+            data[i] = reg == MCP23017_GPIOA
+                ? (uint8_t)state->drop_off_mask
+                : mcp23017_registers[reg];
         }
         return (int)length;
     }

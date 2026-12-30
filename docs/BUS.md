@@ -90,7 +90,7 @@ file. Keep the endpoint loopback-only; SSH provides the remote path:
 
 ```toml
 robot_id = "robot-01"
-capabilities = ["leds", "button", "bumpers", "front_range"]
+capabilities = ["leds", "button", "bumpers", "front_range", "front_drop_off"]
 
 [zenoh]
 endpoint = "tcp/127.0.0.1:7447"
@@ -98,6 +98,9 @@ endpoint = "tcp/127.0.0.1:7447"
 
 List only capabilities present on the robot. Install it at an absolute path
 readable by the service account, for example `/home/pi/robot.toml`.
+`front_drop_off` requires the MCP23017 and its three cliff sensors described in
+[WIRING.md](WIRING.md#front-drop-off-sensors); it must be present before
+`drive_open_loop` can be enabled.
 
 For a camera-equipped robot, add `"camera"` to the capabilities and,
 optionally, a `[camera]` table with `fps` (1–5), `width`/`height`

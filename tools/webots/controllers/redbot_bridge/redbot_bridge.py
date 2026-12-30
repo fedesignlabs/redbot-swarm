@@ -114,6 +114,8 @@ class RedBotBridge(Robot):
             list(self._accelerometer.getValues()), list(self._gyro.getValues())
         )
         self._pico.connect_imu(accel=raw[:3], gyro=raw[3:])
+        # The Webots model has no cliff sensors, so the drop-off mask stays clear.
+        self._pico.connect_drop_off(0)
 
         left, right = self._pico.wheel_speeds()
         self._left_motor.setVelocity(left)

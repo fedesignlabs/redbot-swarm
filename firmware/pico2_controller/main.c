@@ -8,12 +8,14 @@
 #include "hardware/watchdog.h"
 #include "hcsr04.h"
 #include "ina260.h"
+#include "mcp23017.h"
 #include "mpu6050.h"
 #include "pico/stdlib.h"
 #include "pico/rand.h"
 #include "quadrature_encoder.h"
 #include "redbot/bench_protocol.h"
 #include "redbot/board_pins.h"
+#include "redbot/drop_off_guard.h"
 #include "redbot/hbridge.h"
 #include "redbot/obstacle_guard.h"
 #include "redbot/packet_protocol.h"
@@ -50,7 +52,10 @@ enum {
     IMU_ADDRESS = 0x68,
     SHT41_ADDRESS = 0x44,
     INA260_ADDRESS = 0x40,
+    MCP23017_ADDRESS = 0x20,
     IMU_I2C_TIMEOUT_US = 3000,
+    DROP_OFF_MAX_SAMPLE_AGE_MS = 500,
+    DROP_OFF_CLEAR_MS = 250,
     POWER_REPORT_INTERVAL_MS = 200,
     IMU_REPORT_INTERVAL_MS = 5000,
     STATUS_REPORT_INTERVAL_MS = 1000,
@@ -94,6 +99,8 @@ static volatile uint32_t echo_finished_us;
 static bool safety_changed;
 static bool range_sampled;
 static uint32_t range_sampled_at_ms;
+static bool drop_off_sampled;
+static uint32_t drop_off_sampled_at_ms;
 
 typedef struct {
     bool raw;
@@ -124,11 +131,16 @@ typedef struct {
     uint16_t range_mm;
     uint32_t range_age_ms;
     bool range_sampled;
+    uint8_t drop_off_status;
+    uint8_t drop_off_mask;
+    uint32_t drop_off_age_ms;
+    bool drop_off_sampled;
 } guarded_targets_t;
 
 static redbot_bench_sensors_t sensors = {
     .motor_paused = true,
     .range_status = REDBOT_BENCH_RANGE_TIMEOUT,
+    .drop_off_status = REDBOT_BENCH_DROP_OFF_ERROR,
 };
 
 static void debug_log(const char *format, ...) {
@@ -325,6 +337,7 @@ static bool apply_wheel_targets(float left_rad_s, float right_rad_s) {
 
 static bool apply_guarded_wheel_targets(
     redbot_obstacle_guard_t *guard,
+    redbot_drop_off_guard_t *drop_off_guard,
     float requested_left_rad_s,
     float requested_right_rad_s,
     guarded_targets_t *targets
@@ -337,6 +350,12 @@ static bool apply_guarded_wheel_targets(
     targets->range_age_ms = range_sampled
         ? now_ms - range_sampled_at_ms
         : UINT32_MAX;
+    targets->drop_off_sampled = drop_off_sampled;
+    targets->drop_off_status = sensors.drop_off_status;
+    targets->drop_off_mask = sensors.drop_off_mask;
+    targets->drop_off_age_ms = drop_off_sampled
+        ? now_ms - drop_off_sampled_at_ms
+        : UINT32_MAX;
     taskEXIT_CRITICAL();
 
     if (!redbot_obstacle_guard_apply(
@@ -347,6 +366,19 @@ static bool apply_guarded_wheel_targets(
                 targets->range_status == REDBOT_BENCH_RANGE_OK,
             targets->range_mm,
             targets->range_age_ms,
+            &targets->left_rad_s,
+            &targets->right_rad_s)) {
+        return false;
+    }
+    if (!redbot_drop_off_guard_apply(
+            drop_off_guard,
+            targets->drop_off_sampled &&
+                targets->drop_off_status == REDBOT_BENCH_DROP_OFF_OK,
+            targets->drop_off_mask,
+            targets->drop_off_age_ms,
+            now_ms,
+            targets->left_rad_s,
+            targets->right_rad_s,
             &targets->left_rad_s,
             &targets->right_rad_s) ||
         !apply_wheel_targets(targets->left_rad_s, targets->right_rad_s)) {
@@ -360,6 +392,14 @@ static const char *range_status_name(uint8_t status) {
         case REDBOT_BENCH_RANGE_OK: return "ok";
         case REDBOT_BENCH_RANGE_TIMEOUT: return "timeout";
         case REDBOT_BENCH_RANGE_OUT_OF_RANGE: return "out_of_range";
+        default: return "unknown";
+    }
+}
+
+static const char *drop_off_status_name(uint8_t status) {
+    switch (status) {
+        case REDBOT_BENCH_DROP_OFF_OK: return "ok";
+        case REDBOT_BENCH_DROP_OFF_ERROR: return "error";
         default: return "unknown";
     }
 }
@@ -408,6 +448,11 @@ static void send_telemetry(uint8_t *sequence) {
     ++*sequence;
     if (!redbot_bench_range_packet(&snapshot, *sequence, &packet)) {
         fail("Could not build range telemetry");
+    }
+    send_packet(&packet);
+    ++*sequence;
+    if (!redbot_bench_drop_off_packet(&snapshot, *sequence, &packet)) {
+        fail("Could not build drop-off telemetry");
     }
     send_packet(&packet);
     ++*sequence;
@@ -495,6 +540,13 @@ static void uart_task(void *argument) {
             OBSTACLE_MAX_RANGE_AGE_MS)) {
         fail("Could not initialize obstacle guard");
     }
+    redbot_drop_off_guard_t drop_off_guard;
+    if (!redbot_drop_off_guard_init(
+            &drop_off_guard,
+            DROP_OFF_MAX_SAMPLE_AGE_MS,
+            DROP_OFF_CLEAR_MS)) {
+        fail("Could not initialize drop-off guard");
+    }
     bool motor_outputs_stopped = true;
     bool motor_command_active = false;
     bool motor_target_changed = false;
@@ -511,6 +563,8 @@ static void uart_task(void *argument) {
     int last_guard_status = -1;
     int last_left_duty = 0;
     int last_right_duty = 0;
+    int last_drop_off_status = -1;
+    int last_drop_off_mask = -1;
     redbot_bench_sensors_t previous_inputs = {0};
     bool inputs_reported = false;
     TickType_t last_telemetry = xTaskGetTickCount();
@@ -728,6 +782,7 @@ static void uart_task(void *argument) {
             guarded_targets_t targets;
             if (!apply_guarded_wheel_targets(
                     &obstacle_guard,
+                    &drop_off_guard,
                     control_left_rad_s,
                     control_right_rad_s,
                     &targets)) {
@@ -738,7 +793,9 @@ static void uart_task(void *argument) {
             if (motor_command_active) {
                 int guard_status = 0;
                 if (control_left_rad_s > 0.0f || control_right_rad_s > 0.0f) {
-                    if (!targets.range_sampled ||
+                    if (redbot_drop_off_guard_blocked(&drop_off_guard)) {
+                        guard_status = 4;
+                    } else if (!targets.range_sampled ||
                         targets.range_status != REDBOT_BENCH_RANGE_OK ||
                         targets.range_age_ms > OBSTACLE_MAX_RANGE_AGE_MS) {
                         guard_status = 3;
@@ -755,7 +812,8 @@ static void uart_task(void *argument) {
                     ((left_duty != last_left_duty || right_duty != last_right_duty) &&
                      now - last_motor_diagnostic >= pdMS_TO_TICKS(1000))) {
                     static const char *const guard_names[] = {
-                        "not limiting", "slowing", "obstacle", "range invalid/stale"
+                        "not limiting", "slowing", "obstacle", "range invalid/stale",
+                        "drop-off blocked"
                     };
                     debug_log(
                         "Motor: applied left=%.2f right=%.2f rad/s; duty=%.1f%%/%.1f%%",
@@ -796,6 +854,7 @@ static void uart_task(void *argument) {
         safety_changed = false;
         const redbot_bench_sensors_t current_inputs = sensors;
         const bool current_range_sampled = range_sampled;
+        const bool current_drop_off_sampled = drop_off_sampled;
         taskEXIT_CRITICAL();
         if (!inputs_reported || changed) {
             if (!inputs_reported || current_inputs.button != previous_inputs.button) {
@@ -820,6 +879,18 @@ static void uart_task(void *argument) {
                       current_inputs.range_status == REDBOT_BENCH_RANGE_OK
                           ? "" : "; forward motion blocked");
             last_range_status = current_inputs.range_status;
+        }
+        if (current_drop_off_sampled &&
+            (current_inputs.drop_off_status != last_drop_off_status ||
+             current_inputs.drop_off_mask != last_drop_off_mask)) {
+            debug_log("Drop-off: %s mask=0x%02x%s",
+                      drop_off_status_name(current_inputs.drop_off_status),
+                      (unsigned)current_inputs.drop_off_mask,
+                      current_inputs.drop_off_status == REDBOT_BENCH_DROP_OFF_OK &&
+                              current_inputs.drop_off_mask == 0U
+                          ? "" : "; forward motion blocked");
+            last_drop_off_status = current_inputs.drop_off_status;
+            last_drop_off_mask = current_inputs.drop_off_mask;
         }
         if (changed || now - last_telemetry >= pdMS_TO_TICKS(100)) {
             send_telemetry(&sequence);
@@ -890,6 +961,46 @@ static bool ina260_write_register(uint8_t reg, uint16_t value) {
     ) == (int)sizeof(data);
 }
 
+static bool mcp23017_read_register(uint8_t reg, uint8_t *value) {
+    return i2c_write_timeout_us(
+               i2c1, MCP23017_ADDRESS, &reg, 1, true, IMU_I2C_TIMEOUT_US
+           ) == 1 &&
+           i2c_read_timeout_us(
+               i2c1, MCP23017_ADDRESS, value, 1, false, IMU_I2C_TIMEOUT_US
+           ) == 1;
+}
+
+static bool mcp23017_write_register(uint8_t reg, uint8_t value) {
+    const uint8_t data[] = {reg, value};
+    return i2c_write_timeout_us(
+        i2c1, MCP23017_ADDRESS, data, sizeof(data), false, IMU_I2C_TIMEOUT_US
+    ) == (int)sizeof(data);
+}
+
+static void sample_drop_off(void) {
+    static const mcp23017_bus_t bus = {
+        mcp23017_read_register, mcp23017_write_register
+    };
+    static bool ready;
+    if (!ready) {
+        ready = mcp23017_initialize(&bus);
+    }
+    uint8_t drop_mask = 0U;
+    uint8_t status = REDBOT_BENCH_DROP_OFF_ERROR;
+    if (ready && mcp23017_read(&bus, &drop_mask)) {
+        status = REDBOT_BENCH_DROP_OFF_OK;
+    } else {
+        ready = false;
+        drop_mask = 0U;
+    }
+    taskENTER_CRITICAL();
+    sensors.drop_off_status = status;
+    sensors.drop_off_mask = drop_mask;
+    drop_off_sampled_at_ms = to_ms_since_boot(get_absolute_time());
+    drop_off_sampled = true;
+    taskEXIT_CRITICAL();
+}
+
 static void report_power(void) {
     static const ina260_bus_t bus = {ina260_read_register, ina260_write_register};
     static bool ready;
@@ -909,7 +1020,7 @@ static void report_power(void) {
     }
 }
 
-// Also reads the SHT41 and INA260 so that one task owns I2C1.
+// Also reads the SHT41, INA260 and MCP23017 so that one task owns I2C1.
 static void imu_task(void *argument) {
     (void)argument;
     const mpu6050_bus_t bus = {imu_read_registers, imu_write_register};
@@ -926,6 +1037,7 @@ static void imu_task(void *argument) {
     for (;;) {
         check_in(REDBOT_BENCH_TASK_IMU);
         vTaskDelayUntil(&last_sample, pdMS_TO_TICKS(POWER_REPORT_INTERVAL_MS));
+        sample_drop_off();
         report_power();
         since_imu_report_ms += POWER_REPORT_INTERVAL_MS;
         if (since_imu_report_ms < IMU_REPORT_INTERVAL_MS) {

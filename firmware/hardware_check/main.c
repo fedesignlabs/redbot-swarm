@@ -2,6 +2,7 @@
 #include "hardware/pwm.h"
 #include "hcsr04.h"
 #include "ina260.h"
+#include "mcp23017.h"
 #include "mpu6050.h"
 #include "pico/stdio_uart.h"
 #include "pico/stdlib.h"
@@ -38,6 +39,7 @@ enum {
     IMU_TIMEOUT_US = 3000,
     SHT41_ADDRESS = 0x44,
     INA260_ADDRESS = 0x40,
+    MCP23017_ADDRESS = 0x20,
 };
 
 typedef struct {
@@ -401,6 +403,49 @@ static void report_power(void) {
            sample.voltage_raw * 0.00125, sample.current_raw * 0.00125);
 }
 
+static bool mcp23017_read_register(uint8_t reg, uint8_t *value) {
+    return i2c_write_timeout_us(
+               i2c1, MCP23017_ADDRESS, &reg, 1, true, IMU_TIMEOUT_US
+           ) == 1 &&
+           i2c_read_timeout_us(
+               i2c1, MCP23017_ADDRESS, value, 1, false, IMU_TIMEOUT_US
+           ) == 1;
+}
+
+static bool mcp23017_write_register(uint8_t reg, uint8_t value) {
+    const uint8_t data[] = {reg, value};
+    return i2c_write_timeout_us(
+        i2c1, MCP23017_ADDRESS, data, sizeof(data), false, IMU_TIMEOUT_US
+    ) == (int)sizeof(data);
+}
+
+static void report_drop_off(void) {
+    static const mcp23017_bus_t bus = {
+        mcp23017_read_register, mcp23017_write_register
+    };
+    static bool ready;
+    if (!ready) {
+        ready = mcp23017_initialize(&bus);
+        if (!ready) {
+            printf("CLIFF  ERROR: no I2C response at 0x%02x; "
+                   "check power, SDA, SCL, A0, A1, and A2\n",
+                   MCP23017_ADDRESS);
+            return;
+        }
+        printf("CLIFF  initialized; sensors at 0x%02x\n", MCP23017_ADDRESS);
+    }
+    uint8_t drop_mask;
+    if (!mcp23017_read(&bus, &drop_mask)) {
+        printf("CLIFF  ERROR: sample read failed; reinitializing\n");
+        ready = false;
+        return;
+    }
+    printf("CLIFF  left=%s center=%s right=%s\n",
+           (drop_mask & 0x01U) != 0U ? "DROP" : "floor",
+           (drop_mask & 0x02U) != 0U ? "DROP" : "floor",
+           (drop_mask & 0x04U) != 0U ? "DROP" : "floor");
+}
+
 static void report_encoders(void) {
     printf("ENCODER left %ld, right %ld counts\n",
            (long)quadrature_encoder_read(&left_encoder),
@@ -453,6 +498,7 @@ int main(void) {
             report_imu();
             report_environment();
             report_power();
+            report_drop_off();
             report_encoders();
         }
         sleep_ms(1);

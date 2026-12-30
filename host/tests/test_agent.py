@@ -27,6 +27,7 @@ from redbot_swarm.uart import (
     TEL_SAFETY_IO,
     TEL_SNAPSHOT,
     BenchSnapshot,
+    DropOffSample,
     EncoderSample,
     EnvironmentSample,
     FirmwareInfo,
@@ -55,6 +56,9 @@ class FakePicoUartLink:
 
     def set_power_handler(self, handler) -> None:
         self.power_handler = handler
+
+    def set_drop_off_handler(self, handler) -> None:
+        self.drop_off_handler = handler
 
     def set_encoder_handler(self, handler) -> None:
         self.encoder_handler = handler
@@ -642,6 +646,53 @@ class ZeroAgentTests(unittest.TestCase):
         self.assertEqual(store.load_active_task(), self.task)
         self.assertTrue(agent.needs_acknowledgement)
 
+    # Verifies: TEL-005, TEL-006
+    def test_drop_off_reports_sensors_errors_staleness_and_reboot(self) -> None:
+        bus = Mock()
+        uart = FakePicoUartLink()
+        agent = self.make_agent(bus=bus, uart=uart)
+
+        def report(now: float) -> dict:
+            with patch("redbot_swarm.agent.time.monotonic", return_value=now):
+                agent._report_state()
+            return bus.report_state.call_args.args[0]["sensors"]["drop_off"]
+
+        def snapshot(boot_id: int) -> None:
+            uart.snapshot_handler(
+                BenchSnapshot(
+                    boot_id,
+                    1,
+                    20,
+                    False,
+                    False,
+                    False,
+                    0,
+                    0,
+                    "timeout",
+                    None,
+                )
+            )
+
+        self.assertEqual(report(99.0), {"status": "unknown"})
+        snapshot(7)
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
+            uart.drop_off_handler(DropOffSample(5))
+        self.assertEqual(
+            report(100.5),
+            {
+                "status": "ok",
+                "left_drop": True,
+                "center_drop": False,
+                "right_drop": True,
+            },
+        )
+        self.assertEqual(report(101.5), {"status": "unknown"})
+        with patch("redbot_swarm.agent.time.monotonic", return_value=102.0):
+            uart.drop_off_handler(None)
+        self.assertEqual(report(102.0), {"status": "error"})
+        snapshot(8)
+        self.assertEqual(report(102.0), {"status": "unknown"})
+
     # Verifies: SAF-005
     def test_forward_task_sends_bounded_targets_and_stops_at_obstacle(self) -> None:
         task = {
@@ -658,7 +709,7 @@ class ZeroAgentTests(unittest.TestCase):
         bus.take_led_levels.return_value = None
         config = RobotConfig(
             self.robot_id,
-            ("front_range", "drive_open_loop"),
+            ("front_range", "front_drop_off", "drive_open_loop"),
             "tcp/localhost:7447",
             0.03,
         )
@@ -667,6 +718,7 @@ class ZeroAgentTests(unittest.TestCase):
         agent.needs_acknowledgement = False
         store.save_active_task(agent.active_task)
         with patch("redbot_swarm.agent.time.monotonic", return_value=100.0):
+            uart.drop_off_handler(DropOffSample(0))
             uart.snapshot_handler(
                 BenchSnapshot(
                     7,
@@ -716,15 +768,20 @@ class ZeroAgentTests(unittest.TestCase):
         agent = self.make_agent(uart=uart)
         agent.robot_config = RobotConfig(
             self.robot_id,
-            ("front_range", "drive_open_loop"),
+            ("front_range", "front_drop_off", "drive_open_loop"),
             "tcp/localhost:7447",
             0.03,
         )
         agent.active_task = task
+        self.receive_drop_off(uart, 100.0)
         self.receive_snapshot(uart, 100.0)
         agent._service_uart(100.0)
         self.assertGreater(uart.sent_wheel_targets[-1].left_rad_s, 0.0)
         return agent, uart
+
+    def receive_drop_off(self, uart, now, drop_mask: int = 0) -> None:
+        with patch("redbot_swarm.agent.time.monotonic", return_value=now):
+            uart.drop_off_handler(DropOffSample(drop_mask))
 
     def receive_snapshot(
         self,
@@ -768,6 +825,34 @@ class ZeroAgentTests(unittest.TestCase):
         agent._service_uart(100.02)
         self.assert_motion_finished(agent, uart, "failed", "front bumper is pressed")
 
+    # Verifies: SAF-013, SAF-015
+    def test_forward_task_stops_when_front_drop_off_reports_drop(self) -> None:
+        for sensor in (1, 2, 4):
+            with self.subTest(sensor=sensor):
+                agent, uart = self.start_forward_task()
+                self.receive_drop_off(uart, 100.02, drop_mask=sensor)
+                agent._service_uart(100.02)
+                self.assert_motion_finished(
+                    agent, uart, "failed", "front drop-off sensor detected a drop"
+                )
+
+    # Verifies: SAF-014
+    def test_forward_task_stops_on_invalid_or_stale_drop_off(self) -> None:
+        agent, uart = self.start_forward_task()
+        self.receive_snapshot(uart, 101.05)
+        agent._service_uart(101.05)
+        self.assert_motion_finished(
+            agent, uart, "failed", "front drop-off data is stale or invalid"
+        )
+
+        agent, uart = self.start_forward_task()
+        with patch("redbot_swarm.agent.time.monotonic", return_value=100.02):
+            uart.drop_off_handler(None)
+        agent._service_uart(100.02)
+        self.assert_motion_finished(
+            agent, uart, "failed", "front drop-off data is stale or invalid"
+        )
+
     # Verifies: SAF-003
     def test_forward_task_stops_on_invalid_or_stale_range(self) -> None:
         for reading in (
@@ -796,9 +881,11 @@ class ZeroAgentTests(unittest.TestCase):
     # Verifies: SAF-004
     def test_forward_task_stops_at_maximum_duration(self) -> None:
         agent, uart = self.start_forward_task(max_duration_s=2)
+        self.receive_drop_off(uart, 101.9)
         self.receive_snapshot(uart, 101.9)
         agent._service_uart(101.9)
         self.assertEqual(agent.active_task["status"], "running")
+        self.receive_drop_off(uart, 102.0)
         self.receive_snapshot(uart, 102.0)
         agent._service_uart(102.0)
         self.assert_motion_finished(
@@ -825,7 +912,7 @@ class ZeroAgentTests(unittest.TestCase):
         ]
         config = RobotConfig(
             self.robot_id,
-            ("front_range", "drive_open_loop"),
+            ("front_range", "front_drop_off", "drive_open_loop"),
             "tcp/localhost:7447",
             0.03,
         )
@@ -865,7 +952,7 @@ class ZeroAgentTests(unittest.TestCase):
             bus,
             robot_config=RobotConfig(
                 self.robot_id,
-                ("front_range", "drive_open_loop"),
+                ("front_range", "front_drop_off", "drive_open_loop"),
                 "tcp/localhost:7447",
                 0.03,
             ),
@@ -897,7 +984,7 @@ class ZeroAgentTests(unittest.TestCase):
         }
         config = RobotConfig(
             self.robot_id,
-            ("front_range", "drive_open_loop"),
+            ("front_range", "front_drop_off", "drive_open_loop"),
             "tcp/localhost:7447",
             0.03,
         )

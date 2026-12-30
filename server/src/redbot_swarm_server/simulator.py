@@ -134,6 +134,12 @@ class SimulatedRobot:
                         "simulated": True,
                         "battery_percent": 82.0,
                         "front_range_m": 1.2,
+                        "drop_off": {
+                            "status": "ok",
+                            "left_drop": False,
+                            "center_drop": False,
+                            "right_drop": False,
+                        },
                         "camera": camera_sensor,
                     },
                     "active_task_id": (

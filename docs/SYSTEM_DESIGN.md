@@ -201,6 +201,7 @@ This is the target layout. For the tasks that run today, see the
 | `0x87` | `TEL_SNAPSHOT` | Pico → Zero | 50 Hz (required by the current bench firmware) | `uptime_ms (u32)`, `input_mask (u8)`, `front_status (u8)`, `front_mm (u16)`, `range_age_ms (u32)`, `boot_id (u64)`, `snapshot_index (u32)`, `button_count (u16)` |
 | `0x88` | `TEL_HEALTH` | Pico → Zero | 1 Hz | `uptime_ms`, `free_heap_bytes`, `min_free_heap_bytes`, `rx_invalid_frames`, `rx_overflows`, `rx_unsupported` (6x u32), `stack_free_words (4x u16)`, `task_age_ms (4x u16)` |
 | `0x89` | `TEL_ENVIRONMENT` | Pico → Zero | 0.2 Hz | `status (u8)`, `temperature_raw (u16)`, `humidity_raw (u16)` |
+| `0x8a` | `TEL_DROP_OFF` | Pico → Zero | 10 Hz | `status (u8)`, `drop_mask (u8)` — bits 0/1/2 left/center/right |
 
 `TEL_SNAPSHOT` is emitted by every static bench firmware build. Its input mask
 uses bits 0, 1, and 2 for the front bumper, rear bumper, and button.
@@ -215,7 +216,7 @@ packet sequence. The button count wraps at 16 bits.
 
 The static bench controller implements `CMD_WHEEL_VEL`, `CMD_LEDS`,
 `TEL_INFO_ACK`, `TEL_ODOM_RAW`, `TEL_IMU`, `TEL_SAFETY_IO`, `TEL_RANGE`, `TEL_SNAPSHOT`,
-`TEL_HEALTH`, `TEL_ENVIRONMENT`, and `TEL_POWER`. A `CMD_WHEEL_VEL` payload is two little-endian IEEE-754 f32 wheel
+`TEL_HEALTH`, `TEL_ENVIRONMENT`, `TEL_POWER`, and `TEL_DROP_OFF`. A `CMD_WHEEL_VEL` payload is two little-endian IEEE-754 f32 wheel
 targets followed by `control_mode`: 0 disables drive, 1 enables open-loop
 bench drive, and 2 requests unsupported closed-loop control. Open-loop mode
 normalizes each target against 5 rad/s, saturating larger magnitudes at full
@@ -270,7 +271,15 @@ mismatch. It is sampled every five seconds. The Zero reports
 `temperature_c` = -45 + 175 × raw / 65535 and `relative_humidity_percent` =
 -6 + 125 × raw / 65535, limited to 0–100, under `sensors.environment`. Missing
 and error packets are handled as for `TEL_IMU`.
+DROP_OFF` is a 2-byte payload: status 0 followed by the MCP23017 drop
+mask (bit 0 left, bit 1 center, bit 2 right; a set bit means no floor), or
+status 1 with mask 0 for a missing expander or I2C error. The Zero reports
+`left_drop`, `center_drop`, and `right_drop` under `sensors.drop_off`; missing
+packets for more than one second produce `unknown`. The Pico blocks forward
+motion on any drop, a stale sample (500 ms) or an error, and resumes after
+250 ms of clear samples; see [ADR-0022](adr/0022-add-front-drop-off-sensors.md).
 
+`TEL_
 `TEL_POWER` is a 5-byte payload: status 0 followed by the INA260's
 little-endian unsigned 16-bit bus voltage and signed 16-bit current, in units of
 1.25 mV and 1.25 mA, or status 1 followed by four zero bytes for a missing

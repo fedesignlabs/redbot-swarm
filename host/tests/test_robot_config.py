@@ -29,7 +29,8 @@ class RobotConfigTests(unittest.TestCase):
             path = Path(directory) / "robot.toml"
             path.write_text(
                 'robot_id = "robot-01"\n'
-                'capabilities = ["front_range", "drive_open_loop"]\n'
+                'capabilities = ["front_range", "front_drop_off", '
+                '"drive_open_loop"]\n'
                 "[drive]\nwheel_radius_m = 0.03\n"
                 '[zenoh]\nendpoint = "tcp/127.0.0.1:7447"\n',
                 encoding="utf-8",

@@ -13,10 +13,12 @@ from redbot_swarm.protocol import UartPacket, decode_packet, encode_packet
 from redbot_swarm.uart import (
     TEL_HEALTH,
     TEL_INFO_ACK,
+    DropOffSample,
     EncoderSample,
     EnvironmentSample,
     PicoUartLink,
     PowerSample,
+    decode_drop_off,
     decode_environment,
     decode_health,
     decode_imu,
@@ -173,6 +175,46 @@ class PicoUartLinkTests(unittest.TestCase):
         with patch.dict(sys.modules, {"serial": serial_module}):
             link = PicoUartLink("/dev/ttyTEST")
             link.set_power_handler(received.append)
+            link.read_frames()
+        self.assertEqual(received, [sample, None])
+        self.assertEqual(link.decode_errors, 0)
+
+    # Verifies: TEL-005, TEL-006
+    def test_drop_off_packets_validate_and_dispatch(self) -> None:
+        valid = UartPacket(0x8A, 7, b"\x00\x05")
+        error = UartPacket(0x8A, 8, b"\x01\x00")
+        sample = DropOffSample(5)
+        self.assertEqual(decode_drop_off(valid), sample)
+        self.assertIsNone(decode_drop_off(error))
+        for invalid in (
+            UartPacket(0x85, 0, valid.payload),
+            UartPacket(0x8A, 0, b"\x00"),
+            UartPacket(0x8A, 0, b"\x02\x00"),
+            UartPacket(0x8A, 0, b"\x00\x08"),
+            UartPacket(0x8A, 0, b"\x01\x01"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                decode_drop_off(invalid)
+
+        class FakeSerialPort:
+            def __init__(self, **kwargs):
+                self.incoming = encode_packet(valid) + encode_packet(error)
+
+            def read(self, size):
+                result, self.incoming = self.incoming[:size], self.incoming[size:]
+                return result
+
+        serial_module = types.SimpleNamespace(
+            Serial=FakeSerialPort,
+            SerialException=OSError,
+            EIGHTBITS=8,
+            PARITY_NONE="N",
+            STOPBITS_ONE=1,
+        )
+        received = []
+        with patch.dict(sys.modules, {"serial": serial_module}):
+            link = PicoUartLink("/dev/ttyTEST")
+            link.set_drop_off_handler(received.append)
             link.read_frames()
         self.assertEqual(received, [sample, None])
         self.assertEqual(link.decode_errors, 0)

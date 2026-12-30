@@ -225,6 +225,28 @@ bool redbot_bench_range_packet(
     return true;
 }
 
+bool redbot_bench_drop_off_packet(
+    const redbot_bench_sensors_t *sensors,
+    uint8_t sequence,
+    redbot_packet_t *packet
+) {
+    if (sensors == NULL || packet == NULL ||
+        sensors->drop_off_status > REDBOT_BENCH_DROP_OFF_ERROR ||
+        sensors->drop_off_mask > REDBOT_BENCH_DROP_OFF_MASK_MAX ||
+        (sensors->drop_off_status == REDBOT_BENCH_DROP_OFF_ERROR &&
+         sensors->drop_off_mask != 0U)) {
+        return false;
+    }
+    const redbot_packet_t result = {
+        .message_type = REDBOT_BENCH_TEL_DROP_OFF,
+        .sequence = sequence,
+        .payload_length = 2U,
+        .payload = {sensors->drop_off_status, sensors->drop_off_mask},
+    };
+    *packet = result;
+    return true;
+}
+
 bool redbot_bench_snapshot_packet(
     const redbot_bench_sensors_t *sensors,
     uint32_t timestamp_ms,

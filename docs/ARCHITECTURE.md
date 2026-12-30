@@ -53,10 +53,12 @@ flowchart TB
             pico_fw["FreeRTOS bench firmware<br/>binary UART + snapshots"]
             leds["Four LEDs"]
             range_sensor["HC-SR04<br/>front range"]
+            drop_off["Front drop-off<br/>MCP23017 GP26/GP27"]
             button["GP14 button"]
             bumpers["Front/rear bumpers<br/>GP1 / GP15"]
             pico_fw --> leds
             range_sensor -->|"GP20 TRIG / GP21 ECHO<br/>(level shifted)"| pico_fw
+            drop_off --> pico_fw
             button --> pico_fw
             bumpers --> pico_fw
         end
@@ -71,7 +73,7 @@ flowchart TB
 
 The Zero owns robot-to-server communication, local task persistence, UART
 coordination, and the button-driven buzzer. The Pico bench controller owns LED
-and guarded open-loop motor output, plus button, bumper, and range sampling.
+and guarded open-loop motor output, plus button, bumper, range, and drop-off sampling.
 The server stores each robot's latest reported state and task queue.
 
 Zenoh with Protobuf is the only robot-to-server transport. The server bridge
@@ -109,12 +111,12 @@ persists the accepted task in local SQLite. The agent requires `REDBOT_ROBOT_CON
 and a binary UART device; there is no HTTP transport, bearer token, UART-mode
 selector, or telemetry opt-in. The 460800-baud link publishes Pico snapshots
 at 50 Hz while range measurements remain 10 Hz. The agent reports the
-button, bumper, and front-range state, and drives the Zero GPIO17 buzzer from
-the Pico button. It derives robot health from the Pico's once-per-second
-FreeRTOS task-health report and both ends' UART error counters, and announces
-the Zero host, Pico firmware, and Pico board versions in `RobotInfo`. Motor
-execution is opt-in via `drive_open_loop`, `front_range`, and a measured
-wheel radius. The only supported task is `forward_until_obstacle`; it is
+button, bumper, front-range, and front drop-off state, and drives the Zero
+GPIO17 buzzer from the Pico button. It derives robot health from the Pico's
+once-per-second FreeRTOS task-health report and both ends' UART error
+counters, and announces the Zero host, Pico firmware, and Pico board versions
+in `RobotInfo`. Motor execution is opt-in via `drive_open_loop`, `front_range`,
+`front_drop_off`, and a measured wheel radius. The only supported task is `forward_until_obstacle`; it is
 open-loop and provides no measured motion feedback, so motion telemetry
 remains `unknown`.
 
@@ -137,9 +139,9 @@ The dashboard/admin API binds to localhost by default. LAN binding requires a
 server bearer token; it protects HTTP and WebSocket administration, not Zenoh.
 Robot traffic is secured by the dedicated SSH tunnel and the router must not be
 exposed directly to the LAN. Do not port-forward the server. Button, bumper,
-and HC-SR04 telemetry, raw encoder counts, and button-driven buzzer output are
-supported; encoder-based speed control and broader navigation tasks remain
-unimplemented.
+HC-SR04, and front drop-off telemetry, raw encoder counts, and button-driven
+buzzer output are supported; encoder-based speed control and broader
+navigation tasks remain unimplemented.
 Supported task types and fields depend on the robot's eventual sensors and
 localization support.
 
@@ -184,10 +186,12 @@ flowchart TB
         snapshot["50 Hz snapshots"]
         leds["Four LEDs"]
         range_sensor["HC-SR04<br/>GP20 TRIG / GP21 ECHO"]
+        drop_off["MCP23017 cliff sensors<br/>I2C1 GP26/GP27"]
         button["Debounced GP14"]
         bumpers["Debounced GP1/GP15<br/>front/rear switches"]
         uart_rx --> leds
         range_sensor --> snapshot
+        drop_off --> snapshot
         button --> snapshot
         bumpers --> snapshot
     end

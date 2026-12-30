@@ -363,7 +363,7 @@ def create_app(
             {
                 "id": FORWARD_TASK_TYPE,
                 "name": "Forward until obstacle",
-                "capabilities": ["drive_open_loop", "front_range"],
+                "capabilities": ["drive_open_loop", "front_range", "front_drop_off"],
                 "parameters": [
                     {
                         "name": "speed_m_s",

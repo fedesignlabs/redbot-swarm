@@ -21,6 +21,7 @@ TEL_POWER = 0x86
 TEL_SNAPSHOT = 0x87
 TEL_HEALTH = 0x88
 TEL_ENVIRONMENT = 0x89
+TEL_DROP_OFF = 0x8A
 UART_PROTOCOL_VERSION = 1
 MAX_FIRMWARE_VERSION_LENGTH = 48
 PICO_BOARDS = ("unknown", "pico2", "pico2_w")
@@ -149,6 +150,23 @@ def decode_odometry(packet: UartPacket) -> EncoderSample:
 
 
 @dataclass(frozen=True)
+class DropOffSample:
+    # Bit 0 left, bit 1 center, bit 2 right; a set bit means no floor.
+    drop_mask: int
+
+
+def decode_drop_off(packet: UartPacket) -> DropOffSample | None:
+    if packet.message_type != TEL_DROP_OFF or len(packet.payload) != 2:
+        raise ValueError("invalid drop-off packet length or type")
+    status, mask = packet.payload
+    if status == 1 and not mask:
+        return None
+    if status != 0 or mask & ~0x07:
+        raise ValueError("invalid drop-off status or mask")
+    return DropOffSample(mask)
+
+
+@dataclass(frozen=True)
 class BenchSnapshot:
     boot_id: int
     snapshot_index: int
@@ -226,6 +244,7 @@ class PicoUartLink:
             None
         )
         self._power_handler: Callable[[PowerSample | None], None] | None = None
+        self._drop_off_handler: Callable[[DropOffSample | None], None] | None = None
         self._encoder_handler: Callable[[EncoderSample], None] | None = None
         self._info_handler: Callable[[FirmwareInfo], None] | None = None
         self._health_handler: Callable[[PicoHealth], None] | None = None
@@ -286,6 +305,11 @@ class PicoUartLink:
     def set_power_handler(self, handler: Callable[[PowerSample | None], None]) -> None:
         self._power_handler = handler
 
+    def set_drop_off_handler(
+        self, handler: Callable[[DropOffSample | None], None]
+    ) -> None:
+        self._drop_off_handler = handler
+
     def set_encoder_handler(self, handler: Callable[[EncoderSample], None]) -> None:
         self._encoder_handler = handler
 
@@ -320,6 +344,11 @@ class PicoUartLink:
                     power = decode_power(packet)
                     if self._power_handler is not None:
                         self._power_handler(power)
+                    continue
+                elif packet.message_type == TEL_DROP_OFF:
+                    drop_off = decode_drop_off(packet)
+                    if self._drop_off_handler is not None:
+                        self._drop_off_handler(drop_off)
                     continue
                 elif packet.message_type == TEL_ODOM_RAW:
                     encoders = decode_odometry(packet)

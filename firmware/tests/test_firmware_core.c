@@ -1,7 +1,9 @@
 #include "hcsr04.h"
 #include "ina260.h"
+#include "mcp23017.h"
 #include "mpu6050.h"
 #include "redbot/bench_protocol.h"
+#include "redbot/drop_off_guard.h"
 #include "redbot/hbridge.h"
 #include "redbot/obstacle_guard.h"
 #include "redbot/packet_protocol.h"
@@ -118,6 +120,235 @@ static void test_obstacle_guard_rejects_invalid_input(void) {
     assert(!redbot_obstacle_guard_apply(
         &guard, 1.0f, 0.0f, true, 100U, 0U, NULL, &right
     ));
+}
+
+// Verifies: SAF-013
+static void test_drop_off_guard_blocks_forward_until_clear(void) {
+    redbot_drop_off_guard_t guard;
+    assert(!redbot_drop_off_guard_init(&guard, 0U, 250U));
+    assert(!redbot_drop_off_guard_init(&guard, 500U, 0U));
+    assert(redbot_drop_off_guard_init(&guard, 500U, 250U));
+    float left = -9.0f;
+    float right = -9.0f;
+    assert(redbot_drop_off_guard_blocked(&guard));
+
+    // Valid, clear samples must persist for clear_ms before forward resumes.
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0U, 0U, 1000U, 1.0f, 2.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0U, 100U, 1249U, 1.0f, 2.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0U, 0U, 1250U, 1.0f, 2.0f, &left, &right
+    ));
+    assert(left == 1.0f && right == 2.0f);
+
+    // Reverse stays available during a drop or invalid reading.
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0x02U, 0U, 1260U, 1.0f, -1.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == -1.0f);
+    assert(redbot_drop_off_guard_apply(
+        &guard, false, 0U, 0U, 1270U, 1.0f, 1.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+
+    // Releasing the forward request and holding a clear floor for clear_ms
+    // resumes forward motion.
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0U, 0U, 1280U, 0.0f, 0.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0U, 0U, 1300U, 1.0f, 1.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0U, 0U, 1530U, 1.0f, 1.0f, &left, &right
+    ));
+    assert(left == 1.0f && right == 1.0f);
+
+    // An old or out-of-mask sample blocks forward motion again.
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0U, 501U, 1540U, 1.0f, 1.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0x08U, 0U, 1550U, 1.0f, 1.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+}
+
+// Verifies: SAF-015
+static void test_drop_off_guard_latches_until_request_released(void) {
+    redbot_drop_off_guard_t guard;
+    assert(redbot_drop_off_guard_init(&guard, 500U, 250U));
+    float left = 0.0f;
+    float right = 0.0f;
+
+    // Clear the initial state, then a detected edge latches forward off.
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0U, 0U, 1000U, 1.0f, 1.0f, &left, &right
+    ));
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0U, 0U, 1250U, 1.0f, 1.0f, &left, &right
+    ));
+    assert(left == 1.0f && right == 1.0f);
+    assert(!redbot_drop_off_guard_blocked(&guard));
+
+    // Edge detected; reverse remains possible to back away.
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0x01U, 0U, 1300U, 1.0f, 1.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_drop_off_guard_blocked(&guard));
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0x01U, 0U, 1310U, 1.0f, -1.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == -1.0f);
+
+    // Once the floor is clear, forward stays latched while the command is still
+    // held, so a robot at the edge cannot immediately drive over it again.
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0U, 0U, 1400U, 1.0f, 1.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0U, 0U, 1700U, 1.0f, 1.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_drop_off_guard_blocked(&guard));
+
+    // Releasing the request (zero or reverse) clears the latch after clear_ms.
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0U, 0U, 1800U, 0.0f, 0.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0U, 0U, 1949U, 1.0f, 1.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0U, 0U, 2049U, 1.0f, 1.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0U, 0U, 2050U, 1.0f, 1.0f, &left, &right
+    ));
+    assert(left == 1.0f && right == 1.0f);
+    assert(!redbot_drop_off_guard_blocked(&guard));
+
+    // A fresh drop re-latches even if the old forward request was still held.
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0x04U, 0U, 3000U, 1.0f, 1.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_drop_off_guard_apply(
+        &guard, true, 0U, 0U, 3100U, 1.0f, 1.0f, &left, &right
+    ));
+    assert(left == 0.0f && right == 0.0f);
+    assert(redbot_drop_off_guard_blocked(&guard));
+}
+
+static void test_drop_off_guard_rejects_invalid_input(void) {
+    redbot_drop_off_guard_t guard;
+    assert(redbot_drop_off_guard_init(&guard, 500U, 250U));
+    float left = 2.0f;
+    float right = 3.0f;
+    assert(!redbot_drop_off_guard_apply(
+        &guard, true, 0U, 0U, 0U, NAN, 0.0f, &left, &right
+    ));
+    assert(left == 2.0f && right == 3.0f);
+    assert(!redbot_drop_off_guard_apply(
+        &guard, true, 0U, 0U, 0U, 1.0f, 0.0f, NULL, &right
+    ));
+    assert(!redbot_drop_off_guard_blocked(NULL));
+}
+
+static uint8_t mcp23017_registers[0x20];
+static int mcp23017_fail_read;
+
+static bool fake_mcp23017_read(uint8_t reg, uint8_t *value) {
+    if (--mcp23017_fail_read == 0) {
+        return false;
+    }
+    *value = mcp23017_registers[reg];
+    return true;
+}
+
+static bool fake_mcp23017_write(uint8_t reg, uint8_t value) {
+    mcp23017_registers[reg] = value;
+    return true;
+}
+
+static void test_mcp23017_initialization_and_reads(void) {
+    const mcp23017_bus_t bus = {fake_mcp23017_read, fake_mcp23017_write};
+    memset(mcp23017_registers, 0, sizeof(mcp23017_registers));
+    mcp23017_fail_read = 99;
+    assert(mcp23017_initialize(&bus));
+    assert(mcp23017_registers[0x00] == 0xff);
+    assert(mcp23017_registers[0x02] == 0x00);
+    assert(mcp23017_registers[0x0a] == 0x00);
+    assert(mcp23017_registers[0x0c] == 0x07);
+
+    uint8_t mask = 0;
+    mcp23017_registers[0x12] = 0xfd;
+    assert(mcp23017_read(&bus, &mask));
+    assert(mask == 0x05U);
+    mcp23017_registers[0x12] = 0xff;
+    assert(mcp23017_read(&bus, &mask));
+    assert(mask == 0x07U);
+
+    // A reset expander reports default registers and must be reinitialized.
+    mcp23017_registers[0x0c] = 0x00;
+    assert(!mcp23017_read(&bus, &mask));
+    mcp23017_registers[0x0c] = 0x07;
+    mcp23017_registers[0x00] = 0x00;
+    assert(!mcp23017_read(&bus, &mask));
+
+    for (int failure = 1; failure <= 3; ++failure) {
+        mcp23017_fail_read = failure;
+        assert(!mcp23017_read(&bus, &mask));
+    }
+    mcp23017_fail_read = 99;
+    assert(!mcp23017_read(NULL, &mask));
+    assert(!mcp23017_read(&bus, NULL));
+}
+
+// Verifies: TEL-005, TEL-006
+static void test_drop_off_packet(void) {
+    const redbot_bench_sensors_t sensors = {
+        .drop_off_status = REDBOT_BENCH_DROP_OFF_OK,
+        .drop_off_mask = 0x05U,
+    };
+    const uint8_t expected[] = {0, 0x05};
+    redbot_packet_t packet;
+    assert(redbot_bench_drop_off_packet(&sensors, 7, &packet));
+    assert(packet.message_type == REDBOT_BENCH_TEL_DROP_OFF);
+    assert(packet.sequence == 7 && packet.payload_length == sizeof(expected));
+    assert(memcmp(packet.payload, expected, sizeof(expected)) == 0);
+
+    const redbot_bench_sensors_t fault = {
+        .drop_off_status = REDBOT_BENCH_DROP_OFF_ERROR,
+        .drop_off_mask = 0U,
+    };
+    assert(redbot_bench_drop_off_packet(&fault, 8, &packet));
+    assert(packet.payload[0] == 1U && packet.payload[1] == 0U);
+
+    redbot_bench_sensors_t invalid = sensors;
+    invalid.drop_off_status = 2U;
+    assert(!redbot_bench_drop_off_packet(&invalid, 9, &packet));
+    invalid = sensors;
+    invalid.drop_off_mask = 0x08U;
+    assert(!redbot_bench_drop_off_packet(&invalid, 9, &packet));
+    invalid = fault;
+    invalid.drop_off_mask = 0x01U;
+    assert(!redbot_bench_drop_off_packet(&invalid, 9, &packet));
+    assert(!redbot_bench_drop_off_packet(NULL, 0, &packet));
+    assert(!redbot_bench_drop_off_packet(&sensors, 0, NULL));
 }
 
 static void test_hcsr04_pulse_conversion_and_range(void) {
@@ -484,6 +715,10 @@ static void test_packet_protocol_shared_vectors(void) {
             assert(redbot_bench_safety_packet(&sensors, 0U, &packet));
         } else if (strcmp(name, "bench_range") == 0) {
             assert(redbot_bench_range_packet(&sensors, 1U, &packet));
+        } else if (strcmp(name, "bench_drop_off") == 0) {
+            redbot_bench_sensors_t drop_off = sensors;
+            drop_off.drop_off_mask = 5U;
+            assert(redbot_bench_drop_off_packet(&drop_off, 2U, &packet));
         } else if (strcmp(name, "bench_snapshot") == 0) {
             redbot_bench_sensors_t snapshot = sensors;
             snapshot.button_count = 0x1234U;
@@ -541,7 +776,7 @@ static void test_packet_protocol_shared_vectors(void) {
     }
 
     assert(fclose(vectors) == 0);
-    assert(vector_count == 11U);
+    assert(vector_count == 12U);
 }
 
 static void test_bench_snapshot_packet(void) {
@@ -828,6 +1063,11 @@ int main(void) {
     test_wheel_target_normalization();
     test_obstacle_guard_profile_and_hysteresis();
     test_obstacle_guard_rejects_invalid_input();
+    test_drop_off_guard_blocks_forward_until_clear();
+    test_drop_off_guard_latches_until_request_released();
+    test_drop_off_guard_rejects_invalid_input();
+    test_mcp23017_initialization_and_reads();
+    test_drop_off_packet();
     test_hcsr04_pulse_conversion_and_range();
     test_mpu6050_initialization_and_samples();
     test_imu_packet();

@@ -36,6 +36,7 @@ flowchart LR
     buzzer["Active buzzer<br/>transistor driver"]
     mics["Two Adafruit 6049<br/>I2S microphones"]
     range_sensor["HC-SR04<br/>front range"]
+    drop_off["MCP23017 + 3 cliff sensors<br/>front drop-off"]
     zero_supply["Zero 5 V supply"]
     pico_supply["Pico supply<br/>(verify source/topology)"]
     motor_supply["Motor supply<br/>(verify voltage/current)"]
@@ -58,6 +59,7 @@ flowchart LR
     pico -->|"GP20 TRIG"| range_sensor
     range_sensor -->|"5 V ECHO -> divider -> GP21"| pico
     sensor_supply -->|"5 V VCC"| range_sensor
+    pico -->|"I2C1 GP26/GP27"| drop_off
     range_sensor ---|"Common ground"| pico
 
     pico -->|"Pin 1 GP0 -> R1 -> Left A LED<br/>Pin 4 GP2 -> R2 -> Left B LED"| breadboard
@@ -82,7 +84,7 @@ On the Zero W, enable the serial hardware and disable the serial login
 console; the host device is `/dev/serial0`. See the Raspberry Pi setup steps in
 the [README](../README.md). The configured `redbot-agent` owns this device
 when enabled, sending binary LED commands and receiving the Pico's debounced
-button, bumper, range, IMU, SHT41, INA260, and encoder telemetry. It mirrors the button state to the
+button, bumper, range, drop-off, IMU, SHT41, INA260, and encoder telemetry. It mirrors the button state to the
 Zero-side buzzer and sends wheel targets only for the opt-in forward task. The standalone
 `redbot-uart-test` sends binary motor targets, while `redbot-led-test` sends
 only LED levels. Only one process may own the UART at a time.
@@ -253,6 +255,52 @@ The bench controller sends the counts at 50 Hz and the dashboard shows the lates
 values. They restart at zero with the Pico, and a disconnected encoder shows an
 unchanging count, not an error. Counts do not control the motors. Update the Zero
 agent before or together with the Pico firmware, as for the SHT41.
+
+## Front drop-off sensors
+
+Three downward-looking digital reflective cliff sensors (for example a
+TCRT5000 or QRE1113 module) sit at the front left, center and right, below the
+bumper line, aimed at the floor. They connect to an MCP23017 I2C expander at
+address `0x20` (A0, A1 and A2 strapped low), which shares I2C1 with the
+IMU, SHT41 and INA260.
+
+| MCP23017 pin | Pico / sensor connection | Notes |
+| --- | --- | --- |
+| VDD | Pico 3V3_OUT, header pin 36 | 3.3 V only |
+| GND | Pico GND | Common ground |
+| SDA | GP26, header pin 31 | Shared I2C1 |
+| SCL | GP27, header pin 32 | Shared I2C1 |
+| GPA0 | Left cliff sensor output | Internal pull-up |
+| GPA1 | Center cliff sensor output | Internal pull-up |
+| GPA2 | Right cliff sensor output | Internal pull-up |
+| A0, A1, A2 | GND | Address `0x20` |
+| RESET | Pico 3V3_OUT through a pull-up | Keep out of reset |
+
+The firmware enables internal pull-ups on GPA0-GPA2. A high input means no
+floor is seen, so a disconnected or unpowered sensor reads as a drop and blocks
+forward motion. A low input means the floor is detected. Verify each sensor's
+output level on a real floor and over a step edge with the motors unpowered
+before enabling `front_drop_off`; mounting height and surface reflectivity
+change the reading.
+
+The `imu` task samples the expander every 200 ms and the Pico sends a
+`TEL_DROP_OFF` packet with status and a 3-bit mask at 10 Hz. A missing expander
+reports `error` and blocks forward motion. The Pico blocks forward wheel
+targets on any drop, a sample older than 500 ms or an error, lets reverse
+through, and resumes forward after 250 ms of clear samples. Update the Zero
+agent before or together with the Pico firmware, as for the SHT41.
+
+### Drop-off guard check (SAF-013)
+
+With motor power disconnected, put the robot on a flat bench and then over a
+step edge one sensor at a time. Power the Pico and send a low forward command
+with the agent or `redbot-uart-test`. Each sensor's drop must stop forward
+motion and block further forward commands, and the log must report the
+drop-off mask. Reverse must still work. Disconnect the MCP23017: forward must
+stay blocked. Reconnect it and return to the floor: forward must stay blocked
+while the old forward request is still held, and resume after the request is
+released and the floor stays clear for about 250 ms. Record the result and the
+sensor voltages in the bench records.
 
 ## Camera Module v2.1 on the Zero (CSI)
 

@@ -45,10 +45,12 @@ add_executable(redbot_pico2_bench_controller
     main.c
     ../drivers/hcsr04.c
     ../drivers/ina260.c
+    ../drivers/mcp23017.c
     ../drivers/mpu6050.c
     ../drivers/sht4x.c
     ../rp2350/quadrature_encoder.c
     ../src/bench_protocol.c
+    ../src/drop_off_guard.c
     ../src/hbridge.c
     ../src/obstacle_guard.c
     ../src/packet_protocol.c

@@ -74,6 +74,7 @@ class SoftwareInTheLoopTests(unittest.TestCase):
         self.addCleanup(self.robot.close)
         self.pico = self.robot.pico
         self.pico.set_range_mm(1000)
+        self.pico.connect_drop_off(0)
 
         port = free_port()
         self.url = f"http://127.0.0.1:{port}"
@@ -201,6 +202,21 @@ class SoftwareInTheLoopTests(unittest.TestCase):
         # The last command can precede the kill by one 100 ms interval.
         self.assertGreater(elapsed, 0.5)
         self.assertLess(elapsed, 1.5)
+        self.assert_motors_stay_off()
+
+    # Verifies: SAF-013, SAF-015
+    def test_forward_task_stops_when_drop_off_is_detected(self) -> None:
+        self.start_driving()
+
+        self.pico.connect_drop_off(2)
+        self.wait_for("stopped motors", self.pico.motors_off)
+        self.wait_for_zero_command()
+        self.wait_for("failed task", lambda: self.task()["status"] == "failed")
+        self.assertEqual(
+            self.task()["message"], "front drop-off sensor detected a drop"
+        )
+
+        self.pico.connect_drop_off(0)
         self.assert_motors_stay_off()
 
     # Verifies: SAF-002

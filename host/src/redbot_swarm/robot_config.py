@@ -134,6 +134,10 @@ class RobotConfig:
         if "drive_open_loop" in capabilities:
             if "front_range" not in capabilities:
                 raise ValueError("drive_open_loop requires the front_range capability")
+            if "front_drop_off" not in capabilities:
+                raise ValueError(
+                    "drive_open_loop requires the front_drop_off capability"
+                )
             if wheel_radius_m is None:
                 raise ValueError("drive_open_loop requires drive.wheel_radius_m")
         camera = None

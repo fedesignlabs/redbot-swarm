@@ -55,9 +55,12 @@ when changing a requirement or its tests.
 | SAF-007 | When the Zero observes that its forward task was cancelled, it sends zero wheel targets. | Implemented | Test |
 | SAF-008 | After an agent restart, a task that was running is failed and zero wheel targets are sent. | Implemented | Test |
 | SAF-009 | Forward task speed is limited to 0.25 m/s and duration to 60 s; requests outside the limits are rejected. | Implemented | Test |
-| SAF-010 | Motion requires the `drive_open_loop` and `front_range` capabilities and a valid wheel radius. | Implemented | Test |
+| SAF-010 | Motion requires the `drive_open_loop`, `front_range`, and `front_drop_off` capabilities and a valid wheel radius. | Implemented | Test |
 | SAF-011 | Motor outputs stay off after boot until a valid open-loop wheel command arrives. | Implemented | Test; Bench: [motor stop test](../firmware/pico2_controller/README.md#motor-stop-bench-test) |
 | SAF-012 | If the Pico's `uart` task stalls for 500 ms, the Pico resets and keeps the motors off until it is reset again. | Implemented | Test; Bench: [motor stop test](../firmware/pico2_controller/README.md#motor-stop-bench-test) |
+| SAF-013 | The Pico blocks forward targets when any front drop-off sensor reports a drop, when the drop-off sample is older than 500 ms, or when the MCP23017 is unavailable; reverse targets pass; forward resumes after 250 ms of clear samples. | Implemented | Test; Bench: [drop-off guard check](WIRING.md#drop-off-guard-check) |
+| SAF-014 | The forward task sends zero wheel targets and fails when a front drop-off sensor reports a drop or drop-off data is stale or invalid. | Implemented | Test |
+| SAF-015 | The robot detects an edge or stair drop ahead and prevents driving over it: the Pico blocks forward wheel targets while any front drop-off sensor sees no floor, keeps forward blocked after a detection until the forward request is released and the floor stays clear for 250 ms, and still allows reverse. | Implemented | Test; Bench: [drop-off guard check](WIRING.md#drop-off-guard-check) |
 
 ## Tasks
 
@@ -90,6 +93,8 @@ when changing a requirement or its tests.
 | TEL-002 | A missing or failed INA260 is reported as `error`, and power readings become `unknown` after 1 s without a packet or when the Pico reboots. | Implemented | Test |
 | TEL-003 | The robot reports a signed count of every quadrature edge for each wheel, rising when channel A leads B. | Implemented | Test; Bench: [WIRING.md](WIRING.md#wheel-encoders); Gap: the PIO counting program has no automated test, and missed edges at full motor speed are not measured |
 | TEL-004 | Encoder counts become `unknown` after 1 s without a packet or when the Pico reboots. | Implemented | Test |
+| TEL-005 | The robot reports separate left, center, and right front drop-off states from the MCP23017. | Implemented | Test; Bench: [front drop-off sensors](WIRING.md#front-drop-off-sensors) |
+| TEL-006 | A missing or failed MCP23017 is reported as `error`, and drop-off readings become `unknown` after 1 s without a packet or when the Pico reboots. | Implemented | Test |
 
 ## Access
 
